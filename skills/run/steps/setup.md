@@ -81,9 +81,12 @@ background, so whoever explores (`steps/plan.md`) starts at once and the build n
    `pyproject.toml`, the CI workflow files (they show how CI installs and tests, and how long it gives each job:
    `timeout-minutes`), the development section of its instructions. Note the build or typecheck, the lint, and
    how the test runner takes one file, a filter or the files related to a change. Read only those files.
-8. **Background work.** Start one background command with a completion notification that does the rest, one
-   command after the other, each under the time limit (below) with its output and exit code in its own file, each
-   one heavy
+8. **Background work.** Choose the route now, before launching roles or heavy checks (`SKILL.md`, Choose the
+   route before handing off). On contained styling, prepare the app and the focused checks; do not launch an
+   unrelated baseline build. Use a base worktree for any comparison that is needed, and add the full route's
+   checks if the scope grows. On the full route, start one background command with a completion notification
+   that runs the following heavy steps sequentially, each under the time limit (below) with its output and exit code
+   in its own file
    (`sh <skill dir>/bin/check.sh -h <seconds> <run dir>/logs/<name>.txt <command>`):
    1. the install in the worktree (step 4), then `touch logs/install.done`;
    2. the **base worktree**: `git worktree add --detach "$(mktemp -d)/base" <base commit>`, the env files step 4

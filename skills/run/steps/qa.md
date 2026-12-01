@@ -1,8 +1,8 @@
 # cpipe: the qa step
 
-Step 8 of `cpipe:run`, once the related tests and the build finish, while the review (`steps/review.md`) runs.
-Checks prove the code; QA proves the behavior. Hand this step to the `qa` profile, else to this chat's own profile
-and model in a session of its own (`roles.md` in `cpipe:run`).
+Step 8 of `cpipe:run`. On the full route, run it after the related tests and build, alongside review: the `qa`
+profile, else this chat's profile in a separate session. On contained styling, the builder (or this chat) renders
+the final change in the same brief and returns the evidence. Do not skip that render merely because logic is unchanged.
 
 ## When it applies
 

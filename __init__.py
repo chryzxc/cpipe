@@ -317,14 +317,26 @@ UNFINISHED = ("[cpipe] The run's gate still has work, so this turn cannot end he
 IDLE_WAIT = ("[cpipe] This turn ends on a ⏳ wait, but nothing this chat started is running, so nothing will "
              "wake the run: start the work it waits on in the background with a completion notification, or do "
              "the next item now.")
+STALE_WAIT = ("[cpipe] No process in the recorded wait can wake this chat. Read its saved exit status and "
+              "result before continuing. If it is still running without a notification, wait on that exact "
+              "process. Never launch it again just because its notification is missing.")
 
 
-def _waiting(session_id):
+def _wake_ids(run, response):
+    if run and re.match(r"^⏳ \d+/11 .* · waiting on ", response.lstrip()) and (run / "now.md").is_file():
+        wake = re.search(r"(?m)^Wake: ([^\n]+)$", (run / "now.md").read_text())
+        if wake:
+            return set(wake[1].split())
+    return set()
+
+
+def _waiting(session_id, wake_ids=()):
     """True when this chat has a background process or a sub-agent (a --parallel lane) running: its completion
     notification starts the next turn (the same snapshots Hermes' own goal loop and delegation use)."""
     try:
         from tools.delegate_tool_registry import list_active_subagents
-        if session_id and any(a.get("owner_agent_session_id") == session_id for a in list_active_subagents()):
+        if not wake_ids and session_id and any(a.get("owner_agent_session_id") == session_id
+                                               for a in list_active_subagents()):
             return True
     except ImportError:
         pass
@@ -332,7 +344,10 @@ def _waiting(session_id):
         from hermes_cli.goals import gather_background_processes
     except ImportError:  # a host without the snapshot: take the ⏳ line at its word
         return True
-    return bool(gather_background_processes(owner_task_id=session_id or None))
+    running = gather_background_processes(owner_task_id=session_id or None)
+    if wake_ids:
+        return bool(session_id) and any(p.get("session_id") in wake_ids and p.get("notify_on_complete") for p in running)
+    return bool(running)
 
 
 def _facts():
@@ -379,6 +394,9 @@ def _unfinished(session_id="", final_response="", **_):
         if not run or not run.is_dir():
             return None
         if _text(final_response).lstrip().startswith("⏳"):
+            ids = _wake_ids(run, _text(final_response))
+            if ids:
+                return None if _waiting(session_id, ids) else {"action": "continue", "message": STALE_WAIT}
             return None if _waiting(session_id) else {"action": "continue", "message": IDLE_WAIT}
         verdict = _gate(run, session_id)
         if not verdict.startswith("FIX"):
@@ -460,10 +478,12 @@ def _watch(ctx, session_id="", user_message="", assistant_response="", conversat
             run = None
             if not _pending(session_id):
                 return
-        if _waiting(session_id):
+        response = _text(assistant_response)
+        ids = _wake_ids(run, response)
+        if (_waiting(session_id, ids) if ids else _waiting(session_id)):
             return
         verdict = _gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent)
-        ask = _nudge(_text(assistant_response), verdict)
+        ask = "wait" if ids else _nudge(response, verdict)
         if not ask:
             return
         # A repeated hook callback is not a new turn. Keep the recovery budget for actual turns, not duplicates.
@@ -477,7 +497,7 @@ def _watch(ctx, session_id="", user_message="", assistant_response="", conversat
         n = _progress(run, verdict, ask, None if run else _root() / "cpipe" / "active" / f"{session_id}.watch")
         if n > GIVE_UP:
             return
-        hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else ASKS[ask]
+        hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
         from gateway.session_context import get_session_env
         key = get_session_env("HERMES_SESSION_KEY") or get_session_env("HERMES_SESSION_ID") or None
         accepted = ctx.inject_message(WATCH.format(verdict=_short(verdict, 1500), ask=hint),
@@ -511,7 +531,7 @@ def _roles():
     except OSError:
         roles = {}
     if not roles:
-        return [("build, QA, review", "this chat's model, each in its own session (no roles in cpipe.yaml)")]
+        return [("build, QA, review", "this chat's model; separate sessions on the full route (no roles in cpipe.yaml)")]
     if "plan" in roles or "build" in roles:  # one reader explores (skills/run/roles.md)
         roles.pop("explore", None)
     order = ("explore", "plan", "design", "build", "qa", "review", "security")

@@ -197,6 +197,40 @@ def test_a_turn_cannot_end_on_a_question_while_the_gate_has_work(tmp_path, monke
     assert cpipe._unfinished(session_id="s1", final_response=ask) is None
 
 
+def test_wait_guard_requires_the_recorded_waking_process(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("CPIPE_STEP", raising=False)
+    monkeypatch.setattr(cpipe, "_run_dir", lambda _: tmp_path)
+    monkeypatch.setattr(cpipe, "_subagent", lambda _: False)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", SimpleNamespace(get_session_env=lambda _: None))
+    (tmp_path / "now.md").write_text("## Processes\nWake: proc_abc\n")
+    reply = "⏳ 6/11 Build · waiting on @builder · done by 1:00 PM · resumes on its own"
+    running = [{"session_id": "proc_def", "notify_on_complete": True}]
+    monkeypatch.setitem(sys.modules, "hermes_cli.goals", SimpleNamespace(
+        gather_background_processes=lambda owner_task_id=None: running if owner_task_id == "s1" else []))
+
+    def check():
+        return cpipe._unfinished(session_id="s1", final_response=reply)
+
+    nudge = check()
+    assert nudge["action"] == "continue" and "recorded wait" in nudge["message"]
+    awaited = {"session_id": "proc_abc", "notify_on_complete": False}
+    running.append(awaited)
+    assert check()["action"] == "continue"  # a process without a notification cannot wake the run
+    awaited["notify_on_complete"] = True
+    assert check() is None
+    running.remove(awaited)  # it completed, but an unrelated job is still running
+    assert "saved exit status" in check()["message"]
+    notices = []
+    ctx = SimpleNamespace(inject_message=lambda text, **_: notices.append(text) or True)
+    history = [{"role": "assistant", "content": reply}]
+    cpipe._watch(ctx, session_id="s1", user_message="go", assistant_response=reply, conversation_history=history)
+    cpipe._watch(ctx, session_id="s1", user_message="go", assistant_response=reply, conversation_history=history)
+    assert len(notices) == 1 and "saved exit status" in notices[0]
+
+
 def test_checklist_progress_resets_streak(tmp_path):
     path = tmp_path / "track.json"
     path.write_text('[{"id":"T1","status":"open"}]')

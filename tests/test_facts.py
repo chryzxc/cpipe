@@ -65,6 +65,22 @@ def test_cut_off_or_missing_results_ask_for_a_rerun(tmp_path):
         facts.results(tmp_path / "o.json", "jest", [str(tmp_path / "missing.json")], "/x")
 
 
+@pytest.mark.parametrize("tree,raw", [("head", JEST), ("base", JEST), ("head", "{"),
+                                      ("head", {"kind": "tests", "passed": "not a list"})])
+def test_invalid_comparison_record_names_evidence_to_regenerate(tmp_path, capsys, tree, raw):
+    d = tmp_path / "results"
+    d.mkdir()
+    for side in ("base", "head"):
+        write(d / f"focused.{side}.json", {"kind": "tests", "passed": ["a"], "failed": [],
+                                           "skipped": [], "errors": []})
+    write(d / f"focused.{tree}.json", raw)
+    with pytest.raises(SystemExit, match=rf"focused\.{tree}\.json.*regenerate"):
+        facts.main(["cpipe.py", "compare", str(tmp_path), "focused"])
+    assert not capsys.readouterr().out
+    verdict = facts.gate(tmp_path)
+    assert verdict.startswith("FIX:") and f"focused.{tree}.json" in verdict and "regenerate" in verdict
+
+
 def put(run, name, **kw):
     (run / "results").mkdir(parents=True, exist_ok=True)
     rec = {"kind": "tests", "passed": [], "failed": [], "skipped": [], "errors": [], **kw}

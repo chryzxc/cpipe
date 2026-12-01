@@ -1,7 +1,9 @@
 # cpipe: roles
 
-Build, QA and review always run in a session of their own, so each starts from a short context and never inherits
-this chat's history: on the profile the roles file names, else on this chat's own profile and model (Run, below).
+On the full route, applicable Build, QA and Review run in separate sessions: on the profile the roles file names,
+else on this chat's own profile and model (Run, below). On the contained styling route, the configured builder
+(or this chat if none) owns the combined brief, including rendered QA and Clean. The chat still owns Verify and
+Report. Apply the routing and escalation criteria in `SKILL.md` before briefing any role.
 Plan, design, security and explore get a session only when the roles file names a profile for them.
 
 ## The roles file
@@ -20,13 +22,13 @@ roles:
   explore: <profile>    # maps the code (step 2), only when no plan or build profile is set
 ```
 
-Every key is optional. A missing or empty `build`, `qa` or `review` runs on this chat's own profile and model; a
+Every key is optional. On the full route, a missing `build`, `qa` or `review` runs on this chat's profile and model; a
 missing `plan`, `design`, `security` or `explore` is done as the flow says without it. Read the file once in step 1,
 write the roles in the run log, and tell the user in one line who does each step:
 
 `Roles: plan → @<profile> (explores too), build → @<profile>, review → this chat's model (own session), …`
 
-Without a roles file: `Roles: no cpipe.yaml, build, QA and review on this chat's model, each in its own session`.
+Without a roles file, use this chat's model and report which steps run in their own sessions for the chosen route.
 This is a notice, not a question: keep going. When the task came from `/cpipe`, its start message already showed the
 team: skip this line.
 
@@ -56,13 +58,13 @@ reads the code again. So the code is explored once, each role keeps one session,
   the builder cleans its own diff and makes every fix verify, QA and review ask for. An explore profile is used
   only when neither is set: a second reader repeats the reading. Steps 2, 4 and 5 are the planner's or the
   builder's, apart from set up's checks and baseline (`steps/setup.md`).
-- **A thin chat.** With a build profile, you run the flow and never read the project's code: no source or test
-  files, no searches in them, no reproducing a failure, no checking a finding against the code, no scripts of
-  your own. You read the replies, `git status --short`, `git diff --stat` and `--name-only`, the output of the
+- **A thin chat.** With a build profile, read source or test files only to decide or check the route. Leave bug
+  reproduction and inspecting findings to the role. Read the replies, `git status --short`, `git diff --stat`
+  and `--name-only`, the output of the
   completion gate's searches, the result lines of the checks, and the sections of `plan.md` a check, a brief or
   the report needs: find them by heading (`grep -n '^\(#\|- \*\*\)' plan.md`) and read those line ranges, never
   the whole plan. A step a profile does needs no step file and none of your skills in this chat: the profile
-  loads its own. Anything that needs the code is a follow-up for the builder.
+  loads its own. Work that needs the code goes to the builder.
 - **One session per role per worktree.** Every later piece of work for a role resumes its session, the next
   delivery's and a later run's in the same worktree included (Follow-ups).
 - **Only where it pays.** Design only for a new or changed screen (`steps/design.md`), QA only where its profile

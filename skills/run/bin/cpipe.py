@@ -187,6 +187,24 @@ def _load(path):
     return json.loads(path.read_text()) if path.is_file() else None
 
 
+def _result_record(path, *, allow_raw=False):
+    if not path.is_file():
+        return None
+    problem = f"{path.name}: invalid comparison record; regenerate it with results (keep raw reporter output separate)"
+    try:
+        data = _load(path)
+    except (OSError, ValueError) as exc:
+        raise ValueError(problem) from exc
+    if not isinstance(data, dict) or data.get("kind") not in ("tests", "static"):
+        if allow_raw:
+            return None
+        raise ValueError(problem)
+    if not all(isinstance(v := data.get(k), list) and all(isinstance(n, str) for n in v)
+               for k in ("passed", "failed", "skipped", "errors")):
+        raise ValueError(problem)
+    return data
+
+
 def _bad(r):
     return set(r["failed"]) | set(r["errors"]) if r else set()
 
@@ -200,13 +218,13 @@ def _error_kind(name):
 def compare(run_dir, check):
     """Every failing name on the delivery is new, baseline, flaky or still to run alone: never undecided."""
     d = Path(run_dir) / "results"
-    base, head = _load(d / f"{check}.base.json"), _load(d / f"{check}.head.json")
+    base, head = _result_record(d / f"{check}.base.json"), _result_record(d / f"{check}.head.json")
     out = {k: [] for k in ("new", "baseline", "fixed", "flaky", "rerun-head", "rerun-base")}
     if head is None:
         out["rerun-head"] = ["*"]
         return out
     # Only records `results` wrote: a reporter's raw output saved next to them matches the glob too
-    alone = {tree: [r for p in sorted(d.glob(f"{check}.{tree}-alone*.json")) if "kind" in (r := _load(p) or {})]
+    alone = {tree: [r for p in sorted(d.glob(f"{check}.{tree}-alone*.json")) if (r := _result_record(p, allow_raw=True))]
              for tree in ("base", "head")}
     base_bad = _bad(base) | {n for r in alone["base"] for n in _bad(r)}
     base_ok = set(base["passed"]) if base else set()
@@ -374,7 +392,11 @@ def gate(run_dir, sid=None):
         fix.append("no check results: save each check's results on the base and the delivery with results "
                    "(results/<check>.base.json, results/<check>.head.json)")
     for check in checks:
-        c = compare(run_dir, check)
+        try:
+            c = compare(run_dir, check)
+        except ValueError as exc:
+            fix.append(str(exc))
+            continue
         fix += [f"{check}: new failure {n}" for n in c["new"]]
         fix += [f"{check}: run {n} alone on the delivery (results {check}.head-alone.json)" for n in c["rerun-head"]]
         fix += [f"{check}: run {n} on the base (results {check}.base-alone.json)" for n in c["rerun-base"]]
@@ -1249,7 +1271,11 @@ def main(argv):
         print(f"{args[0]}: {len(r['passed'])} passed, {len(r['failed'])} failed, {len(r['skipped'])} skipped, "
               f"{len(r['errors'])} errors")
     elif cmd == "compare":
-        for k, v in compare(args[0], args[1]).items():
+        try:
+            comparison = compare(args[0], args[1])
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        for k, v in comparison.items():
             print(f"{k}: {', '.join(v) or '-'}")
     elif cmd == "track":
         print(track(args[0], args[1], args[2:]))

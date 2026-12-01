@@ -42,10 +42,9 @@ whatever context blocks the chat adds to it: do it as part of the run, then make
 same reply; a reply that only reports the result stops the run. A question about the run ("is it done?") is handled
 the same way while any instruction is unmet. Steering that adds work (another bug, another behavior) is either added
 to the plan as numbered steps with their acceptance criteria, or, when it is a different problem, kept for a
-follow-up after the report; say which in that line and note it in the run log. Steering that asks to reproduce or
-try a behavior (in a browser, an emulator, a simulator or on a device) is QA's work (`steps/qa.md`): give it to the
-QA profile in a brief of its own, running alongside the build, never in this chat, whose every reply resends the
-whole chat; its result comes back as a QA reply. Steering that sets up the user's own local testing (start or
+follow-up after the report; say which in that line and note it in the run log. Reapply the routing criteria to
+new scope (`SKILL.md`, Choose the route before handing off). Steering that asks to reproduce or try a behavior
+is QA's work (`steps/qa.md`): follow the active route for its owner. Steering that sets up the user's own local testing (start or
 restart the app, a test login, a temporary local-only edit such as skipping a password check) is not a change to
 deliver: do it yourself in this chat at once, the way the user said and no bigger, never through a role and never
 wrapped in setup they did not ask for (another database, a bootstrap script, network blocks). Keep a temporary edit
@@ -73,8 +72,15 @@ When a profile or check this run started is running with a completion notificati
 until it finishes, end the turn with exactly this line, the time being when its time limit ends:
 `⏳ <n>/11 <Step> · waiting on <who or what> · done by <clock time> · resumes on its own`, such as
 `⏳ 8/11 QA · waiting on @tester's checks · done by 12:29 PM · resumes on its own`. Never a line of your own:
-without the time and the resume note a wait looks like a stop. Its
-notification starts the next turn. With nothing running, a reply without a tool call ends the turn on nothing, so
+without the time and the resume note a wait looks like a stop. Its notification starts the next turn.
+For a wait on background processes, add `Wake: <process id> [<process id> ...]`
+to `now.md` in the same write as the wait line. Use the process-tool IDs for the work being waited on, not PIDs,
+and exclude progress ticks and unrelated jobs. Clear or replace that line at the next checkpoint. Delegated lane
+and board waits keep their own notification procedure. If the guard says those jobs cannot wake the chat, read
+the saved exit status and result before deciding what's next. Wait on the exact live process if it has no wake;
+never launch it again just because the notification is missing.
+
+With nothing running, a reply without a tool call ends the turn on nothing, so
 end a turn only on such a wait, a needed approval (above), the pause message, the `❓` waiting-on-your-answer
 lines when `gate` says `ASK` (`spec.md`), or the report. A wait line with
 nothing of this chat's running comes back to you as unfinished. Progress updates go in

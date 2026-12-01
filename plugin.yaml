@@ -1,5 +1,5 @@
 name: cpipe
-version: 4.55.2
+version: 4.56.0
 manifest_version: 2
 api_version: 1
 author:
@@ -7,7 +7,7 @@ author:
   url: https://github.com/chryzxc
 provides_tools: []
 provides_hooks: [post_llm_call, pre_llm_call, pre_verify]
-description: "Autonomous coding delivery: hand over a task, get back reviewed, verified code. Plans, writes the tests first, builds, verifies with the project's own checks, runs QA and an independent review, commits and reports. Self-learning: every miss becomes a learning for your next runs, without overriding cpipe's core rules. Built entirely from skills."
+description: "Autonomous coding delivery: plan, build, verify, run QA and independent review where warranted, commit and report. Contained styling uses one delivery owner and still requires rendered QA. Self-learning improves future runs without overriding cpipe's core rules."
 license: MIT
 homepage: https://github.com/chryzxc/cpipe
 tags: [hermes-agent, autonomous-agents, coding-agent, development-workflow, tdd, testing, code-review, qa, skills, self-learning, graph-engineering, context-engineering]

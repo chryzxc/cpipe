@@ -15,13 +15,16 @@ in the run log with one of four honest states:
 | **baseline** | It fails the same way on the base, before your change. Not caused by you. |
 | **not run here** | It cannot run on this machine. Say why and how you verified instead. |
 
-A result counts only for the tree it ran on. After any change, earlier results are stale: run them again. A
-worker's "it passes" is a claim until you run the command and read the output yourself.
+A result counts only for the tree it ran on. On a later slice in the same draft, retain proof only for unaffected
+work, citing the earlier tree and what makes it still applicable. Rerun affected checks and required final-tree
+gates. A worker's "it passes" is a claim until you run the command and read the output yourself.
 
 Compare failures with the baseline by name, never by count: save this run's results with
 `results <run dir>/results/<check>.head.json` and run `compare <run dir> <check>` (`cpipe:run`, Facts). Every
 **new** name is yours to fix, even when the total went down; a check with none is **pass** or **baseline**. Do every
-rerun it lists and compare again, until nothing is left to rerun. Find each new failure's cause first (Root cause,
+rerun it lists and compare again, until nothing is left to rerun. Keep raw reports outside the normalized
+comparison filenames. If `compare` or `gate` names an invalid record, regenerate it from the correct raw report
+with `results` before counting the check. Find each new failure's cause first (Root cause,
 in `steps/build.md`), then up to three fix attempts with different ideas per failure, then change the approach and
 loop (`cpipe:run`, Limits). With a build profile, the builder does that in a follow-up: give it each new failure's
 name and its failure lines from the log, never the log to read.
@@ -34,6 +37,9 @@ counts it as baseline in a new file too. A new error is fixed in the change's ow
 the project's config, dependencies or type setup, or files the change did not touch.
 
 ## Fast checks
+
+For contained styling, keep the focused checks and render evidence in `SKILL.md`; the heavier related build
+and separate review below are for the full route, unless a check is required or needed to prove the change.
 
 Tests run for the change, never the whole suite: the full suite takes most of a run's time, and the pull
 request's CI runs it. Run each check only where it proves something:

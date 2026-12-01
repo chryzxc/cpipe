@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.55.2
+version: 4.56.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -173,7 +173,7 @@ file tool from this skill's directory (the start message names its `SKILL.md`). 
 | 10. Clean | The builder's cleanup of its own diff, then the last verify on the final tree. | `steps/build.md` | build |
 | 11. Report | Commit, a draft pull request and a merge only if asked, the report. | `steps/publish.md`, then `steps/report.md` | |
 
-The review only reads the code, so it never waits for the tests: start it in the background as soon as the
+When independent review applies, it only reads the code, so it never waits for the tests: start it in the background as soon as the
 first verify's narrow tests, light checks and completion gate pass, then start the related tests and the build. QA
 runs the change, so it starts once those finish (one heavy job at a time). Nobody edits the worktree while they
 read it: for a look change with a mockup, the design profile checks QA's after shots against it as soon as QA
@@ -185,10 +185,35 @@ When the user asks for a draft pull request on the first commit, early or first,
 verify passes its gate, and later rounds push to it (`steps/publish.md`, Early draft); step 11 finishes it. Asked
 later, it opens once nothing runs in the worktree, never by pausing a profile.
 
-Every step runs on every task. A step that does not apply (design for an internal fix, QA for a docs change) is
-skipped with a one-line reason in the run log, never silently, and gets no profile. Steps 7 and 11 are always
-yours: the checks and the final word are never handed to anyone else. Steps one session does in one brief (a
-planner's explore to plan, a builder's explore to build) share one start line.
+Every step is accounted for. A step that does not apply is skipped with a one-line reason and no profile.
+Steps 7 and 11 are always yours: the checks and the final word are never handed off. Steps one session does in
+one brief share one start line.
+
+### Choose the route before handing off
+
+Default to the full flow above. Use **contained styling** only when the request and a quick look at the actual
+surface establish that it matches an existing pattern (for example, one component's spacing or size), with no
+changes to shared CSS or tokens, accessibility behavior, component logic, data, permissions or APIs. A small
+diff is not proof. If unclear, use the full flow. Keep the full flow for spec and board runs, and whenever a user,
+standing rule or repository requires an independent role or stricter checks. A configured roster alone is not
+such a requirement. Record `Route: contained styling | full · <reason>` in `now.md` and the run log.
+
+On contained styling, use one owner: the configured builder in one session, otherwise this chat. Combine
+Explore, Decide, Plan, Build, rendered QA and Clean with that owner; give it one brief with the narrow acceptance
+checks. Record Design and independent Review as not applicable, with the reason. QA still happens: render the
+actual component at relevant desktop and mobile sizes, check the changed geometry and adjacent/interactive
+states, and capture requested screenshots. The coordinator reads that evidence and runs the focused project
+checks on the final tree. Use the lightest project check that exercises the change; don't start an unrelated
+full build or a new QA session if the focused checks and working app prove it. Required checks, the gate,
+and publication/reporting rules are unchanged. A missing rendered result is not a pass: recover it or use the
+existing unverified-evidence procedure.
+
+Recheck the route against the diff before publication and when steering changes scope. If new work changes
+behavior, persisted data, permissions or an API, use the full flow for that slice: plan it, run applicable QA,
+and get fresh independent review of its frozen diff. If not yet published, include any earlier unverified or
+affected work. Keep the same draft when requested, retain evidence for unchanged and unaffected work (record
+its commit/tree and why it still applies), and rerun checks for affected paths and required final-tree gates.
+Do not repeat design, screenshots or role handoffs for an unaffected, already-proven slice.
 
 ## The user's own skills come first
 
@@ -247,16 +272,16 @@ learnings and skills: two levels above `$HERMES_HOME` when that is a profile's f
 `$HERMES_HOME/cpipe.yaml` when this profile has one of its own.
 
 If the roles file exists, it names a Hermes profile for some of the roles in the flow table. Hand those steps to the
-named profiles as `skill_view(name='cpipe:run', file_path='roles.md')` describes. Build, QA and review always run in
-a session of their own: without a profile for them, on this chat's own profile and model (`roles.md`). Other roles
+named profiles as `skill_view(name='cpipe:run', file_path='roles.md')` describes. On the full route, applicable
+Build, QA and Review run in their own sessions, on this chat's profile and model when unnamed. Other roles
 the file does not name are done as the flow says without them. Either way, tell the user once at the start who does
 each step. With a leading `--kanban` flag or a parallel lane brief in board mode, the named profiles get their steps as cards on the user's
 kanban board (`roles.md`, On the board); without a roles file there is nothing to hand over, so say that in the
 roles line and continue. A `--budget <tier>` at the start of the task, or `budget:` in the file, sets how hard the
 profiles reason (`roles.md`, Budget), and `--inherit` runs each profile on this chat's model for this run
 only (`roles.md`, This chat's model). A plan profile explores and plans in its own session and the builder
-builds from its plan; without one, the builder does the reading and planning too. This chat never reads the
-project's code (`roles.md`, How the work is split): it runs the flow, the checks and the facts, and stays small,
+builds from its plan; without one, the builder does the reading and planning too. Outside the scope check and
+in-chat work for contained styling, this chat runs the flow, the checks and the facts (`roles.md`), and stays small,
 so it rarely compacts.
 
 ## Run log
@@ -427,7 +452,7 @@ that already failed is never repeated.
 **Cost**
 - Consume the completion reply already returned; read a narrow reply file only when it points there. Do not
   reload logs, `now.md` or the plan just to acknowledge it. Update state at the actual step transition (Run log).
-- With a build profile, this chat never reads the project's code, and reads `plan.md` only by the sections it
+- With a build profile, this chat reads only the code needed to choose or recheck the route, and reads `plan.md` only by the sections it
   needs: the planner or the builder explores it once per run (`roles.md`, How the work is split). Without one,
   read once, in explore; after it, read code only as the diff and the lines a finding or a failure names.
 - One session per role per worktree: every follow-up, the next delivery and a later run there resume it (`roles.md`,

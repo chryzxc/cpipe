@@ -23,7 +23,7 @@ skills.
 cpipe turns one chat message into a finished delivery. You send the task and wait. cpipe sets up an isolated
 worktree, maps the code the change touches, settles open questions itself, writes a plan a builder can follow,
 writes the tests first, builds one verified change at a time, runs the project's own checks, uses the change
-like a user would, has it reviewed by a context that did not write it, cleans up, commits, and reports back
+like a user would, gets independent review where required, cleans up, commits, and reports back
 with the proof. Every miss, whether review, QA or you caught it, becomes a learning for the step that should
 have caught it, so your next runs get better without ever overriding cpipe's core rules.
 
@@ -628,8 +628,10 @@ S1  src/invoices/update.ts  updateInvoice()
 
 ## Configuration
 
-cpipe works with no configuration: build, QA and review each run in a fresh session on the chat's own profile and
-model, and the chat runs the flow and the checks.
+cpipe works with no configuration. On the full route, Build, QA and Review use separate sessions on the chat's
+own profile and model. A local styling fix that follows an existing pattern, leaves behavior unchanged, and has
+no independent-review requirement uses one owner with focused checks and rendered QA. If later scope adds behavior
+or data changes, cpipe runs the full flow for the new slice without redoing unaffected work on the same draft.
 
 ### Roles
 
@@ -648,7 +650,7 @@ roles:
   explore: <profile>    # maps the code, only when no plan or build profile is set
 ```
 
-Every role is optional. Build, QA and review always run in a session of their own: on the profile you name, else on
+Every role is optional. On the full route, Build, QA and Review run in sessions of their own: on the profile you name, else on
 the chat's own profile and model, so a step never starts on a weaker model or inherits the chat's long history. The
 chat stays in charge: it runs the flow and the checks, writes each brief to a file, and treats each answer as a
 claim to verify. One builder session builds and makes every fix for the whole run, and the chat never reads the
@@ -1002,8 +1004,8 @@ Any. It uses the project's own install, test, lint, typecheck and build commands
 instructions and CI workflow.
 
 **Do I need profiles?**
-No. Without `cpipe.yaml`, build, QA and review run in fresh sessions on the chat's own model. A profile lets a
-different model or setup take a role. A review profile makes the review independent of the builder's model. A
+No. Without `cpipe.yaml`, the full route uses fresh sessions on the chat's model; contained styling stays in the
+chat. A profile lets a different model or setup take a role. A review profile separates the reviewer from the builder. A
 plan profile lets planning run on a different model from building.
 
 **Can two runs share a machine?**
