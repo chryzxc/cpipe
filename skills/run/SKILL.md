@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.56.0
+version: 4.57.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -420,8 +420,9 @@ that already failed is never repeated.
   instead of briefing again, or cut the scope to what the user's words need). Commit and push what is already
   verified when the user asked for pushes, write `Decided: <the new strategy> · because <what the loop had in
   common>`, and post it to the user in one line with the time it needs. Then go on with that strategy. A
-  strategy that loops too ends with the report: what is done and pushed, what is left and why, and what you
-  would try next, so the user decides; the run never grinds on in rounds the user cannot see.
+  stalled strategy is not a finished delivery. Keep the checklist open, change the implementation or verification
+  route, and run the gate again. Only a checked report closes the run. If the host refuses continuation or the
+  recovery budget is exhausted without a change to the gate or checklist, leave the run explicitly paused, not done.
 
 ## Guard rails
 

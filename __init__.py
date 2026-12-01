@@ -2,6 +2,7 @@
 /cpipe, a reminder on messages sent while a run is going, and the run's rules pinned in the system prompt."""
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -9,6 +10,7 @@ import time
 from pathlib import Path
 
 SKILL = Path(__file__).parent / "skills" / "run" / "SKILL.md"
+logger = logging.getLogger(__name__)
 
 # The user's standing answer to "may I go beyond the named fix?": a model asks it however the skill words its rules.
 SCOPE = ("Stick to the task's scope and never ask me for it: what the task needs inside the worktree is authorized. "
@@ -138,9 +140,32 @@ def register(ctx):
             ctx.register_command(f"cpipe-{name}", _mode(ctx, word),
                                  description=description, args_hint=hint, argument_mode="text" if hint else None)
     if hasattr(ctx, "register_hook"):
-        ctx.register_hook("pre_llm_call", _steering)
-        ctx.register_hook("pre_verify", _unfinished)
-        ctx.register_hook("post_llm_call", lambda **kw: _watch(ctx, **kw))
+        # The Codex app-server finishes without post_llm_call or pre_verify. It does run the final
+        # output transform. Pair it with the pre-turn hook so an interrupted or unrelated turn cannot wake a run.
+        turns = {}
+
+        def before(session_id="", turn_id="", user_message="", **_):
+            if turn_id and session_id and not os.environ.get("CPIPE_STEP"):
+                if len(turns) >= 128:
+                    turns.pop(next(iter(turns)), None)
+                turns[session_id] = (turn_id, _text(user_message)[:240])
+            return _steering(user_message=user_message, session_id=session_id)
+
+        def finish(session_id="", turn_id="", response_text="", **_):
+            current = turns.get(session_id)
+            if not current or current[0] != turn_id:
+                return None
+            turns.pop(session_id, None)
+            return _watch(ctx, session_id=session_id, turn_id=turn_id, user_message=current[1],
+                          assistant_response=response_text)
+
+        def verify(session_id="", **kw):
+            if not _halt(turns.get(session_id, (None, ""))[1]):
+                return _unfinished(session_id=session_id, **kw)
+
+        ctx.register_hook("pre_llm_call", before)
+        ctx.register_hook("pre_verify", verify)
+        ctx.register_hook("transform_llm_output", finish)
     if hasattr(ctx, "register_system_prompt_section"):
         ctx.register_system_prompt_section("cpipe.run", _pinned, max_chars=PINNED_MAX)
 
@@ -274,9 +299,6 @@ STEERING = ("[cpipe] A cpipe run is going in this chat and this message arrived 
             "message is the user's reply to the planner: pass it on word for word (cpipe:run, spec.md). A message that "
             "tells you to stop or cancel the run, or not to use cpipe, is not steering: it ends the run now "
             "(cpipe:run, The user ends the run).")
-# The run's own lines (skills/run/SKILL.md, Status lines) and the report's status lines (steps/report.md).
-STEP_LINE = re.compile(r"^(?:[✅⏳❓⚠❌—]\ufe0f? )?\d{1,2}/11 |^Resuming at \d{1,2}/11 ", re.M)
-REPORT_LINE = re.compile(r"^(?:✅ Done|⚠\ufe0f? Done except|✅ Approved|⚠\ufe0f? Changes needed)", re.M)
 
 
 def _text(content):
@@ -285,27 +307,11 @@ def _text(content):
     return content if isinstance(content, str) else ""
 
 
-def _running(history):
-    """True when the newest cpipe marker in the chat is a start or a step line, not the report."""
-    for msg in reversed(history or []):
-        if not isinstance(msg, dict):
-            continue
-        text = _text(msg.get("content"))
-        if msg.get("role") == "user" and text.startswith(MARKS):
-            return True
-        if msg.get("role") == "assistant":
-            if REPORT_LINE.search(text):
-                return False
-            if STEP_LINE.search(text):
-                return True
-    return False
-
-
-def _steering(user_message=None, conversation_history=None, session_id="", **_):
+def _steering(user_message=None, session_id="", **_):
     """Context for a user message that arrives while a run is going (no flow control: the skill decides). A run
     is going only while it is registered: its report closes it, and later messages are the user's own work."""
     message = _text(user_message).lstrip()
-    if not message or message.startswith((*MARKS, "/cpipe", "[cpipe")) or not _running(conversation_history):
+    if not message or os.environ.get("CPIPE_STEP") or message.startswith((*MARKS, "/cpipe", "[cpipe")):
         return None
     run = _run_dir({"session_id": session_id})
     return {"context": STEERING} if (run and run.is_dir()) or _pending(session_id) else None
@@ -349,7 +355,7 @@ def _waiting(session_id, wake_ids=()):
     running = gather_background_processes(owner_task_id=session_id or None)
     if wake_ids:
         return bool(session_id) and any(p.get("session_id") in wake_ids and p.get("notify_on_complete") for p in running)
-    return bool(running)
+    return any(p.get("notify_on_complete") for p in running)
 
 
 def _facts():
@@ -416,9 +422,10 @@ def _unfinished(session_id="", final_response="", **_):
         return None
 
 
-WATCH = ("[cpipe watcher] Your last reply ended the turn, but the run is not finished and nothing it started is "
-         "running to wake it. The gate: {verdict}\n{ask}\nCheck that reply against the goal and spec.md: was "
-         "what it did right, and what is the next item? Do it now and go on to the report (cpipe:run).")
+WATCH = ("[cpipe watcher] The registered run is still open. The gate: {verdict}\n{ask}\n"
+         "Reconcile the user's instructions, spec.md and actual evidence. Fix or verify the next open item now; "
+         "do not submit an incomplete fix or end on a checkpoint. Loop until `report --check` closes the run, "
+         "or until the gate identifies a genuine user action. Keep all original safety and approval boundaries.")
 ASKS = {
     "paused": "The turn limit paused it: go on from its Next line.",
     "wait": "It ended on a ⏳ wait with nothing running: start what it waits on in the background, or do the work.",
@@ -427,16 +434,20 @@ ASKS = {
     "report": "Every item is done: write the report now (steps/report.md).",
     "fix": "Do the next item.",
     "stuck": "This is nudge {n} with no change in the gate or the checklist: the same approach is not working. "
-             "Change it (cpipe:run, Limits): re-read the failure, re-plan that item, or take another design.",
+             "Change it now (cpipe:run, Limits): reproduce the root cause, change the implementation strategy or "
+             "verification route, then check the remaining requirements. Preserve verified work.",
 }
-STUCK_AT, GIVE_UP = 3, 8  # ponytail: identical nudges before "change approach" / before the watcher lets go
-HALT = re.compile(r"\b(stop|pause|hold|cancel|abort)\b", re.I)
+STUCK_AT, GIVE_UP = 3, 8  # wake budget for an unchanged gate/checklist, not a completion exception
+HALT = re.compile(r"^(?:please\s+)?(?:/cpipe-stop\b|/stop\b|"
+                  r"(?:stop|pause|hold|cancel|abort)(?:\s+(?:this|the|cpipe)\s+run\b|[.!?\s]*$))", re.I)
+
+
+def _halt(message):
+    return message.startswith(STOP) or bool(HALT.match(message.strip()))
 
 
 def _nudge(reply, verdict):
     """What the watcher asks of the next turn, or None when this turn may end where it did."""
-    if REPORT_LINE.search(reply):
-        return None
     kind = verdict.split(":", 1)[0]
     if reply.lstrip().startswith("⏳ Paused"):
         return "paused"
@@ -449,10 +460,9 @@ def _nudge(reply, verdict):
     return "wait" if "⏳" in reply else "fix"
 
 
-def _progress(run, verdict, ask, seen=None):
-    """How many nudges in a row found the run as it is now (gate and checklist unchanged), this one included."""
+def _progress(run, verdict, seen):
+    """Propose a recovery count; only a queued continuation spends it. Reply wording is not progress."""
     import hashlib
-    seen = seen or run / "watch.txt"
     try:
         previous = seen.read_text().split()
         last, count = previous[:2]
@@ -465,32 +475,27 @@ def _progress(run, verdict, ask, seen=None):
         track_hash = hashlib.sha1(track.encode()).hexdigest()
     except (OSError, ValueError):
         track_hash = prior_track or hashlib.sha1(b"").hexdigest()
-    mark = hashlib.sha1(f"{verdict}\n{track_hash}\n{ask}".encode()).hexdigest()
+    mark = hashlib.sha1(f"{verdict}\n{track_hash}".encode()).hexdigest()
     n = count + 1 if last == mark else 1
-    seen.write_text(f"{mark} {n} {track_hash}")
-    return n
+    return n, f"{mark} {n} {track_hash}"
 
 
-def _watch(ctx, session_id="", user_message="", assistant_response="", conversation_history=None, **_):
-    """post_llm_call: the run's watcher. After each turn of a run's chat it reads the gate; when the turn ended
-    with the run unfinished and nothing running to wake it, it queues the next turn, the way Hermes' goal loop
-    continues one, with the gate's facts and a check of the last reply. A turn the user stopped is left alone."""
+def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="", conversation_history=None):
+    """Check the registered run, not the transcript. Return replacement final text only when resuming or blocked."""
     try:
-        if os.environ.get("CPIPE_STEP") or _subagent(session_id):
+        if not session_id or os.environ.get("CPIPE_STEP") or _halt(_text(user_message)):
             return  # a role's session ends on its step; a lane (a sub-agent) is resumed by its dispatcher
-        message = _text(user_message)
-        if not message.startswith(MARKS) and not message.startswith("[cpipe") and HALT.search(message[:200]):
-            return
-        if not _running(conversation_history):
-            return
         run = _run_dir({"session_id": session_id})
         if not run or not run.is_dir():
             run = None
             if not _pending(session_id):
                 return
-        response = _text(assistant_response)
+        if _subagent(session_id):
+            return
+        response = _text(assistant_response).lstrip()
         ids = _wake_ids(run, response)
-        if (_waiting(session_id, ids) if ids else _waiting(session_id)):
+        if response.startswith("⏳") and not response.startswith("⏳ Paused") and (
+                _waiting(session_id, ids) if ids else _waiting(session_id)):
             return
         verdict = _gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent)
         ask = "wait" if ids else _nudge(response, verdict)
@@ -499,23 +504,31 @@ def _watch(ctx, session_id="", user_message="", assistant_response="", conversat
         # A repeated hook callback is not a new turn. Keep the recovery budget for actual turns, not duplicates.
         import hashlib
         event_path = run / "watch-event.txt" if run else _root() / "cpipe" / "active" / f"{session_id}.event"
-        track = (run / "track.json").read_text() if run and (run / "track.json").exists() else ""
-        event = hashlib.sha256(json.dumps([session_id, len(conversation_history or []), message,
-                                          _text(assistant_response), verdict, track]).encode()).hexdigest()
+        identity = turn_id or [len(conversation_history or []), user_message, response]
+        event = hashlib.sha256(json.dumps([session_id, identity]).encode()).hexdigest()
         if event_path.exists() and event_path.read_text() == event:
             return
-        n = _progress(run, verdict, ask, None if run else _root() / "cpipe" / "active" / f"{session_id}.watch")
+        seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
+        n, stamp = _progress(run, verdict, seen)
         if n > GIVE_UP:
-            return
+            return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
-        from gateway.session_context import get_session_env
-        key = get_session_env("HERMES_SESSION_KEY") or get_session_env("HERMES_SESSION_ID") or None
+        try:
+            from gateway.session_context import bound_session_key
+            key = bound_session_key() or session_id
+        except ImportError:
+            from gateway.session_context import get_session_env
+            key = get_session_env("HERMES_SESSION_KEY") or session_id
         accepted = ctx.inject_message(WATCH.format(verdict=_short(verdict, 1500), ask=hint),
                                       role="user", session_key=key)
-        if accepted is not False:
-            event_path.write_text(event)
-    except Exception:  # a hook never breaks a session
-        return
+        if not accepted:
+            logger.warning("cpipe completion watcher could not queue the next turn")
+            return "cpipe could not queue its next turn in Hermes. The run is still open."
+        event_path.write_text(event)
+        seen.write_text(stamp)
+        return "cpipe is continuing with the remaining work; this is not the final report."
+    except Exception:
+        logger.warning("cpipe completion watcher failed", exc_info=True)
 
 
 def _home():

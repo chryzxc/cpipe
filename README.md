@@ -57,11 +57,11 @@ missing, it works around the obstacle, records what it could not verify, and kee
 
 - **Unattended, end to end.** The task is the last message you send. No plan approval, no stops to ask: open
   questions are decided and listed with their reasons in the report.
-- **A watcher that keeps it going.** After every turn of a run, cpipe reads the run's gate. When a turn ended
-  with work left and nothing running to wake it (a turn-limit pause, a wait on nothing, a summary instead of the
-  next step), it queues the next turn with the gate's facts and asks the run to check its last reply against the
-  goal and the spec. When several nudges in a row change nothing, it tells the run to change approach. It never
-  nudges a turn you stopped, a ❓ question waiting on you, or a finished report.
+- **A completion loop, not a partial report.** On both the standard Hermes loop and Codex app-server, cpipe
+  checks the registered run as the turn finishes. If work is still open, it queues the next turn with the gate's
+  evidence; a “Done” line or a missing chat history cannot close the run. It changes approach when stuck and
+  explicitly pauses the still-open run if recovery makes no progress. It does not queue more work after a stop,
+  a checked report, a genuine user-only decision, or a wait already armed to wake the run.
 - **Like the rest of the project.** For each thing a change outputs or does (a message or email, a date or time,
   a page, an endpoint, a job), explore finds the existing feature of the same kind and the spec names it in an
   L line: the fields it carries, its template, whose time zone and locale it uses. `gate` stays at FIX until the

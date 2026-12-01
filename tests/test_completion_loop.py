@@ -1,0 +1,127 @@
+"""A cpipe run must not end because the model used final-sounding prose."""
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('completion_plugin', ROOT / '__init__.py')
+assert SPEC is not None and SPEC.loader is not None
+plugin = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(plugin)
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_SESSION_ID', 'owner')
+    monkeypatch.delenv('CPIPE_RUN', raising=False)
+    monkeypatch.delenv('CPIPE_STEP', raising=False)
+    monkeypatch.setitem(sys.modules, 'gateway.session_context', SimpleNamespace(
+        bound_session_key=lambda: 'owner-route', get_session_env=lambda name: None))
+    path = tmp_path / 'run'
+    path.mkdir()
+    (path / 'now.md').write_text('## Next\nFix the regression.\n')
+    (path / 'spec.md').write_text('# Spec\n')
+    results = path / 'results'
+    results.mkdir()
+    for tree in ('base', 'head'):
+        (results / f'check.{tree}.json').write_text(json.dumps(dict(
+            kind='tests', passed=['keeps saved values'], failed=[], errors=[], skipped=[])))
+    facts = plugin._facts()
+    facts.track(path, 'add', ['verify', 'Keep the saved value'])
+    facts.track(path, 'add', ['qa', 'Capture the requested screenshots'])
+    facts.active(path)
+    return path, facts
+
+
+class Chat:
+    def __init__(self):
+        self.hooks = {}
+        self.queued = []
+        self.accept = True
+
+    def register_skill(self, *_):
+        pass
+
+    def register_hook(self, name, cb):
+        self.hooks[name] = cb
+
+    def inject_message(self, text, *, role, session_key):
+        assert session_key == 'owner-route'
+        assert role == 'user'
+        if self.accept:
+            self.queued.append(text)
+        return self.accept
+
+    def turn(self, turn_id, reply, prompt='Finish it.', post=False):
+        # A Codex-style turn calls pre + transform, but not post. Compacted history has no step lines.
+        data = dict(session_id='owner', turn_id=turn_id, user_message=prompt, conversation_history=[])
+        self.hooks['pre_llm_call'](**data)
+        rendered = self.hooks['transform_llm_output'](session_id='owner', turn_id=turn_id, response_text=reply) or reply
+        if post and 'post_llm_call' in self.hooks:
+            self.hooks['post_llm_call'](**data, assistant_response=rendered)
+        return rendered
+
+
+def test_codex_completion_loop_uses_open_proof_not_status_prose(run, monkeypatch):
+    path, facts = run
+    monkeypatch.setattr(plugin, '_waiting', lambda *_: True)  # unrelated background job
+    chat = Chat()
+    plugin.register(chat)
+    assert 'continuing' in chat.turn('t1', '⚠️ Done except the actual fix and screenshots.', post=True)
+    assert len(chat.queued) == 1 and 'Keep the saved value' in chat.queued.pop()
+    items = {item['text']: item['id'] for item in json.loads((path / 'track.json').read_text())}
+    facts.track(path, 'set', [items['Keep the saved value'], 'done', 'base/head comparison'])
+    assert 'continuing' in chat.turn('t2', '✅ Done: I fixed the code.')
+    assert 'Capture the requested screenshots' in chat.queued.pop()
+    facts.track(path, 'set', [items['Capture the requested screenshots'], 'done', 'desktop.png and mobile.png'])
+    assert 'continuing' in chat.turn('t3', '✅ Done: skipped writing the report.')
+    assert 'write the report' in chat.queued.pop()
+    report = re.sub(r'<[^<>\n]+>', 'written', facts.report(path))
+    (path / 'report.md').write_text(report)
+    assert facts.check_report(path).startswith('PASS:')
+    assert chat.turn('t4', report, post=True) == report
+    assert not chat.queued
+
+
+def test_finish_does_not_trigger_stop_and_explicit_stop_does(run):
+    chat = Chat()
+    plugin.register(chat)
+    assert chat.turn('stop', 'Stopping now.', 'Please stop the run.', post=True) == 'Stopping now.'
+    assert not chat.queued
+    assert 'continuing' in chat.turn('finish', 'There is still work to do.', 'Finish everything. Do not stop on a partial fix.')
+    assert len(chat.queued) == 1
+
+
+def test_real_approval_or_armed_wait_do_not_restart_the_loop(run, monkeypatch):
+    chat = Chat()
+    plugin.register(chat)
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'NEEDS-USER: approval to publish')
+    request = '⚠️ Approval required to publish.'
+    assert chat.turn('ask', request) == request
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: run QA')
+    path, _ = run
+    (path / 'now.md').write_text('Wake: proc_1\n')
+    monkeypatch.setattr(plugin, '_waiting', lambda sid, ids=(): ids == {'proc_1'})
+    wait = '⏳ 8/11 QA · waiting on screenshots · resumes on its own'
+    assert chat.turn('wait', wait, post=True) == wait
+    assert not chat.queued
+
+
+def test_refused_wake_is_visible_and_does_not_spend_recovery_budget(run):
+    path, _ = run
+    chat = Chat()
+    plugin.register(chat)
+    chat.accept = False
+    text = chat.turn('denied', 'Partial fix.', post=True)
+    assert 'could not queue' in text and 'still open' in text
+    assert not (path / 'watch.txt').exists()
+    assert not chat.queued
+    chat.accept = True
+    assert 'continuing' in chat.turn('accepted', 'Partial fix.')
+    assert len(chat.queued) == 1

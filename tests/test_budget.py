@@ -78,22 +78,15 @@ def test_start_message_counts_learned_rules(tmp_path, monkeypatch):
 
 def test_mid_run_message_gets_the_steering_reminder(tmp_path, monkeypatch):
     monkeypatch.setenv("CPIPE_RUN", str(tmp_path))
-    start = {"role": "user", "content": cpipe.START.format(skill="s", root="r") + "fix it"}
-    step = {"role": "assistant", "content": "✅ 6/11 Build · 29 min · 4 files"}
-    report = {"role": "assistant", "content": "✅ Done: fix it\n\nSummary"}
-    msg = {"role": "user", "content": "change the PR title"}
-    assert cpipe._steering("change the PR title", [start, msg])["context"] == cpipe.STEERING
-    assert cpipe._steering([{"type": "text", "text": "merge it"}], [start, step, msg])
-    assert cpipe._steering("change the PR title", [start, step, report, msg]) is None
-    assert cpipe._steering("/cpipe continue", [start, step]) is None
-    assert cpipe._steering("hello", [msg]) is None
-    resumed = {"role": "user", "content": cpipe.CONTINUE.format(skill="s", root="r", version="1", verdict="") + "continue"}
-    assert cpipe._steering("merge it", [resumed, msg])
-    assert cpipe._steering(resumed["content"], [start, step]) is None
-    # A closed run (its report passed, unregistered) steers nothing, even when the chat's report line was off.
+    assert cpipe._steering("change the PR title")["context"] == cpipe.STEERING
+    assert cpipe._steering([{"type": "text", "text": "merge it"}])
+    assert cpipe._steering("/cpipe continue") is None
+    resumed = cpipe.CONTINUE.format(skill="s", root="r", version="1", verdict="") + "continue"
+    assert cpipe._steering(resumed) is None
+    # A closed run (its report passed, unregistered) steers nothing even without a report line.
     monkeypatch.delenv("CPIPE_RUN")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    assert cpipe._steering("make the history a modal", [start, step, msg], session_id="s1") is None
+    assert cpipe._steering("make the history a modal", session_id="s1") is None
 
 
 def test_continue_reuses_the_loaded_skill():
@@ -190,7 +183,7 @@ def test_a_turn_cannot_end_on_a_question_while_the_gate_has_work(tmp_path, monke
     goals = types.SimpleNamespace(gather_background_processes=lambda owner_task_id=None: running)
     monkeypatch.setitem(sys.modules, "hermes_cli.goals", goals)
     assert "nothing this chat started is running" in cpipe._unfinished(session_id="s1", final_response=wait)["message"]
-    running.append({"pid": 1, "status": "running"})
+    running.append({"pid": 1, "status": "running", "notify_on_complete": True})
     assert cpipe._unfinished(session_id="s1", final_response=wait) is None
     assert cpipe._unfinished(session_id="other", final_response=ask) is None  # no run in that chat
     monkeypatch.setenv("CPIPE_STEP", "build")  # a role's own session ends on its reply
@@ -253,16 +246,23 @@ def test_only_the_delegated_lane_with_a_request_can_yield(tmp_path, monkeypatch)
 
 def test_checklist_progress_resets_streak(tmp_path):
     path = tmp_path / "track.json"
+    seen = tmp_path / "watch.txt"
+
+    def count():
+        n, stamp = cpipe._progress(tmp_path, "FIX: R1", seen)
+        seen.write_text(stamp)
+        return n
+
     path.write_text('[{"id":"T1","status":"open"}]')
-    assert cpipe._progress(tmp_path, "FIX: R1", "fix") == 1
+    assert count() == 1
     path.write_text('[ { "id": "T1", "status": "open" } ]')
-    assert cpipe._progress(tmp_path, "FIX: R1", "fix") == 2
+    assert count() == 2
     path.write_text('[{"id":"T1","status":"done"}]')
-    assert cpipe._progress(tmp_path, "FIX: R1", "fix") == 1
+    assert count() == 1
     path.write_text('{invalid')
-    assert cpipe._progress(tmp_path, "FIX: R1", "fix") == 2
+    assert count() == 2
     path.unlink()
-    assert cpipe._progress(tmp_path, "FIX: R1", "fix") == 3
+    assert count() == 3
 
 
 def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkeypatch):
@@ -305,7 +305,7 @@ def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkey
     assert "❓" in turn("Still working.")
     verdict["v"] = "PASS: every item done"
     assert "write the report" in turn("All done!")
-    assert turn("✅ Done · fix it") is None
+    assert "write the report" in (turn("✅ Done · fix it") or "")  # prose cannot close a registered run
 
 
 
@@ -384,8 +384,7 @@ def test_stop_ends_the_run_at_once(tmp_path, monkeypatch):
     ctx = Ctx()
     assert cpipe._start(ctx, "stop").startswith("**cpipe** · run stopped")
     assert not list(active.iterdir()) and ctx.text == cpipe.STOP
-    start = {"role": "user", "content": cpipe.START.format(skill="s", root="r") + "fix it"}
-    assert cpipe._steering("now the modal", [start], session_id="s1") is None  # closed: plain work again
+    assert cpipe._steering("now the modal", session_id="s1") is None  # closed: plain work again
     ctx.text = None
     assert cpipe._start(ctx, "stop") == cpipe.NOT_RUNNING and ctx.text is None
     assert "not to use cpipe" in cpipe.STEERING  # a plain "don't use cpipe" ends the run too
