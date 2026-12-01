@@ -1160,7 +1160,7 @@ def delegation_note():
 def _batch_gate(batch):
     """gate() of a --parallel batch (parallel.md): lanes to start are FIX, running lanes WAIT, all reported PASS."""
     out = lanes(batch, record=False).splitlines()
-    act = [line for line in out if re.match(r"(START|RESUME) \d+$", line)]
+    act = [line for line in out if re.match(r"(START|RESUME|BOARD) \d+$", line)]
     if act:
         return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)"
     if out[-1] == "DONE":
@@ -1169,11 +1169,11 @@ def _batch_gate(batch):
 
 
 def lanes(batch, at_once=4, report_of=None, record=True):
-    """Each lane of a --parallel batch with its state, then what to do: START, RESUME, WAIT or DONE. A START or
+    """Each lane of a --parallel batch with its state, then what to do: START, RESUME, BOARD, WAIT or DONE. A START or
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
     record=False only reads (the batch's gate)."""
     batch = Path(batch)
-    rows, todo, running, queued, now = [], [], 0, [], time.time()
+    rows, todo, board, running, queued, now = [], [], [], 0, [], time.time()
     requested_report = ""
     for lane in sorted((p for p in batch.iterdir() if (p / "brief.md").exists()), key=lambda p: (len(p.name), p.name)):
         issue = (lane / "brief.md").read_text().splitlines()[0].lstrip("# ").strip()
@@ -1199,6 +1199,13 @@ def lanes(batch, at_once=4, report_of=None, record=True):
         elif not s and now - started < STARTING:
             state = "starting"
             running += 1
+        elif _read(lane / "board-request.md"):
+            if _read(lane / "board-receipt.md"):
+                state = "board receipt ready"
+                todo.append(f"RESUME {lane.name}")
+            else:
+                state = "waiting for parent board action"
+                board.append(f"BOARD {lane.name}")
         elif (ask := _asking(lane, sid)) and (
                 not (lane / "inbox.md").exists() or (lane / "inbox.md").stat().st_mtime < (ended or started)):
             state = "❓ waiting on your answer, here · " + ask
@@ -1209,7 +1216,7 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             wait = int(ended + 2 * QUICK - now) if ended and ran is not None and ran < QUICK else 0
             todo.append(f"RESUME {lane.name}" + (f" after {wait}" if wait > 0 else ""))
         rows.append(f"{lane.name} {issue} · {state}")
-    free = max(at_once - running - len(todo), 0)
+    free = max(at_once - running - len(todo) - len(board), 0)
     todo += [f"START {name}" for name in queued[:free]]
     for verdict in todo:
         name = verdict.split()[1]
@@ -1217,9 +1224,9 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             (batch / name / "started").write_text(f"{now:.0f}\n")
             (batch / name / "session").unlink(missing_ok=True)
     note = delegation_note() if any(" after " not in t for t in todo) else ""
-    if not todo:
+    if not todo and not board:
         todo = ["WAIT"] if running or queued or any("❓" in r for r in rows) else ["DONE"]
-    out = ([note] if note else []) + rows + todo
+    out = ([note] if note else []) + rows + board + todo
     if requested_report:
         out += ["", f"Report of {report_of}:", requested_report]
     return "\n".join(out)

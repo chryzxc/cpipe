@@ -231,6 +231,26 @@ def test_wait_guard_requires_the_recorded_waking_process(tmp_path, monkeypatch):
     assert len(notices) == 1 and "saved exit status" in notices[0]
 
 
+def test_only_the_delegated_lane_with_a_request_can_yield(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    lane = tmp_path / "cpipe" / "lanes" / "batch" / "1"
+    lane.mkdir(parents=True)
+    (lane / "run").write_text(str(run))
+    (lane / "session").write_text("lane")
+    monkeypatch.delenv("CPIPE_STEP", raising=False)
+    monkeypatch.setattr(cpipe, "_root", lambda: tmp_path)
+    monkeypatch.setattr(cpipe, "_run_dir", lambda _: run)
+    monkeypatch.setattr(cpipe, "_gate", lambda *_: "FIX: role pending")
+    monkeypatch.setattr(cpipe, "_subagent", lambda _: True)
+    reply = "Board handoff ready"
+    assert cpipe._unfinished("lane", reply)["action"] == "continue"
+    (lane / "board-request.md").write_text("Create the plan card")
+    assert cpipe._unfinished("other", reply)["action"] == "continue"
+    assert cpipe._unfinished("lane", reply) is None
+
+
+
 def test_checklist_progress_resets_streak(tmp_path):
     path = tmp_path / "track.json"
     path.write_text('[{"id":"T1","status":"open"}]')
@@ -388,6 +408,9 @@ def test_each_mode_is_its_own_command():
     assert {f"cpipe-{name}" for name in cpipe.COMMANDS} | {"cpipe"} == set(ctx.commands)
     assert "Spec" in ctx.commands["cpipe-spec"]("fix it") and ctx.text.endswith("--spec fix it")
     assert "Lanes" in ctx.commands["cpipe-parallel"]("fix #1 and #2")
+    banner = ctx.commands["cpipe-kanban-parallel"]("fix #1 and #2")
+    assert "Lanes" in banner and "Board:" in banner
+    assert ctx.text.endswith("--kanban --parallel fix #1 and #2")
     assert ctx.commands["cpipe-continue"]().startswith("**cpipe** · resuming")
     assert ctx.commands["cpipe-stop"]() == cpipe.NOT_RUNNING
     assert ctx.commands["cpipe-spec"]() == cpipe.USAGE

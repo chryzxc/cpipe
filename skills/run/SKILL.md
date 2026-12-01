@@ -117,8 +117,8 @@ PR" or "open PRs" for several issues asks for a pull request per issue, never a 
 With `--parallel` at the start of the task, or parallel asked in words (mid-run included), each issue is delivered
 in a sub-agent of this chat instead (a lane), up to four at once, one issue included, and this chat is only their
 status monitor: it starts them and posts their status and reports, and a delivery it was running becomes a lane:
-`skill_view(name='cpipe:run', file_path='parallel.md')`. With both `--parallel` and `--kanban`, each lane sends
-its named role steps to the board. A sub-agent started from a lane's brief follows the
+`skill_view(name='cpipe:run', file_path='parallel.md')`. In parallel board mode, each lane hands its named role
+steps to the parent chat for board dispatch. A sub-agent started from a lane's brief follows the
 same file, In a lane.
 
 ## Flow
@@ -277,7 +277,8 @@ Build, QA and Review run in their own sessions, on this chat's profile and model
 the file does not name are done as the flow says without them. Either way, tell the user once at the start who does
 each step. With a leading `--kanban` flag or a parallel lane brief in board mode, the named profiles get their steps as cards on the user's
 kanban board (`roles.md`, On the board); without a roles file there is nothing to hand over, so say that in the
-roles line and continue. A `--budget <tier>` at the start of the task, or `budget:` in the file, sets how hard the
+roles line and continue. The coordinator still creates or reuses one tracking card for board mode even when
+there are no named roles. A `--budget <tier>` at the start of the task, or `budget:` in the file, sets how hard the
 profiles reason (`roles.md`, Budget), and `--inherit` runs each profile on this chat's model for this run
 only (`roles.md`, This chat's model). A plan profile explores and plans in its own session and the builder
 builds from its plan; without one, the builder does the reading and planning too. Outside the scope check and

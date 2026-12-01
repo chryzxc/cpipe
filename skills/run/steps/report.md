@@ -47,6 +47,9 @@ same way every time. With several deliveries, one status line per delivery first
 a heading naming its issue. Its `PASS` closes the run for this chat (`cpipe:run`, After the report).
 When Needs attention has work for later, the report goes out with the board offer (Board offer below) instead.
 
+For a standalone board-mode run, reconcile its tracking card (`kanban.md`, Tracking card) against the verified
+delivery before replying. Parallel lanes leave the batch tracking card to the parent chat.
+
 Short, and still complete: the user reads it in a minute and knows what changed, what was proven and what is
 left for them. What needs the user comes first; what went as planned is a count, not a row. Plain words,
 technical terms where they are precise; file and function names where they help. One line per row, cells of a

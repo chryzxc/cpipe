@@ -53,6 +53,7 @@ USAGE = f"""**cpipe** delivers a coding task unattended in this chat and reports
 | `/cpipe-spec <task>` | first work out the spec with you (choices to pick from), then it delivers on its own |
 | `/cpipe-parallel <issues>` | several issues, each in a sub-agent of this chat, reporting here |
 | `/cpipe-kanban <task>` | role steps go to your profiles as cards on your Hermes kanban board |
+| `/cpipe-kanban-parallel <issues>` | parallel issue lanes with specialist role steps on your Kanban board |
 | `/cpipe-inherit <task>` | start a run whose profiles inherit this chat's model, for this run only |
 | `/cpipe-continue [<note>]` | pick up a run that stopped, at its first unfinished step (or just: continue) |
 | `/cpipe-restart [<step>]` | redo the run from that step (default: explore) on its own roles |
@@ -113,6 +114,7 @@ COMMANDS = {
     "spec": ("--spec", "<task>", "Work out the spec with you first, then deliver it unattended"),
     "parallel": ("--parallel", "<issues>", "Deliver several issues at once, each in a sub-agent of this chat"),
     "kanban": ("--kanban", "<task>", "Deliver a task with role steps as cards on your kanban board"),
+    "kanban-parallel": ("--kanban --parallel", "<issues>", "Deliver independent issues in parallel with role steps on your Kanban board"),
     "inherit": ("--inherit", "<task>", "Start a run whose profiles inherit this chat's model, for this run only"),
     "continue": ("--continue", "[<note>]", "Pick up this chat's stopped cpipe run at its first unfinished step"),
     "restart": ("--restart", "[<step>]", "Redo this chat's cpipe run from a step (default: explore)"),
@@ -393,8 +395,16 @@ def _unfinished(session_id="", final_response="", **_):
         run = None if os.environ.get("CPIPE_STEP") else _run_dir({"session_id": session_id})
         if not run or not run.is_dir():
             return None
-        if _text(final_response).lstrip().startswith("⏳"):
-            ids = _wake_ids(run, _text(final_response))
+        reply = _text(final_response).lstrip()
+        if reply.startswith("Board handoff ready") and _subagent(session_id):
+            for request in (_root() / "cpipe" / "lanes").glob("*/*/board-request.md"):
+                lane = request.parent
+                if ((lane / "session").is_file() and (lane / "session").read_text().strip() == session_id
+                        and (lane / "run").is_file() and (lane / "run").read_text().strip() == str(run)
+                        and request.read_text().strip()):
+                    return None  # the completed delegation wakes the parent to handle the request
+        if reply.startswith("⏳"):
+            ids = _wake_ids(run, reply)
             if ids:
                 return None if _waiting(session_id, ids) else {"action": "continue", "message": STALE_WAIT}
             return None if _waiting(session_id) else {"action": "continue", "message": IDLE_WAIT}

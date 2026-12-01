@@ -421,6 +421,28 @@ def test_lanes_start_resume_and_report(tmp_path, monkeypatch):
     assert facts.lanes(batch).splitlines()[-1] == "DONE"
 
 
+def test_board_handoff_waits_for_parent_and_resumes_without_crash_delay(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now = time.time()
+    sessions(tmp_path, ("s1", "chat", now - 40, now - 5, None, now - 5, True))
+    batch = tmp_path / "batch"
+    lane = batch / "1"
+    lane.mkdir(parents=True)
+    (lane / "brief.md").write_text("# issue 1\n")
+    (lane / "started").write_text(str(now - 40))
+    (lane / "session").write_text("s1")
+    (lane / "board-request.md").write_text("Create the plan card")
+
+    assert facts.lanes(batch).splitlines()[-1] == "BOARD 1"
+    assert (lane / "session").read_text() == "s1"
+    assert facts.gate(batch).startswith("FIX: BOARD 1")
+
+    (lane / "board-receipt.md").write_text("plan card recorded")
+    assert facts.lanes(batch).splitlines()[-1] == "RESUME 1"
+    assert not (lane / "session").exists()
+    assert facts.lanes(batch).splitlines()[-1] == "WAIT"
+
+
 def test_delegation_note_only_for_a_pinned_sub_agent_model(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     config = tmp_path / "config.yaml"

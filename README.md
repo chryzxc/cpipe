@@ -164,6 +164,7 @@ In any Hermes chat, inside or near the repository:
 | `/cpipe <task>` | Delivers the task unattended and reports back in the same chat |
 | `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to four at once, each reporting back here |
 | `/cpipe-kanban <task>` | The same, with the role steps handed to your profiles as cards on your kanban board |
+| `/cpipe-kanban-parallel <issues>` | Independent deliveries in parallel, with specialist steps dispatched through Kanban |
 | `/cpipe-inherit <task>` | The same, with every profile inheriting this chat's model and provider for this run only |
 | `/cpipe-spec <task>` | Your plan profile works out the spec with you first, its questions shown as choices to pick; then the run delivers it unattended |
 | `/cpipe-budget [<tier>\|off]` | Shows the default budget, or saves or clears it in `cpipe.yaml` |
@@ -717,9 +718,10 @@ so the next run uses each profile's own model again. Kanban cards run on their p
 
 ### On the kanban board
 
-With `/cpipe-kanban <task>`, each handed-over step becomes a card assigned to its profile and run by the board's
+With `/cpipe-kanban <task>` or `/cpipe-kanban-parallel <issues>`, cpipe reuses the supplied tracking card or
+creates one for the delivery, and each handed-over step becomes a card assigned to its profile and run by the board's
 dispatcher, so the work shows on the board. A card that ends blocked, times out, or is not picked up within 10
-minutes counts as a failed role. The run only ever touches cards it created.
+minutes counts as a failed role. It leaves unrelated cards alone.
 
 ### In parallel
 

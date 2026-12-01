@@ -21,7 +21,8 @@ then on this chat registers the batch, not the run, and never touches that run's
    Write its `now.md`: `## Instructions` with the user's instructions word for word (Run log), then
    `## Lanes` with each lane's number, issue and repository (its top-level path). When the task also has
    `--kanban`, record board mode and the selected board in a separate `## Execution mode` section (not under
-   Instructions). `/cpipe-parallel --kanban <issues>` and `/cpipe-kanban --parallel <issues>` mean the same thing.
+   Instructions). `/cpipe-kanban-parallel <issues>` selects both modes. In board mode, create or reuse the run's
+   tracking card from this chat before starting any lanes (`kanban.md`, Tracking card).
    Register it:
    `active <batch dir>` (`cpipe:run`, Facts).
 2. **Lanes.** One folder per issue, `<batch dir>/<n>/`, numbered from 1, each with an empty `inbox.md` and a
@@ -61,6 +62,14 @@ stopped within minutes) starts `sleep <s>` in the background with a completion n
 notification runs `lanes` again; `WAIT` ends the turn on the wait line. Run `lanes <batch dir>` again before
 acting when the result is not the newest thing in the chat. `DONE` writes the summary.
 
+`BOARD <n>` is a deliberate handoff, not a crash or a final report. Read that lane's `board-request.md` from
+this chat. Verify the request uses the recorded board and the lane's worktree and role scope. Perform the
+authorized board mutation here with the normal board interface, verify it, and write `board-receipt.md` with the
+request key, board, card ID and confirmed status (or the exact denial/failure). If the chat restarts before
+writing the receipt, use the same idempotency key and recover the existing card. Do not run the role yourself or
+silently switch away from the board. Run `lanes` again after the receipt and act on `RESUME`. A handoff may
+contain multiple independent requests, such as QA and review.
+
 **A message from the user.** Steering for one lane (it names its issue or number) is appended to that lane's
 `inbox.md` (`printf '%s\n' '<the message>' >> <file>`, never a rewrite of a file this chat has not read), for
 every lane to every `inbox.md` and to the queued lanes' `brief.md`; add it to the batch's `now.md` too. The
@@ -75,13 +84,14 @@ restart its run in a chat of their own): stop the lane (`delegate_task` with act
 action `stop`) and any role step it left running (`pkill -f <its run dir>/logs/`); the chat that registers its
 run takes the lane over. Then end the turn on the wait line.
 
-**Continue** (or a restart): `active <batch dir>`, then `lanes <batch dir>` and act on its verdicts. Hermes stops
+**Continue** (or a restart): `active <batch dir>`, recover the tracking card in board mode, then `lanes <batch dir>` and act on its verdicts. Hermes stops
 every lane with this chat (`/stop`, `/new`, the app closing): each shows as stopped and is resumed, so a result
 that never came loses nothing.
 
 **Summary.** When `lanes` prints `DONE`: one status line for the batch, `✅ Done: <n> deliveries` or
 `⚠️ Done except: <what is left, per lane>`, then one line per lane, `<n> <issue> · <its status line> · <its pull
-request or branch>`, then `active <batch dir> --done`. The lanes' own reports are already in the chat.
+`<n> <issue> · <its status line> · <its pull request or branch>`. Reconcile the tracking card in board mode
+(`kanban.md`, Tracking card), then `active <batch dir> --done`. The lanes' own reports are already in the chat.
 
 ## In a lane
 
@@ -90,8 +100,8 @@ with these differences.
 
 - **Board mode.** Read it from the brief even on resume and keep it in the run's `now.md` outside Instructions.
   For named roles, follow `kanban.md`, not the direct profile launcher. The lane stays in charge of verification,
-  publication and its report. Each role card belongs to this lane and uses its worktree. The dispatcher chat
-  remains the batch monitor; it does not create the role cards. A pre-existing source card is not a role card.
+  publication and its report. Each role card uses the lane's worktree. Only the dispatcher chat can mutate
+  the board; the lane hands those actions back using the handoff in `kanban.md` and reads results from the board.
 - **Register.** Once the run log exists, write the run folder's path to `<lane dir>/run` and run
   `active <run dir>`: the dispatcher reads this session and the current step from them, and the run's rules stay
   pinned in this session. A lane folder that already has a `run` (the lane was started again), or a brief that
@@ -105,7 +115,7 @@ with these differences.
   `still running: <log>`. Other long work you wait on with your process tool's wait. A wait that ends with a step
   still running, or that Hermes cut off, means wait again: the step is still working, so never start it again,
   hand its work to another role or go on without its result. It ends on its own at its time limit. No ⏳ wait
-  lines and no progress tick: a turn ends only on the report or the pause message.
+  lines and no progress tick: a turn ends only on the report, the pause message, or a `BOARD` handoff.
 - **Steering.** At the start of each step, read `<lane dir>/inbox.md`. A line not yet in `now.md` is the user's
   steering (`cpipe:run`, Unattended): add it to `now.md` and act on it.
 - **Approvals.** Hermes asks no one for a sub-agent and denies a command that needs an approval at once, so no
