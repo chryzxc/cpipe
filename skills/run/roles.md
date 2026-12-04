@@ -112,8 +112,8 @@ pages to learn the command line.
      with their results; anything left. You write those rows in the run log. It does not read or write the run log,
      and does not run the related tests or the production build: verify does. Start it as soon as the plan is in:
      the baseline runs in its own worktree, so the build never waits for it.
-   - **plan** and **build** both: dependencies install in the background, so tell it to run nothing in the
-     worktree before `<run dir>/logs/install.done` exists (`steps/plan.md` step 2, Wait for the dependencies).
+   - **plan** and **build** both: give the current delivery install log, job and deadline, or say why no
+     install is needed. Read and trace immediately; gate only commands that need those dependencies.
    - **design:** the request, the worktree and the steps of `steps/design.md`. Ask for the design note in
      `<run dir>/design.md`.
    - **design check** (`steps/design.md`, Design check): resume the design session with QA's after shots' paths.

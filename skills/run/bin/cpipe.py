@@ -378,11 +378,13 @@ def gate(run_dir, sid=None):
                 fix.append(NOT_ASK.format(i["id"]))
         elif i["status"] == "user":
             user.append(f"{i['id']} {i['evidence']}")
-    fix += [UNSAID.format(line) for line in unsaid(run_dir, sid)]
+    spec = _spec(run_dir)
+    sources = {k: v for k, v in spec.items() if k[0] in "RC"}
+    said = _said(sid or os.environ.get("HERMES_SESSION_ID", ""), run_dir) if told or sources else None
+    fix += [UNSAID.format(line) for line in told if said is not None and line not in said]
     texts = [_fold(i["text"]) for i in items]
     fix += [UNTRACKED.format(line) for line in told if not any(t.startswith(line) for t in texts)]
-    fix += [UNSOURCED.format(ident) for ident in unsourced(run_dir, sid)]
-    spec = _spec(run_dir)
+    fix += [UNSOURCED.format(ident) for ident in _missing_sources(sources, said)]
     fix += [UNTRACED.format(ident, ident) for ident in spec if ident[0] in TRACED and not _traced(items, ident)]
     if any(k[0] == "R" for k in spec) and not any(k[0] == "L" for k in spec):
         fix.append(UNLIKE)
@@ -895,7 +897,10 @@ def unsourced(run_dir, sid=None):
     spec = {k: v for k, v in _spec(run_dir).items() if k[0] in "RC"}
     if not spec:
         return []
-    said = _said(sid or os.environ.get("HERMES_SESSION_ID", ""), run_dir)
+    return _missing_sources(spec, _said(sid or os.environ.get("HERMES_SESSION_ID", ""), run_dir))
+
+
+def _missing_sources(spec, said):
     out = []
     for ident, line in spec.items():
         quote = re.search(r'from:\s*"((?:[^"\\]|\\.)+)"', line)  # the user's own quotes come escaped: \"
@@ -934,12 +939,14 @@ def _said(sid, run_dir=None):
                 if each in seen:
                     continue
                 seen.add(each)
-                said += [str(c) for (c,) in db.execute(
+                said.extend(_fold(c) for (c,) in db.execute(
                     "SELECT content FROM messages WHERE session_id = ? AND role = 'user' AND content IS NOT NULL",
-                    (each,))]
+                    (each,)) if not str(c).lstrip().startswith((
+                        "[cpipe watcher]", "[CONTEXT COMPACTION — REFERENCE ONLY]",
+                        "[IMPORTANT: Background process ")))
     finally:
         db.close()
-    return _fold(" ".join(said))
+    return "\n".join(said)  # folded quotes cannot span separate messages
 
 
 def _lineage(sid, db=None, forks=True):

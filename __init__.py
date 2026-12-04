@@ -230,7 +230,10 @@ def _run_dir(info):
         return None
     for sid in _lineage(str(info.get("session_id") or "")):
         try:
-            return Path(json.loads((active / f"{sid}.json").read_text())["run_dir"])
+            record = json.loads((active / f"{sid}.json").read_text())
+            if "pending" in record and "run_dir" not in record:
+                return None  # a new registration shadows earlier runs in the compacted lineage
+            return Path(record["run_dir"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return None

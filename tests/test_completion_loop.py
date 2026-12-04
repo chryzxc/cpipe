@@ -39,6 +39,16 @@ def run(tmp_path, monkeypatch):
     return path, facts
 
 
+def test_fresh_pending_run_does_not_inherit_an_older_registration(run, monkeypatch):
+    path, _ = run
+    monkeypatch.setattr(plugin, '_lineage', lambda sid: ['new', 'owner'])
+    active = plugin._root() / 'cpipe' / 'active'
+    (active / 'new.json').write_text(json.dumps({'pending': plugin.time.time()}))
+    assert plugin._pending('new')
+    assert plugin._run_dir({'session_id': 'new'}) is None
+    assert str(path) not in plugin._pinned({'session_id': 'new'})
+
+
 class Chat:
     def __init__(self):
         self.hooks = {}

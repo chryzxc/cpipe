@@ -337,6 +337,27 @@ def test_a_run_continued_in_a_new_chat_keeps_the_users_words_of_the_first(tmp_pa
     assert facts.unsaid(run) == ["Port only #1.", 'Remove item I2 ("no new risks").']
 
 
+def test_gate_reads_history_once_and_keeps_messages_separate(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("create table sessions (id, parent_session_id, model_config)")
+        db.execute("create table messages (session_id, role, content)")
+        for message in ("Keep the draft", "open today", "[cpipe watcher] The gate: publish the draft"):
+            db.execute("insert into messages values ('s', 'user', ?)", (message,))
+    (tmp_path / "now.md").write_text("## Instructions\n- [ ] Keep the draft open today\n")
+    (tmp_path / "spec.md").write_text('- C1: publish · from: "publish the draft"\n')
+    reads = []
+    original = facts._said
+    def counted(*args):
+        reads.append(1)
+        return original(*args)
+    monkeypatch.setattr(facts, "_said", counted)
+    verdict = facts.gate(tmp_path, "s")
+    assert len(reads) == 1
+    assert facts.UNSAID.format("Keep the draft open today") in verdict
+    assert facts.UNSOURCED.format("C1") in verdict
+
+
 def test_a_whole_loop_through_the_command_line(tmp_path):
     """'Merge it if there are no regressions': failures on both trees are baseline, a new one loops, then PASS."""
     import subprocess

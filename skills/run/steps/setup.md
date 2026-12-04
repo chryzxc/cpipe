@@ -89,7 +89,8 @@ background, so whoever explores (`steps/plan.md`) starts at once and the build n
    that runs the following heavy steps sequentially, each under the time limit (below) with its output and exit code
    in its own file
    (`sh <skill dir>/bin/check.sh -h <seconds> <run dir>/logs/<name>.txt <command>`):
-   1. the install in the worktree (step 4), then `touch logs/install.done`;
+   1. the install in the worktree (step 4), with its own current-attempt `check.sh` log and exit status.
+      If the checks need no install, record that instead. Pass this status or log to the first role;
    2. the **base worktree**: `git worktree add --detach "$(mktemp -d)/base" <base commit>`, the env files step 4
       copied, and the same install there; its own install, since dependencies linked from the delivery worktree
       can point back to its code (workspace links, an editable install);
@@ -100,8 +101,8 @@ background, so whoever explores (`steps/plan.md`) starts at once and the build n
    4. `touch logs/baseline.done`, last and whatever came before.
 
    Write its process id and the base worktree's path in the run log and `now.md`, and start whoever explores at
-   once. Only verify waits for the baseline; explore and build wait for `logs/install.done`, and only before
-   they run something in the worktree. If the base worktree cannot be added or installed, run the baseline in
+   once. Only verify waits for the baseline; explore and build need a successful install only before
+   commands that depend on it. If the base worktree cannot be added or installed, run the baseline in
    the delivery worktree instead: then, and only then, the build starts after `logs/baseline.done`, so that no
    edit spoils it.
 

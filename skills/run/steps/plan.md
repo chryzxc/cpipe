@@ -93,11 +93,12 @@ yourself:
    (`steps/build.md`, Root cause).
 5. **Checks.** From set up's commands, pick the narrowest one that covers the change (one file, a filter), plus
    the build or typecheck, plus the related-tests command for the changed files (never the full suite).
-6. **Wait for the dependencies** before the first command that runs code in the worktree (a reproducing test):
-   set up installs them in the background and writes `<run dir>/logs/install.done` when they are in. When it is
-   not there yet, wait once: `for i in $(seq 60); do [ -f <run dir>/logs/install.done ] && break; sleep 15; done`
-   (run it again if your terminal cuts it off; after 15 minutes, note it and go on). Never wait for the
-   baseline: it runs in its own worktree of the base, so writing in this one does not touch it.
+6. **Check dependency readiness** only before a command that needs the installed packages. Read code and
+   trace callers while setup runs. Use the current install log and job from the brief: exit 0 means ready;
+   a nonzero exit means recover that failure now (`steps/verify.md`), not wait for a success marker. If no
+   install is needed, proceed immediately. If it is still running, continue independent work or wait on
+   that job with its original deadline. A missing log or expired job is not success: inspect setup rather
+   than starting a second install. Do not wait for unrelated baseline checks.
 7. **Kind.** bug, feature, refactor, chore, port, hotfix or review (`cpipe:run`). Load the playbook. If the branch
    type from set up does not match the kind, rename the branch now.
 8. **Reproduce** (bug and hotfix). Before planning, prove the cause: write the failing test in the worktree (the
