@@ -83,7 +83,9 @@ def test_codex_completion_loop_uses_open_proof_not_status_prose(run, monkeypatch
     monkeypatch.setattr(plugin, '_waiting', lambda *_: True)  # unrelated background job
     chat = Chat()
     plugin.register(chat)
-    assert 'continuing' in chat.turn('t1', '⚠️ Done except the actual fix and screenshots.', post=True)
+    reply = '## Checks\n\n⚠️ Done except the actual fix and screenshots.'
+    assert chat.turn('t1', reply, post=True) == (
+        reply + '\n\ncpipe is continuing with the remaining work; this is not the final report.')
     assert len(chat.queued) == 1 and 'Keep the saved value' in chat.queued.pop()
     items = {item['text']: item['id'] for item in json.loads((path / 'track.json').read_text())}
     facts.track(path, 'set', [items['Keep the saved value'], 'done', 'base/head comparison'])
@@ -129,9 +131,27 @@ def test_refused_wake_is_visible_and_does_not_spend_recovery_budget(run):
     plugin.register(chat)
     chat.accept = False
     text = chat.turn('denied', 'Partial fix.', post=True)
-    assert 'could not queue' in text and 'still open' in text
+    assert text == ('Partial fix.\n\n'
+                    'cpipe could not queue its next turn in Hermes. The run is still open.')
     assert not (path / 'watch.txt').exists()
     assert not chat.queued
     chat.accept = True
     assert 'continuing' in chat.turn('accepted', 'Partial fix.')
     assert len(chat.queued) == 1
+
+
+def test_unchanged_gate_pause_preserves_reply_without_queueing_again(run, monkeypatch):
+    path, _ = run
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: same gate')
+    chat = Chat()
+    plugin.register(chat)
+    for n in range(plugin.GIVE_UP):
+        chat.turn(f'wake-{n}', 'The gate is still blocked.')
+    assert len(chat.queued) == plugin.GIVE_UP
+    stamp = (path / 'watch.txt').read_text()
+
+    reply = '## Blockers\n\n1. Missing screenshots.\n2. Circular completion gate.'
+    assert chat.turn('paused', reply) == (
+        reply + '\n\ncpipe paused: repeated recovery turns did not change the gate. The run is still open.')
+    assert len(chat.queued) == plugin.GIVE_UP
+    assert (path / 'watch.txt').read_text() == stamp

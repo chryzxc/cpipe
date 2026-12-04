@@ -537,6 +537,8 @@ workaround, every finding and what became of it. Beside it are the plan (`plan.m
   exact next action, the decision on anything open, and that your next message resumes it. Hermes sets the cap
   with `agent.max_turns`; `agent.budget_warning_ratio` (such as `0.8`) warns the run before it, so it saves its
   place and starts the next long work first.
+- Recovery notices appear after the assistant's reply, including when the run pauses after repeated attempts
+  without progress. The reply stays in chat history.
 - A restart of the Hermes backend ends the turn; **continue** picks the run up again. Profiles and checks it
   started keep running, and continue uses their results instead of starting them again.
 - A notification that arrives after the report gets one line and nothing more. A note about a kanban card the

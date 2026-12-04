@@ -156,8 +156,10 @@ def register(ctx):
             if not current or current[0] != turn_id:
                 return None
             turns.pop(session_id, None)
-            return _watch(ctx, session_id=session_id, turn_id=turn_id, user_message=current[1],
-                          assistant_response=response_text)
+            notice = _watch(ctx, session_id=session_id, turn_id=turn_id, user_message=current[1],
+                            assistant_response=response_text)
+            reply = _text(response_text)
+            return f"{reply}\n\n{notice}" if reply and notice else notice
 
         def verify(session_id="", **kw):
             if not _halt(turns.get(session_id, (None, ""))[1]):
@@ -484,7 +486,7 @@ def _progress(run, verdict, seen):
 
 
 def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="", conversation_history=None):
-    """Check the registered run, not the transcript. Return replacement final text only when resuming or blocked."""
+    """Check the registered run, not the transcript. Return a status notice only when resuming or blocked."""
     try:
         if not session_id or os.environ.get("CPIPE_STEP") or _halt(_text(user_message)):
             return  # a role's session ends on its step; a lane (a sub-agent) is resumed by its dispatcher
