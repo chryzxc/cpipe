@@ -4,6 +4,7 @@ On the full route, applicable Build, QA and Review run in separate sessions: on 
 else on this chat's own profile and model (Run, below). On the contained styling route, the configured builder
 (or this chat if none) owns the combined brief, including rendered QA and Clean. The chat still owns Verify and
 Report. Apply the routing and escalation criteria in `SKILL.md` before briefing any role.
+For the low-risk full-route exception in `SKILL.md`, brief the builder once instead of starting a plan session; the independent roles keep their normal assignments.
 Plan, design, security and explore get a session only when the roles file names a profile for them.
 
 ## The roles file

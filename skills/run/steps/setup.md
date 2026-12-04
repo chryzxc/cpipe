@@ -78,7 +78,7 @@ background, so whoever explores (`steps/plan.md`) starts at once and the build n
 
    Then `git worktree remove <path>` (never `--force`) and `git worktree prune`; the branch stays. Name what was
    removed in the run log. Anything unclear stays; a failed removal is noted and never ends the run.
-7. **Checks.** Find the project's own commands in its files, not its code: `package.json` scripts, `Makefile`,
+7. **Checks.** For a reported interaction, identify the exact starting state and actions for the first brief. Check access to the required build, device and test data before the first handoff; reuse a working setup where isolation permits. Find the project's own commands in its files, not its code: `package.json` scripts, `Makefile`,
    `pyproject.toml`, the CI workflow files (they show how CI installs and tests, and how long it gives each job:
    `timeout-minutes`), the development section of its instructions. Note the build or typecheck, the lint, and
    how the test runner takes one file, a filter or the files related to a change. Read only those files.
