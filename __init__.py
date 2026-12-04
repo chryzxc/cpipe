@@ -318,6 +318,12 @@ RESUME_ACTION = ("Use the current gate to do the next permitted, unfinished acti
                  "name the exact unmet criterion and blocker. Never mark missing proof complete.")
 
 
+def _completion_question(message):
+    text = _text(message).strip()
+    return bool(re.match(r'^(?:so[ ,]+)?(?:what|how)\b', text, re.I)
+                and re.search(r'\b(?:finish|complete|remaining|left to do|still needed|next step)\b', text, re.I))
+
+
 def _resume_request(message):
     text = _text(message).strip()
     return text.startswith(CONTINUE[:30]) or bool(re.match(
@@ -331,6 +337,11 @@ def _steering(user_message=None, session_id="", **_):
     if not message or os.environ.get("CPIPE_STEP") or message.startswith((*MARKS, "/cpipe", "[cpipe")):
         return None
     run = _run_dir({"session_id": session_id})
+    if run and run.is_dir() and _completion_question(message):
+        return {"context": "[cpipe] A completion question is not new authorization. Inspect existing run evidence "
+                "and the current PR/check status before answering. Do independent work already authorized where "
+                "permitted; report what actually changed or the exact remaining blocker, not a hypothetical plan. "
+                "Do not retry a refused operation or route it elsewhere. Current gate: " + _short(_gate(run, session_id), 1500)}
     if run and run.is_dir() and _resume_request(message):
         return {"context": f"[cpipe] {RESUME_ACTION}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
     return {"context": STEERING} if (run and run.is_dir()) or _pending(session_id) else None
@@ -532,6 +543,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         # An explicit new resume gets one targeted continuation, not eight more automatic retries.
         resumed = n > GIVE_UP and _resume_request(user_message) and verdict.startswith('FIX:') and not ids
         if n > GIVE_UP and not resumed:
+            if _completion_question(user_message):
+                return  # preserve the answer; an informational question did not spend or renew the budget
             return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
         if resumed:

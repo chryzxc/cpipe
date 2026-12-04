@@ -140,6 +140,21 @@ def test_refused_wake_is_visible_and_does_not_spend_recovery_budget(run):
     assert len(chat.queued) == 1
 
 
+def test_finish_question_checks_existing_evidence_without_rearming_refused_work(run, monkeypatch):
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: verify account-creation evidence')
+    chat = Chat()
+    plugin.register(chat)
+    for n in range(plugin.GIVE_UP):
+        chat.turn(f'wake-{n}', 'Incomplete.', '[cpipe watcher] automated turn')
+    question = 'So what do we do now to finish it?'
+    ctx = chat.hooks['pre_llm_call'](session_id='owner', turn_id='q', user_message=question)
+    assert 'FIX: verify account-creation evidence' in ctx['context']
+    assert 'not new authorization' in ctx['context']
+    reply = 'Existing checks do not prove the requested behavior; verification remains blocked.'
+    assert chat.turn('q', reply, question) == reply
+    assert len(chat.queued) == plugin.GIVE_UP
+
+
 def test_unchanged_gate_pause_preserves_reply_without_queueing_again(run, monkeypatch):
     path, _ = run
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: same gate')
