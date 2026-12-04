@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.59.1
+version: 4.59.2
 license: MIT
 platforms: [linux, macos, windows]
 metadata:

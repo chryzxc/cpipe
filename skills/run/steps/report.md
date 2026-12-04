@@ -40,6 +40,8 @@ removal is noted in the run log and never holds the report.
 
 Write the report to `<run dir>/report.md`, in this order, starting from what `report <run dir>` prints
 (`cpipe:run`, Facts): its status line and Proof lines are facts, kept as they are; you write the `<…>` cells.
+If an open item requires a checked report, generate `report <run dir> --draft`, fill `<run dir>/report-draft.md`, and run `report <run dir> --draft --check`. `DRAFT CHECKED` validates current facts and formatting only: do not send it, close the run, or claim outstanding actions happened. If the item also requires commits or pushes, independently verify those before recording the combined evidence. After authorized publication actions, regenerate `report.md` from current facts and use the normal final check.
+
 When it prints "not ready to report", that is the loop's work: do it first. Then `report <run dir> --check`:
 each `FIX` is a fix to the file, and the check runs again until it prints `PASS`. Your final reply is that file,
 word for word: never a summary of it, a merge note or a reply in your own shape, which the user cannot read the

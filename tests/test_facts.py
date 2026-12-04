@@ -193,6 +193,39 @@ def test_track_needs_evidence_and_the_gate_orders_its_verdicts(tmp_path, monkeyp
     assert facts.report(tmp_path).startswith("⚠️ Done except")
 
 
+def test_checked_report_and_undraft_are_not_their_own_prerequisites(tmp_path):
+    run = tmp_path
+    closed(run)
+    for tree in ('base', 'head'):
+        put(run, f'unit.{tree}.json', passed=['checks'])
+    report_id = facts.track(run, 'add', ['report', 'Publish incremental verified commits and provide the checked report.'])
+    ready_id = facts.track(run, 'add', ['instruction', 'Undraft it once done'])
+    assert facts.gate(run).startswith('FIX:')
+    draft = facts.report(run, draft=True)
+    assert draft.startswith('Draft:')
+    (run / 'report-draft.md').write_text(re.sub(r'<[^<>\n]+>', 'written', draft))
+    assert facts.check_report(run, draft=True).startswith('DRAFT CHECKED:')
+    assert facts.check_report(run, close=False).startswith('FIX:')
+    assert not facts.gate(run, before_ready=True).startswith('READY:')  # mixed publish/report still needs proof
+    facts.track(run, 'set', [report_id, 'done', 'incremental pushes verified independently; draft report checked'])
+    qa = facts.track(run, 'add', ['qa', 'Exercise changed flow'])
+    assert qa in facts.gate(run, before_ready=True)
+    facts.track(run, 'set', [qa, 'done', 'observed expected result'])
+    assert facts.gate(run, before_ready=True).startswith('READY:')
+    assert ready_id in facts.gate(run)
+    merge = facts.track(run, 'add', ['instruction', 'Merge it once done'])
+    assert facts.gate(run, before_ready=True).startswith('READY:')
+    assert ready_id in facts.gate(run, before_merge=True)
+    facts.track(run, 'set', [ready_id, 'done', 'remote isDraft=false'])
+    assert facts.gate(run, before_merge=True).startswith('READY:')
+    assert merge in facts.gate(run)
+    facts.track(run, 'set', [merge, 'done', 'remote merged'])
+    assert facts.gate(run).startswith('PASS:')
+    assert facts.check_report(run, close=False).startswith('FIX:')  # draft never becomes the delivered report
+    (run / 'report.md').write_text(re.sub(r'<[^<>\n]+>', 'written', facts.report(run)))
+    assert facts.check_report(run, close=False).startswith('PASS:')
+
+
 def test_the_report_waits_for_the_loop(tmp_path, monkeypatch):
     monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
     closed(tmp_path)

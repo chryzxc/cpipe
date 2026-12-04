@@ -26,6 +26,8 @@ and prints data and a verdict, and you act on what it prints:
   request, merge, deploy, messages) or `approval:` (one Hermes asked the user, refused or timed out), or a
   spec question `answer: <R or C id of spec.md>: <question>` (`spec.md`). `track` and
   `gate` refuse any other: which fix, the scope or how the code behaves is the run's to decide. Unclear, "not established" or "inconclusive" stays open and is work for the loop.
+- `gate <run dir> --before-ready` / `--before-merge`: prerequisites for the named authorized PR action. `READY` is not delivery: read back the result, record it, then use the normal gate. Record standalone transition receipts separately from conditions such as QA and approvals; these conditions must already have evidence.
+- `report <run dir> --draft [--check]`: prepare/check `report-draft.md` without publishing it or closing the run; it cannot substitute for the final report.
 - `gate <run dir>`: the run's verdict. `FIX: …` is the loop's next work; `WAIT: …` ends the turn on a wait line;
   `SPEC: …` the spec is still drafted with the user (`spec.md`, --spec);
   `ASK: …` is only the user's answers left: end the turn on the `❓` waiting lines (`spec.md`);

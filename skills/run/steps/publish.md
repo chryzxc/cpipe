@@ -71,9 +71,9 @@ profile for it, and never park it on a command that was blocked: say when in the
 ## Merge or mark ready (only when asked)
 
 When the user asked for a merge, with or without a condition ("merge it if there are no regressions"), merge
-each delivery once these hold, each one an item in `track.json` (`cpipe:run`, Facts) and `gate` says `PASS`. The
+each delivery once these hold, each one an item in `track.json` (`cpipe:run`, Facts) and `gate <run dir> --before-merge` says `READY`. The
 same conditions decide an instruction to mark a pull request ready, undraft it or get it ready to merge ("undraft
-the ones that are okay to merge"): mark each one ready once they hold, and leave the merge to the user:
+the ones that are okay to merge"): mark each one ready once they hold, and leave the merge to the user. Use `gate <run dir> --before-ready` for that transition:
 - every check is pass or baseline on the committed tree (`compare` for each check: no new name, no rerun left);
 - every must-not-change item has its proof;
 - no open **act** finding and no failing QA item;
@@ -83,8 +83,8 @@ the ones that are okay to merge"): mark each one ready once they hold, and leave
 These are the whole condition. Nothing else holds a merge the user asked for: not a check that was not run here
 (the full suite, a typecheck tool that is missing), a CI job that was skipped, a flaky result whose cause is unknown, a deployment or
 production setup that was not verified, a reviewer's or a skill's general readiness gates, or wanting more
-proof. Those go under Risk in the report, apart from a job the workflow skipped (Pull request). When `gate`
-says `PASS`, merge in the same turn: no extra review,
+proof. Those go under Risk in the report, apart from a job the workflow skipped (Pull request). When the action-specific gate
+says `READY`, perform only the authorized transition and read back its remote state before closing its checklist row: no extra review,
 comparison or readiness pass first. `FIX` is work, `WAIT` a wait line, `ASK` the ❓ waiting lines,
 `NEEDS-USER` the `⚠️ Done except` line.
 
@@ -97,7 +97,9 @@ updated on what the previous merge left. That is the whole proof: no extra suite
 environment patches, and a failure that passes alone is flaky, never a regression (`steps/verify.md`). Never
 run the full suite for a merge: CI runs it, and a check the run does not run never holds a merge.
 
-Mark the draft ready (`gh pr ready`). That can start the CI checks again, so wait for them on the head commit as
+Never use a final `PASS` as a prerequisite to record the action that earns it. If a mixed checklist row includes a precondition, verify that clause independently; do not classify the whole row as a bare ready/merge action. Use the checked-draft workflow in `steps/report.md` for a report prerequisite.
+
+Mark the draft ready (`gh pr ready`, only when authorized). That can start the CI checks again, so wait for them on the head commit as
 after a push (Pull request), and merge only when they pass or are baseline, with the method the repository's recent
 merges used (`gh pr merge --squash`, `--merge` or `--rebase`). Then confirm on the remote that it is merged. A
 condition that fails is work, not a stop: fix it, verify, and check again, round after round (`cpipe:run`,

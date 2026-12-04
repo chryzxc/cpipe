@@ -6,10 +6,10 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py results <out.json> <junit|jest|tsc|eslint|lines> <file>... [--root <dir>]
   python3 cpipe.py compare <run dir> <check>
   python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] | open [<step>]
-  python3 cpipe.py gate <run dir>
+  python3 cpipe.py gate <run dir> [--before-ready | --before-merge]
   python3 cpipe.py pr-proof <run dir> <PR> <final body> <public QA summary> [upload-result.json] [--require-screenshots]
   python3 cpipe.py ci <run dir> <pull request> [--every <seconds>]
-  python3 cpipe.py report <run dir> [--check]
+  python3 cpipe.py report <run dir> [--draft] [--check]
   python3 cpipe.py active <run dir> [--done]
   python3 cpipe.py chat
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--card] [--bare]
@@ -404,7 +404,14 @@ def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sle
         sleep(every)
 
 
-def gate(run_dir, sid=None):
+# Only standalone action receipts can follow readiness. Never defer a mixed or conditional requirement.
+_PR = r"(?:it|(?:(?:the|this) )?(?:pr|pull request)(?: #\d+)?)"
+_READY_ACTION = re.compile(rf"(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: for review)?)"
+                          r"(?: (?:once|when) done)?[.!]?", re.I)
+_MERGE_ACTION = re.compile(rf"merge(?: {_PR})?(?: (?:once|when) done)?[.!]?", re.I)
+
+
+def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     """SPEC while the spec is drafted, then FIX before WAIT before ASK before NEEDS-USER: the loop's own work first. PASS only when nothing is left."""
     if any((p / "brief.md").exists() for p in Path(run_dir).iterdir()):  # a --parallel batch: its lanes decide
         return _batch_gate(run_dir)
@@ -421,6 +428,10 @@ def gate(run_dir, sid=None):
                    "with track add, closing each with its evidence")
     for i in items:
         if i.get("step") == "instruction" and _launch_text(i["text"]):  # cpipe's run text, tracked as if the user's
+            continue
+        if ((before_ready or before_merge) and i['status'] == 'open' and i.get('step') in ('instruction', 'publish', 'merge', 'report') and
+                ((before_ready and _READY_ACTION.fullmatch(_fold(i['text']))) or
+                 ((before_ready or before_merge) and _MERGE_ACTION.fullmatch(_fold(i['text']))))):
             continue
         if i["status"] in ("open", "implemented") or (i["status"] != "user" and not i["evidence"]):
             fix.append(f"{i['id']} {i['text']}")
@@ -509,10 +520,12 @@ def gate(run_dir, sid=None):
                else "CI has baseline failures" if any(_ci_bucket(c) in CI_FAILED for c in ci_checks)
                else "CI complete (includes workflow skips)" if any(_ci_bucket(c) != "pass" and
                     _ci_bucket(c) != "success" for c in ci_checks) else "CI green")
+    if before_ready or before_merge:
+        return f"READY: prerequisites met for the authorized action only; verify its remote result, {ci_note}"
     return f"PASS: checklist settled with evidence or an explicit exception, no new failure, {ci_note}"
 
 
-def report(run_dir, sid=None):
+def report(run_dir, sid=None, *, draft=False):
     """The report's skeleton with the facts filled in; the model writes only the <...> cells (steps/report.md)."""
     verdict = gate(run_dir, sid)
     items = _items(run_dir)
@@ -525,6 +538,8 @@ def report(run_dir, sid=None):
               else "⚠️ Done except " + verdict.split(": ", 1)[1] + ": <goal>" if verdict.startswith("NEEDS-USER")
               else f"not ready to report, the run waits on your answer: {verdict[5:]}" if verdict.startswith("ASK")
               else f"not ready to report, the loop has work: {verdict}")
+    if draft:
+        status = 'Draft: not delivered · <goal>'
     checks = []
     for p in sorted((Path(run_dir) / "results").glob("*.head.json")):
         check = p.name[: -len(".head.json")]
@@ -560,19 +575,21 @@ def report(run_dir, sid=None):
 REPORT_PARTS = ("## Test it", "## Proof", "## Run graph", "Risk: ", "## Cost", "Details: ")
 
 
-def check_report(run_dir, *, sid=None, close=True):
+def check_report(run_dir, *, sid=None, close=True, draft=False):
     """Whether <run dir>/report.md is the report: the skeleton's status and Proof facts kept, every <…> written."""
-    path = Path(run_dir) / "report.md"
-    skeleton = report(run_dir, sid)
+    path = Path(run_dir) / ("report-draft.md" if draft else "report.md")
+    skeleton = report(run_dir, sid, draft=draft)
     if skeleton.startswith("not ready"):
         return "FIX: " + skeleton
     try:
         text = path.read_text()
     except OSError:
-        return f"FIX: write the report to {path}, starting from `report {run_dir}`"
+        return f"FIX: write the report to {path}, starting from `report {run_dir}{' --draft' if draft else ''}`"
     # A review's verdict line stands for the status line (steps/report.md, Status line).
     passed = skeleton.startswith("✅")
     status = ("✅ Done", "✅ Approved", "⚠️ Changes needed") if passed else ("⚠️ Done except", "⚠️ Changes needed")
+    if draft:
+        status = ('Draft: not delivered · ',)
     problems = [] if text.lstrip().startswith(status) else [f"the first line is not the status line `{status[0]}…`"]
     problems += [f"missing `{part.strip()}`" for part in REPORT_PARTS
                  if not re.search(rf"^{re.escape(part)}", text, re.M)]
@@ -581,6 +598,8 @@ def check_report(run_dir, *, sid=None, close=True):
     problems += [f"unwritten cell {cell}" for cell in sorted(set(re.findall(r"<[^<>\n]+>", skeleton))) if cell in text]
     if problems:
         return "FIX: " + "; ".join(problems)
+    if draft:
+        return 'DRAFT CHECKED: report structure and current proof match; run remains open. Regenerate and check the final report after delivery.'
     # The run ends with its report: close it for this chat, so a later message is the user's own work.
     closed = "; the run is closed for this chat" if close and os.environ.get("HERMES_SESSION_ID") else ""
     if closed:
@@ -1378,7 +1397,9 @@ def main(argv):
     elif cmd == "track":
         print(track(args[0], args[1], args[2:]))
     elif cmd == "gate":
-        print(gate(args[0]))
+        if args[1:] not in ([], ['--before-ready'], ['--before-merge']):
+            raise SystemExit('gate <run dir> [--before-ready | --before-merge]')
+        print(gate(args[0], before_ready='--before-ready' in args, before_merge='--before-merge' in args))
     elif cmd == "pr-proof":
         required = "--require-screenshots" in args
         if required:
@@ -1394,7 +1415,7 @@ def main(argv):
         print(line)
         raise SystemExit(code)
     elif cmd == "report":
-        print(check_report(args[0]) if "--check" in args else report(args[0]))
+        print(check_report(args[0], draft="--draft" in args) if "--check" in args else report(args[0], draft="--draft" in args))
     elif cmd == "active":
         print(active(args[0], "--done" in args))
     elif cmd == "chat":
