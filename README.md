@@ -132,6 +132,8 @@ missing, it works around the obstacle, records what it could not verify, and kee
 
 ## Quick start
 
+A well-defined, low-risk change uses one builder brief for exploration, planning and implementation. Independent QA and review still apply. For reported bugs, the first brief uses the actual sequence, not a simpler substitute.
+
 ### Requirements
 
 - [Hermes Agent](https://hermes-agent.nousresearch.com) with plugin support (developed against 0.22).

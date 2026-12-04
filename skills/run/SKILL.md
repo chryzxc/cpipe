@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.56.0
+version: 4.58.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -190,6 +190,14 @@ Steps 7 and 11 are always yours: the checks and the final word are never handed 
 one brief share one start line.
 
 ### Choose the route before handing off
+
+On the full route, skip a separate planning handoff for one well-defined, low-risk change (for example,
+ordering an existing list). Give the builder Explore, Decide, Plan and Build in one brief: confirm current
+behavior, trace affected callers, record acceptance, then implement and test. This changes ownership, not
+which checks apply: independent QA and review, final verification and publication gates stay as above.
+Use separate planning for ambiguous or cross-cutting work, changes to permissions, persistence or API
+contracts, spec or board runs, or when explicitly required. If exploration reveals those risks, hand the
+findings to the planner before editing; do not repeat completed exploration.
 
 Default to the full flow above. Use **contained styling** only when the request and a quick look at the actual
 surface establish that it matches an existing pattern (for example, one component's spacing or size), with no

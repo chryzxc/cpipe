@@ -2,7 +2,11 @@
 
 **Proof required:** a test that failed before the fix (RED) and passes after it (GREEN), plus the plan's checks and every must-not-change item still holding.
 
-1. **Reproduce first.** Hit the bug yourself: a test, a command, a small script that calls the code. A bug you
+1. **Reproduce first.** When a recording or report shows a sequence, put its exact actions and starting
+   state in the first brief. Exercise linked symptoms together before splitting their fixes. A simpler control
+   that passes does not disprove the reported sequence. Check access to the required device, build and test
+   data at setup; pass the working fixture or reproducible setup to QA without sharing credentials or mutable
+   state across isolated runs. Missing end-to-end evidence stays unverified. Hit the bug yourself: a test, a command, a small script that calls the code. A bug you
    cannot trigger is a bug you cannot prove you fixed. If it will not reproduce, write down what you tried, make
    the closest failing test you can, and say so in the report.
 2. **Find the root cause.** Look, do not guess: trace the real values along the flow (a log line, a debugger, a
