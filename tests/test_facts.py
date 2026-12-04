@@ -226,6 +226,33 @@ def test_checked_report_and_undraft_are_not_their_own_prerequisites(tmp_path):
     assert facts.check_report(run, close=False).startswith('PASS:')
 
 
+@pytest.mark.parametrize("instruction, is_ready_receipt", [
+    ("Undraft it once done", True),
+    ("Undraft the PR once done so I can check and merge it", True),
+    ("Mark the pull request ready for review when done, so I can review it.", True),
+    ("Undraft PR #6010 so we can review the PR and merge it.", True),
+    ("Undraft the PR only if CI passes", False),
+    ("Undraft it once QA verifies the fix so I can check and merge it", False),
+    ("Undraft the PR once done and run the integration suite", False),
+    ("Undraft the PR once done so I can review it, but only after approval", False),
+    ("Undraft the PR once done so I can check and merge it once CI passes", False),
+    ("Undraft it so I can review it and you can deploy it", False),
+])
+def test_readiness_defers_explanatory_purpose_but_keeps_real_requirements(tmp_path, instruction, is_ready_receipt):
+    closed(tmp_path)
+    for tree in ("base", "head"):
+        put(tmp_path, f"unit.{tree}.json", passed=["checks"])
+    normal = facts.track(tmp_path, "add", ["instruction", "Undraft it once done"])
+    extra = facts.track(tmp_path, "add", ["instruction", instruction])
+
+    assert normal in facts.gate(tmp_path)
+    assert extra in facts.gate(tmp_path)
+    assert extra in facts.gate(tmp_path, before_merge=True)
+    readiness = facts.gate(tmp_path, before_ready=True)
+    assert (normal not in readiness)
+    assert readiness.startswith("READY:") if is_ready_receipt else readiness == f"FIX: {extra} {instruction}"
+
+
 def test_the_report_waits_for_the_loop(tmp_path, monkeypatch):
     monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
     closed(tmp_path)

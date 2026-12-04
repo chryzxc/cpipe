@@ -404,10 +404,12 @@ def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sle
         sleep(every)
 
 
-# Only standalone action receipts can follow readiness. Never defer a mixed or conditional requirement.
+# Only standalone action receipts can follow readiness. A user's stated purpose of checking,
+# reviewing or merging the PR is not a prerequisite; unrecognized clauses stay in the gate.
 _PR = r"(?:it|(?:(?:the|this) )?(?:pr|pull request)(?: #\d+)?)"
+_READY_PURPOSE = rf"(?:,? so (?:i|we) can (?:(?:check|review)(?: {_PR})?(?: and merge {_PR})?|merge {_PR}))?"
 _READY_ACTION = re.compile(rf"(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: for review)?)"
-                          r"(?: (?:once|when) done)?[.!]?", re.I)
+                          rf"(?: (?:once|when) done)?{_READY_PURPOSE}[.!]?", re.I)
 _MERGE_ACTION = re.compile(rf"merge(?: {_PR})?(?: (?:once|when) done)?[.!]?", re.I)
 
 
