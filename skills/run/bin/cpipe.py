@@ -7,6 +7,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py compare <run dir> <check>
   python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] | open [<step>]
   python3 cpipe.py gate <run dir>
+  python3 cpipe.py pr-proof <run dir> <PR> <final body> <public QA summary> [upload-result.json]
   python3 cpipe.py ci <run dir> <pull request> [--every <seconds>]
   python3 cpipe.py report <run dir> [--check]
   python3 cpipe.py active <run dir> [--done]
@@ -18,6 +19,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py port <source commit or from..to> <base> [--repo <source repository>]
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -313,12 +315,74 @@ CI_PASSED = {"pass", "success", "neutral", "skipping", "skipped"}
 CI_TRIES = 10  # ponytail: consecutive failed reads before the wait says so; a GitHub blip (401, 502) passes well within
 
 
+def _pr_record(run_dir, pr):
+    match = re.fullmatch(r"(?:https://[^/\s]+/[^/\s]+/[^/\s]+/pull/)?([1-9]\d*)/?", str(pr))
+    if not match:
+        raise ValueError("use a pull request URL or number")
+    return Path(run_dir) / "results" / f"pr-{match[1]}.json"
+
+
+def _pr_qa(run_dir):
+    return [i for i in _items(run_dir) if i['step'] in ('qa', 'verify', 'design')]
+
+
+def _head(tree):
+    return subprocess.check_output(['git', '-C', str(tree), 'rev-parse', 'HEAD'], text=True).strip()
+
+
+def _images(markdown):
+    visible = re.sub(r'<!--.*?(?:-->|\Z)|```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`', '', markdown, flags=re.S)
+    return set(re.findall(r'!\[[^\]\n]*\]\((https://[^\s)]+)\)', visible)) | set(
+        re.findall(r'''<img\b[^>]*?\bsrc=["'](https://[^"'\s]+)["']''', visible, re.I))
+
+
+def _published(pr, fields, run):
+    reply = run(['gh', 'pr', 'view', str(pr), '--json', fields], capture_output=True, text=True, timeout=20)
+    if reply.returncode:
+        raise ValueError('cannot read the published pull request')
+    return json.loads(reply.stdout)
+
+
+def _body_hash(body):
+    return hashlib.sha256(body.replace('\r\n', '\n').strip().encode()).hexdigest()
+
+
+def pr_proof(run_dir, pr, body_file, qa_file, upload=None, *, run=subprocess.run):
+    """Read back one published PR. Never post, upload or change its state."""
+    record = _pr_record(run_dir, pr)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text('{}\n')  # failed rechecks must invalidate an older success
+    remote = _published(pr, 'url,headRefOid,body,files', run)
+    head = _head('.')
+    if remote['headRefOid'] != head or (str(pr).startswith('https://') and remote['url'] != str(pr).rstrip('/')):
+        raise ValueError('PR target or head differs from this delivery')
+    body = remote['body'].replace('\r\n', '\n').strip()
+    qa = Path(qa_file).read_text().strip()
+    if body != Path(body_file).read_text().strip() or not qa or qa not in body:
+        raise ValueError('published body does not match the final body and QA summary')
+    if re.search(r'(?im)^[^\n]*(?:\bQA\b|verification|browser testing)[^\n]{0,50}\b(?:still in progress|is in progress|is pending)\b', body):
+        raise ValueError('replace the provisional QA statement with final observed results and limitations')
+    visible = upload is not None or re.search(r'screenshots? not attached', body, re.I) or any(
+        re.search(r'\.(?:png|jpe?g|webp)\b', i['evidence'], re.I) for i in _pr_qa(run_dir)) or any(
+        re.search(r'\.(vue|svelte|jsx|tsx|css|scss|html|storyboard|xib|qml)$', item['path'], re.I) for item in remote['files'])
+    if visible:
+        receipt = _load(Path(upload)) if upload else None
+        entries = receipt.get('images') if isinstance(receipt, dict) else None
+        linked = _images(body)
+        if (not isinstance(entries, list) or not entries or not isinstance(receipt, dict) or receipt.get('missing') != [] or re.search(r'screenshots? not attached', body, re.I)
+                or not all(_images(e['markdown']) & linked for e in entries)):
+            raise ValueError('missing published screenshots: attach the reviewed images and verify their upload URLs in the live PR')
+    record.write_text(json.dumps(dict(head=head, tree=str(Path.cwd()), qa=_pr_qa(run_dir), url=remote['url'], body=_body_hash(body))))
+    return f"PASS: verified published PR at {head}"
+
+
 def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sleep):
     """Waits for the pull request's CI, saving results/ci.json on every read. `gh pr checks --watch` ends on the
     first failed request (a passing 401 or 502 from GitHub), so this reads again instead, and gives up only after
     `tries` failed reads in a row."""
     out, failed, err = Path(run_dir) / "results" / "ci.json", 0, ""
     out.parent.mkdir(parents=True, exist_ok=True)
+    _pr_record(run_dir, pr).touch(exist_ok=True)  # a draft may exist before its final QA proof
     while True:
         r = run(["gh", "pr", "checks", str(pr), "--json", "name,bucket"], capture_output=True, text=True)
         try:
@@ -389,6 +453,19 @@ def gate(run_dir, sid=None):
     if any(k[0] == "R" for k in spec) and not any(k[0] == "L" for k in spec):
         fix.append(UNLIKE)
     d = Path(run_dir) / "results"
+    proofs = []
+    records = sorted(d.glob('pr-[0-9]*.json'))
+    if not records and (Path(run_dir) / 'pr-body.md').is_file() and (d / 'ci.json').is_file():
+        fix.append('published draft lacks pr-proof: read back the final PR')
+    for record in records:
+        try:
+            proof = _load(record)
+            if isinstance(proof, dict) and proof['qa'] == _pr_qa(run_dir) and proof['head'] == _head(proof['tree']):
+                proofs.append(proof)
+                continue
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            pass
+        fix.append(f'{record.stem}: run pr-proof on the final published body, screenshots and QA')
     checks = sorted({p.name.rsplit(".", 2)[0] for p in [*d.glob("*.base.json"), *d.glob("*.head.json")]})
     if not checks:
         fix.append("no check results: save each check's results on the base and the delivery with results "
@@ -420,6 +497,14 @@ def gate(run_dir, sid=None):
         return "ASK: " + " | ".join(ask)
     if user:
         return "NEEDS-USER: " + " | ".join(user)
+    for proof in proofs:  # network only when the local gate would otherwise pass
+        try:
+            live = _published(proof['url'], 'body,headRefOid', subprocess.run)
+            if live['headRefOid'] == proof['head'] and _body_hash(live['body']) == proof['body']:
+                continue
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            pass
+        return 'FIX: published PR changed or unreadable; repeat pr-proof before delivery'
     ci_checks = _load(d / "ci.json")  # say what was read: a run that never read CI must not claim it is green
     ci_note = ("CI not recorded" if ci_checks is None else "CI has no checks" if not ci_checks
                else "CI has baseline failures" if any(_ci_bucket(c) in CI_FAILED for c in ci_checks)
@@ -1295,6 +1380,13 @@ def main(argv):
         print(track(args[0], args[1], args[2:]))
     elif cmd == "gate":
         print(gate(args[0]))
+    elif cmd == "pr-proof":
+        if len(args) not in (4, 5):
+            raise SystemExit('pr-proof <run dir> <PR> <final body file> <public QA summary file> [upload-result.json]')
+        try:
+            print(pr_proof(*args))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            raise SystemExit(f'FIX: {exc}') from None
     elif cmd == "ci":
         code, line = ci(args[0], args[1], int(dict(zip(args[2::2], args[3::2])).get("--every", 30)))
         print(line)

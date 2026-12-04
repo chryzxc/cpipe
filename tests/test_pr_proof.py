@@ -1,0 +1,59 @@
+import json
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+from test_facts import facts, closed, put
+
+
+def test_published_pr_proof_follows_real_body_images_head_and_qa(tmp_path, monkeypatch):
+    closed(tmp_path)
+    for tree in ("base", "head"):
+        put(tmp_path, f"unit.{tree}.json", passed=["ok"])
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(['git', 'init', '-q'], check=True)
+    subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base', '--allow-empty'], check=True)
+    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    url = 'https://github.com/example/project/pull/9'
+    image = '![Android after](https://example.invalid/upload/screen.png)'
+    qa = 'Android passed; the iOS keyboard cycle was not verified.'
+    remote = dict(url=url, headRefOid=head, files=[{'path': 'View.vue'}], body=qa)
+    run = lambda *a, **k: SimpleNamespace(stdout=json.dumps(remote), returncode=0, stderr='')
+    facts.ci(tmp_path, url, run=lambda *a, **k: SimpleNamespace(stdout='[]', stderr=''))
+    assert 'pr-proof' in facts.gate(tmp_path)
+    expected = tmp_path / 'body.md'
+    note = tmp_path / 'qa.md'
+    note.write_text(qa)
+    upload = tmp_path / 'upload.json'
+    upload.write_text(json.dumps({'images': [{'file': 'after.png', 'markdown': image}], 'missing': []}))
+    def check():
+        return facts.pr_proof(tmp_path, url, expected, note, upload, run=run)
+    for body in ['Screenshots not attached: QA in progress.', qa, qa + '\n```\n' + image + '\n```']:
+        remote['body'] = body
+        expected.write_text(body)
+        with pytest.raises(ValueError):
+            check()
+    expected.write_text(qa + '\n' + image)
+    with pytest.raises(ValueError):
+        check()  # local draft differs from the PR
+    remote['body'] = expected.read_text()
+    with pytest.raises(ValueError, match='screenshots'):
+        facts.pr_proof(tmp_path, url, expected, note, run=run)  # UI file, even without an explicit visual flag
+    complete = upload.read_text()
+    upload.write_text(json.dumps(dict(images=[dict(markdown=image)], missing=['before.png'])))
+    with pytest.raises(ValueError, match='screenshots'):
+        check()
+    upload.write_text(complete)
+    check()
+    with monkeypatch.context() as m:
+        original = facts._published
+        m.setattr(facts, '_published', lambda pr, fields, _: original(pr, fields, run))
+        assert facts.gate(tmp_path).startswith('PASS')
+        remote['body'] = qa
+        assert 'repeat pr-proof' in facts.gate(tmp_path)
+    facts.track(tmp_path, 'add', ['qa', 'keyboard cycle'])
+    assert 'pr-proof' in facts.gate(tmp_path)
+    remote['headRefOid'] = '0' * 40
+    with pytest.raises(ValueError):
+        check()
+    assert 'pr-proof' in facts.gate(tmp_path)

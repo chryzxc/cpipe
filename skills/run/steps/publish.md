@@ -32,8 +32,11 @@ verified issues, even if `closingIssuesReferences` is empty on a non-default bas
 issue identity; correct unintended references when authorized.
 
 For a visible change, put QA's before and after screenshots in the pull request the way the user's
-pull-request skill says to attach images. When they cannot be attached (not signed in, no access, no way to
-upload), the pull request still goes out without them, and Needs attention says so with the screenshot files.
+pull-request skill says to attach images. An early draft may say what is missing. That is **not** permission to mark it ready, merge, or call visual QA delivered. Capture, inspect and redact the required states; use the repository-approved upload route. Save its actual result privately, including every required image or failed upload. Never upload sensitive screenshots to get through a gate.
+
+Before ready, merge or final report, from the exact delivery worktree run:
+`python3 <skill dir>/bin/cpipe.py pr-proof <run dir> <PR URL> <final-body.md> <public-qa.md> [upload-result.json]`.
+Use the current findings to write a short, reviewer-facing QA summary (passed checks **and** unverified platforms), put it verbatim in the intended final body, publish the update, then read back. For **every** visible change pass the upload result (`images: [{file, markdown}], missing: []`); adapt the actual uploader output to that shape if needed. A partial or failed upload is not proof. Check each image renders and shows its claimed state. If no safe upload is possible, keep the draft, report the actual attempt/error and use the existing blocker path; do not treat prose as an attachment. CI registers the PR for the final gate. Recheck after new QA or a push, even when the PR was opened earlier. Do this for each PR independently.
 
 After the push, wait for the pull request's CI checks in the background with a completion notification, up to 30
 minutes, and end the turn while it runs:
