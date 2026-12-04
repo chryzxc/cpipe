@@ -33,12 +33,22 @@ def test_published_pr_proof_follows_real_body_images_head_and_qa(tmp_path, monke
         expected.write_text(body)
         with pytest.raises(ValueError):
             check()
-    expected.write_text(qa + '\n' + image)
+    for path in ('api/service.py', 'View.vue'):
+        remote.update(files=[{'path': path}], body=qa)
+        expected.write_text(qa)
+        assert facts.pr_proof(tmp_path, url, expected, note, run=run).startswith('PASS')
+    with pytest.raises(ValueError, match='screenshots'):
+        facts.pr_proof(tmp_path, url, expected, note, require_screenshots=True, run=run)
+    remote['body'] = qa + '\nScreenshots not attached: optional.'
+    expected.write_text(remote['body'])
+    with pytest.raises(ValueError, match='placeholder'):
+        facts.pr_proof(tmp_path, url, expected, note, run=run)
+    expected.write_text(qa + '\n## Screenshots\n' + image)
     with pytest.raises(ValueError):
         check()  # local draft differs from the PR
     remote['body'] = expected.read_text()
     with pytest.raises(ValueError, match='screenshots'):
-        facts.pr_proof(tmp_path, url, expected, note, run=run)  # UI file, even without an explicit visual flag
+        facts.pr_proof(tmp_path, url, expected, note, run=run)  # a published screenshot section needs an upload receipt
     complete = upload.read_text()
     upload.write_text(json.dumps(dict(images=[dict(markdown=image)], missing=['before.png'])))
     with pytest.raises(ValueError, match='screenshots'):

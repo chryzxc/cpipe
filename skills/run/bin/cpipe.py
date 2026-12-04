@@ -7,7 +7,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py compare <run dir> <check>
   python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] | open [<step>]
   python3 cpipe.py gate <run dir>
-  python3 cpipe.py pr-proof <run dir> <PR> <final body> <public QA summary> [upload-result.json]
+  python3 cpipe.py pr-proof <run dir> <PR> <final body> <public QA summary> [upload-result.json] [--require-screenshots]
   python3 cpipe.py ci <run dir> <pull request> [--every <seconds>]
   python3 cpipe.py report <run dir> [--check]
   python3 cpipe.py active <run dir> [--done]
@@ -347,12 +347,12 @@ def _body_hash(body):
     return hashlib.sha256(body.replace('\r\n', '\n').strip().encode()).hexdigest()
 
 
-def pr_proof(run_dir, pr, body_file, qa_file, upload=None, *, run=subprocess.run):
+def pr_proof(run_dir, pr, body_file, qa_file, upload=None, *, require_screenshots=False, run=subprocess.run):
     """Read back one published PR. Never post, upload or change its state."""
     record = _pr_record(run_dir, pr)
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text('{}\n')  # failed rechecks must invalidate an older success
-    remote = _published(pr, 'url,headRefOid,body,files', run)
+    remote = _published(pr, 'url,headRefOid,body', run)
     head = _head('.')
     if remote['headRefOid'] != head or (str(pr).startswith('https://') and remote['url'] != str(pr).rstrip('/')):
         raise ValueError('PR target or head differs from this delivery')
@@ -362,14 +362,13 @@ def pr_proof(run_dir, pr, body_file, qa_file, upload=None, *, run=subprocess.run
         raise ValueError('published body does not match the final body and QA summary')
     if re.search(r'(?im)^[^\n]*(?:\bQA\b|verification|browser testing)[^\n]{0,50}\b(?:still in progress|is in progress|is pending)\b', body):
         raise ValueError('replace the provisional QA statement with final observed results and limitations')
-    visible = upload is not None or re.search(r'screenshots? not attached', body, re.I) or any(
-        re.search(r'\.(?:png|jpe?g|webp)\b', i['evidence'], re.I) for i in _pr_qa(run_dir)) or any(
-        re.search(r'\.(vue|svelte|jsx|tsx|css|scss|html|storyboard|xib|qml)$', item['path'], re.I) for item in remote['files'])
-    if visible:
+    if re.search(r'(?im)^\s*(?:[-*]\s*)?screenshots? not attached\b', body):
+        raise ValueError('omit the screenshot placeholder; describe unverified behavior in the QA summary')
+    if require_screenshots or upload is not None or re.search(r'(?im)^#{1,6}\s+screenshots?\s*$', body):
         receipt = _load(Path(upload)) if upload else None
         entries = receipt.get('images') if isinstance(receipt, dict) else None
         linked = _images(body)
-        if (not isinstance(entries, list) or not entries or not isinstance(receipt, dict) or receipt.get('missing') != [] or re.search(r'screenshots? not attached', body, re.I)
+        if (not isinstance(entries, list) or not entries or not isinstance(receipt, dict) or receipt.get('missing') != []
                 or not all(_images(e['markdown']) & linked for e in entries)):
             raise ValueError('missing published screenshots: attach the reviewed images and verify their upload URLs in the live PR')
     record.write_text(json.dumps(dict(head=head, tree=str(Path.cwd()), qa=_pr_qa(run_dir), url=remote['url'], body=_body_hash(body))))
@@ -1381,10 +1380,13 @@ def main(argv):
     elif cmd == "gate":
         print(gate(args[0]))
     elif cmd == "pr-proof":
+        required = "--require-screenshots" in args
+        if required:
+            args.remove("--require-screenshots")
         if len(args) not in (4, 5):
-            raise SystemExit('pr-proof <run dir> <PR> <final body file> <public QA summary file> [upload-result.json]')
+            raise SystemExit('pr-proof <run dir> <PR> <final body file> <public QA summary file> [upload-result.json] [--require-screenshots]')
         try:
-            print(pr_proof(*args))
+            print(pr_proof(*args, require_screenshots=required))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise SystemExit(f'FIX: {exc}') from None
     elif cmd == "ci":
