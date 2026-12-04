@@ -8,7 +8,10 @@ Facts and the run log are in `SKILL.md`.
 A direct request to continue or finish calls for execution, not another explanation of the previous result.
 Use the current gate to choose the next permitted action; preserve evidence for work already done. A provider
 refusal is not an invitation to switch models or routes for the refused action. Finish independent permitted
-items first, then identify any remaining blocked criterion precisely. Never close it on a recap.
+items first, then identify any remaining blocked criterion precisely. When only a provider-refused action and
+its dependent steps remain, put `Paused: provider refused <specific verification>` immediately under `## Current`
+in `now.md`. Report the blocker once; do not schedule another attempt. New independent work or new admissible
+evidence can replace this current checkpoint; the pause itself never satisfies a checklist item. Never close it on a recap.
 
 When the user says "continue" (or `--continue`), a notification arrives mid-run, or the chat restarted mid-run: read `now.md`, run
 `active <run dir>`, `track <run dir> open` and `gate <run dir>` (Facts), read the run log only where they point, check `git status` and the last

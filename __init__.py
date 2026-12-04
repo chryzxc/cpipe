@@ -423,6 +423,17 @@ def _verdict(session_id):
         return ""
 
 
+def _provider_pause(run, reply):
+    """A saved current blocker plus a matching reply ends recovery, never the run."""
+    if not run or not re.search(r'\bprovider\b[^.\n]{0,60}\brefus|\bprovider-refused\b', reply, re.I):
+        return False
+    try:
+        checkpoint = (run / 'now.md').read_text()
+    except OSError:
+        return False
+    return bool(re.search(r'^## Current(?: step)?[ \t]*\n\s*(?:Paused|Blocked):[ \t]*(?:the )?(?:model )?provider (?:refused|declined)\b', checkpoint, re.I | re.M))
+
+
 def _unfinished(session_id="", final_response="", **_):
     """pre_verify: the chat is about to end its turn. While `cpipe.py gate` says FIX, only a wait or pause line
     (⏳) with work running may end it (ASK, only the user's answers left, ends on its ❓ lines); anything else (a question, a "not ready" summary, a wait on nothing)
@@ -432,6 +443,8 @@ def _unfinished(session_id="", final_response="", **_):
         if not run or not run.is_dir():
             return None
         reply = _text(final_response).lstrip()
+        if _provider_pause(run, reply):
+            return None
         if reply.startswith("Board handoff ready") and _subagent(session_id):
             for request in (_root() / "cpipe" / "lanes").glob("*/*/board-request.md"):
                 lane = request.parent
@@ -523,6 +536,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if _subagent(session_id):
             return
         response = _text(assistant_response).lstrip()
+        if _provider_pause(run, response):
+            return
         ids = _wake_ids(run, response)
         if response.startswith("⏳") and not response.startswith("⏳ Paused") and (
                 _waiting(session_id, ids) if ids else _waiting(session_id)):

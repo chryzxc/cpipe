@@ -140,6 +140,19 @@ def test_refused_wake_is_visible_and_does_not_spend_recovery_budget(run):
     assert len(chat.queued) == 1
 
 
+def test_saved_provider_blocker_ends_wakes_without_completing_run(run):
+    path, facts = run
+    chat = Chat()
+    plugin.register(chat)
+    reply = 'Current-base verification remains unverified after the provider refusal.'
+    (path / 'now.md').write_text('## Current\nPaused: provider refused account-creation verification; no rerouting.\n')
+    assert plugin._unfinished(session_id='owner', final_response=reply) is None
+    assert chat.turn('blocked', reply, 'Continue') == reply
+    assert not chat.queued and facts.gate(path).startswith('FIX:')
+    (path / 'now.md').write_text('## Current\nRun the independent checks.\n## History\nPaused: provider refused an earlier action.\n')
+    assert 'continuing' in chat.turn('active', reply, 'Continue')
+
+
 def test_finish_question_checks_existing_evidence_without_rearming_refused_work(run, monkeypatch):
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: verify account-creation evidence')
     chat = Chat()
