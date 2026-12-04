@@ -5,6 +5,11 @@ Facts and the run log are in `SKILL.md`.
 
 ## Continue
 
+A direct request to continue or finish calls for execution, not another explanation of the previous result.
+Use the current gate to choose the next permitted action; preserve evidence for work already done. A provider
+refusal is not an invitation to switch models or routes for the refused action. Finish independent permitted
+items first, then identify any remaining blocked criterion precisely. Never close it on a recap.
+
 When the user says "continue" (or `--continue`), a notification arrives mid-run, or the chat restarted mid-run: read `now.md`, run
 `active <run dir>`, `track <run dir> open` and `gate <run dir>` (Facts), read the run log only where they point, check `git status` and the last
 check results in the worktree, and pick up at the first unfinished step. Do not redo finished steps. A run started

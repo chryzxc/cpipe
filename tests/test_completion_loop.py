@@ -151,7 +151,16 @@ def test_unchanged_gate_pause_preserves_reply_without_queueing_again(run, monkey
     stamp = (path / 'watch.txt').read_text()
 
     reply = '## Blockers\n\n1. Missing screenshots.\n2. Circular completion gate.'
-    assert chat.turn('paused', reply) == (
+    assert chat.turn('paused', reply, '[cpipe watcher] automatic recovery') == (
         reply + '\n\ncpipe paused: repeated recovery turns did not change the gate. The run is still open.')
     assert len(chat.queued) == plugin.GIVE_UP
     assert (path / 'watch.txt').read_text() == stamp
+
+    prompt = 'Then continue, we have to finish this'
+    context = chat.hooks['pre_llm_call'](session_id='owner', turn_id='resume', user_message=prompt)
+    assert 'FIX: same gate' in context['context']
+    assert 'continuing' in chat.turn('resume', 'Still incomplete.', prompt)
+    assert len(chat.queued) == plugin.GIVE_UP + 1
+    assert 'independent' in chat.queued[-1]
+    assert 'paused' in chat.turn('auto', 'Still incomplete.', chat.queued[-1])
+    assert len(chat.queued) == plugin.GIVE_UP + 1

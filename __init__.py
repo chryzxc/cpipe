@@ -312,6 +312,18 @@ def _text(content):
     return content if isinstance(content, str) else ""
 
 
+RESUME_ACTION = ("Use the current gate to do the next permitted, unfinished action with a tool now, not recap "
+                 "previous work. Record its observed result. If a provider or safety boundary refused an action, "
+                 "do not retry it through another route. Finish independent permitted work; if none remains, "
+                 "name the exact unmet criterion and blocker. Never mark missing proof complete.")
+
+
+def _resume_request(message):
+    text = _text(message).strip()
+    return text.startswith(CONTINUE[:30]) or bool(re.match(
+        r'^(?:(?:ok(?:ay)?|then|please)[\s,]+)*(?:continue|resume|finish (?:it|this|the (?:task|run)))\b', text, re.I))
+
+
 def _steering(user_message=None, session_id="", **_):
     """Context for a user message that arrives while a run is going (no flow control: the skill decides). A run
     is going only while it is registered: its report closes it, and later messages are the user's own work."""
@@ -319,6 +331,8 @@ def _steering(user_message=None, session_id="", **_):
     if not message or os.environ.get("CPIPE_STEP") or message.startswith((*MARKS, "/cpipe", "[cpipe")):
         return None
     run = _run_dir({"session_id": session_id})
+    if run and run.is_dir() and _resume_request(message):
+        return {"context": f"[cpipe] {RESUME_ACTION}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
     return {"context": STEERING} if (run and run.is_dir()) or _pending(session_id) else None
 
 
@@ -515,9 +529,13 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             return
         seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
         n, stamp = _progress(run, verdict, seen)
-        if n > GIVE_UP:
+        # An explicit new resume gets one targeted continuation, not eight more automatic retries.
+        resumed = n > GIVE_UP and _resume_request(user_message) and verdict.startswith('FIX:') and not ids
+        if n > GIVE_UP and not resumed:
             return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
+        if resumed:
+            hint = RESUME_ACTION
         try:
             from gateway.session_context import bound_session_key
             key = bound_session_key() or session_id
