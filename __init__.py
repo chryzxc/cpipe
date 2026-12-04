@@ -423,9 +423,9 @@ def _verdict(session_id):
         return ""
 
 
-def _provider_pause(run, reply):
-    """A saved current blocker plus a matching reply ends recovery, never the run."""
-    if not run or not re.search(r'\bprovider\b[^.\n]{0,60}\brefus|\bprovider-refused\b', reply, re.I):
+def _provider_pause(run):
+    """Use the saved current blocker, not the wording of a subsequent reply."""
+    if not run:
         return False
     try:
         checkpoint = (run / 'now.md').read_text()
@@ -443,7 +443,7 @@ def _unfinished(session_id="", final_response="", **_):
         if not run or not run.is_dir():
             return None
         reply = _text(final_response).lstrip()
-        if _provider_pause(run, reply):
+        if _provider_pause(run):
             return None
         if reply.startswith("Board handoff ready") and _subagent(session_id):
             for request in (_root() / "cpipe" / "lanes").glob("*/*/board-request.md"):
@@ -523,6 +523,36 @@ def _progress(run, verdict, seen):
     return n, f"{mark} {n} {track_hash}"
 
 
+def _queue(ctx, session_id, text):
+    try:
+        from gateway.session_context import bound_session_key
+        key = bound_session_key() or session_id
+    except ImportError:
+        from gateway.session_context import get_session_env
+        key = get_session_env("HERMES_SESSION_KEY") or session_id
+    return ctx.inject_message(text, role="user", session_key=key)
+
+
+def _independent_work(ctx, session_id, run):
+    """One dependency review, then another only after strictly fewer open items. Never change the gate."""
+    items = _facts()._items(run)
+    ids = sorted(i['id'] for i in items if i['status'] in ('open', 'implemented'))
+    marker = run / 'watch-independent.json'
+    if not ids or (marker.exists() and not set(ids) < set(json.loads(marker.read_text()))):
+        return
+    note = ("[cpipe watcher] A provider-refused action remains blocked; never retry it, delegate it, or "
+            "use an alternative route for it. Review these remaining checklist IDs against the saved scope, "
+            "closed decisions and existing evidence: " + ', '.join(ids) + ". Do not ask settled questions. "
+            "For each mixed item separate the prerequisites from the final action without rewriting the user's "
+            "instruction. Complete every independent, permitted item now and record its actual evidence. "
+            "Keep blocked and dependent items open. Do not undraft, merge or claim completion without all "
+            "original gates. If nothing independent remains, record exactly which items depend on what and stop.")
+    if not _queue(ctx, session_id, note):
+        return 'cpipe could not queue the independent checklist review. The run is still open.'
+    marker.write_text(json.dumps(ids))
+    return 'cpipe is checking for independent work; the blocked requirement remains open.'
+
+
 def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="", conversation_history=None):
     """Check the registered run, not the transcript. Return a status notice only when resuming or blocked."""
     try:
@@ -536,12 +566,12 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if _subagent(session_id):
             return
         response = _text(assistant_response).lstrip()
-        if _provider_pause(run, response):
-            return
         ids = _wake_ids(run, response)
         if response.startswith("⏳") and not response.startswith("⏳ Paused") and (
                 _waiting(session_id, ids) if ids else _waiting(session_id)):
             return
+        if _provider_pause(run):
+            return _independent_work(ctx, session_id, run)
         verdict = _gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent)
         ask = "wait" if ids else _nudge(response, verdict)
         if not ask:
@@ -564,14 +594,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
         if resumed:
             hint = RESUME_ACTION
-        try:
-            from gateway.session_context import bound_session_key
-            key = bound_session_key() or session_id
-        except ImportError:
-            from gateway.session_context import get_session_env
-            key = get_session_env("HERMES_SESSION_KEY") or session_id
-        accepted = ctx.inject_message(WATCH.format(verdict=_short(verdict, 1500), ask=hint),
-                                      role="user", session_key=key)
+        accepted = _queue(ctx, session_id, WATCH.format(verdict=_short(verdict, 1500), ask=hint))
         if not accepted:
             logger.warning("cpipe completion watcher could not queue the next turn")
             return "cpipe could not queue its next turn in Hermes. The run is still open."

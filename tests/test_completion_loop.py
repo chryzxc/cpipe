@@ -147,8 +147,19 @@ def test_saved_provider_blocker_ends_wakes_without_completing_run(run):
     reply = 'Current-base verification remains unverified after the provider refusal.'
     (path / 'now.md').write_text('## Current\nPaused: provider refused account-creation verification; no rerouting.\n')
     assert plugin._unfinished(session_id='owner', final_response=reply) is None
-    assert chat.turn('blocked', reply, 'Continue') == reply
+    chat.accept = False
+    assert 'could not queue' in chat.turn('busy', reply, 'Continue')
+    chat.accept = True
+    assert 'independent' in chat.turn('blocked', reply, 'Continue')
+    first = chat.queued.pop()
+    assert 'verify-1' in first and 'qa-1' in first and 'never retry' in first
+    assert chat.turn('unchanged', 'That item is still blocked.', first) == 'That item is still blocked.'
     assert not chat.queued and facts.gate(path).startswith('FIX:')
+    facts.track(path, 'set', ['qa-1', 'done', 'Independent screenshot reviewed'])
+    assert 'independent' in chat.turn('progress', reply, 'Continue')
+    assert 'qa-1' not in chat.queued.pop()
+    assert chat.turn('stop-loop', reply, 'Continue') == reply
+    assert 'verify-1' in facts.gate(path) and not chat.queued
     (path / 'now.md').write_text('## Current\nRun the independent checks.\n## History\nPaused: provider refused an earlier action.\n')
     assert 'continuing' in chat.turn('active', reply, 'Continue')
 

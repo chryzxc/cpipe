@@ -10,7 +10,7 @@ Use the current gate to choose the next permitted action; preserve evidence for 
 refusal is not an invitation to switch models or routes for the refused action. Finish independent permitted
 items first, then identify any remaining blocked criterion precisely. When only a provider-refused action and
 its dependent steps remain, put `Paused: provider refused <specific verification>` immediately under `## Current`
-in `now.md`. Report the blocker once; do not schedule another attempt. New independent work or new admissible
+in `now.md`. Reconcile outstanding checklist IDs against their evidence: finish independent work, record the dependency for each blocked item, then report the blocker once. Do not schedule another attempt at the refused action. New independent work or new admissible
 evidence can replace this current checkpoint; the pause itself never satisfies a checklist item. Never close it on a recap.
 
 When the user says "continue" (or `--continue`), a notification arrives mid-run, or the chat restarted mid-run: read `now.md`, run
