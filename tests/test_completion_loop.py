@@ -155,12 +155,16 @@ def test_saved_provider_blocker_ends_wakes_without_completing_run(run):
     assert 'verify-1' in first and 'qa-1' in first and 'never retry' in first
     assert chat.turn('unchanged', 'That item is still blocked.', first) == 'That item is still blocked.'
     assert not chat.queued and facts.gate(path).startswith('FIX:')
+    # Updating the human-readable handoff must not turn a refusal into a retry.
+    (path / 'now.md').write_text('## Current step\nWaiting for handoff.\nBlocker: provider-refused\n')
+    assert chat.turn('handoff', reply, 'Continue') == reply
+    assert not chat.queued
     facts.track(path, 'set', ['qa-1', 'done', 'Independent screenshot reviewed'])
     assert 'independent' in chat.turn('progress', reply, 'Continue')
     assert 'qa-1' not in chat.queued.pop()
     assert chat.turn('stop-loop', reply, 'Continue') == reply
     assert 'verify-1' in facts.gate(path) and not chat.queued
-    (path / 'now.md').write_text('## Current\nRun the independent checks.\n## History\nPaused: provider refused an earlier action.\n')
+    (path / 'now.md').write_text('## Current\nRun the independent checks.\n## History\nBlocker: provider-refused\nPaused: provider refused an earlier action.\n')
     assert 'continuing' in chat.turn('active', reply, 'Continue')
 
 

@@ -431,7 +431,12 @@ def _provider_pause(run):
         checkpoint = (run / 'now.md').read_text()
     except OSError:
         return False
-    return bool(re.search(r'^## Current(?: step)?[ \t]*\n\s*(?:Paused|Blocked):[ \t]*(?:the )?(?:model )?provider (?:refused|declined)\b', checkpoint, re.I | re.M))
+    current = re.search(r'^## Current(?: step)?[ \t]*\n(.*?)(?=^#{1,2} |\Z)', checkpoint, re.I | re.M | re.S)
+    if not current:
+        return False
+    body = current.group(1)
+    return bool(re.search(r'^Blocker: provider-refused[ \t]*$', body, re.M)
+                or re.match(r'\s*(?:Paused|Blocked):[ \t]*(?:the )?(?:model )?provider (?:refused|declined)\b', body, re.I))
 
 
 def _unfinished(session_id="", final_response="", **_):

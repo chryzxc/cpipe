@@ -166,7 +166,9 @@ pages to learn the command line.
    points there. Never search the profile's session history or transcripts for it: when neither holds a result,
    the role failed.
 
-3. **Follow-ups.** Each role has one session per worktree (the plan review has its own). Every later piece of
+3. **Follow-ups.** Before sending work when the user specifies a model or provider, compare that requirement with the target session's saved model and provider. Profile defaults alone do not prove what a resumed session will restore. If they differ or the saved route cannot be verified, do not send the brief or claim the requested model ran. Record the mismatch and continue unrelated permitted checks; never use a model change to retry a provider-refused action.
+
+   Each role has one session per worktree (the plan review has its own). Every later piece of
    work for that role resumes it: a fix round, a correction, a conflict, a QA re-run, the delta review, the next
    delivery of the run, and a later run in the same worktree (a `/cpipe` follow-up, or a new task on the same
    branch). A later run finds the ids in the earlier run's log (its `## Roles` or the `session_id:` its role logs
