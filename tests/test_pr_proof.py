@@ -17,9 +17,9 @@ def test_published_pr_proof_follows_real_body_images_head_and_qa(tmp_path, monke
     url = 'https://github.com/example/project/pull/9'
     image = '![Android after](https://example.invalid/upload/screen.png)'
     qa = 'Android passed; the iOS keyboard cycle was not verified.'
-    remote = dict(url=url, headRefOid=head, files=[{'path': 'View.vue'}], body=qa)
+    remote = dict(url=url, headRefOid=head, baseRefOid="2"*40, statusCheckRollup=[dict(name="unit", conclusion="SUCCESS")], files=[{'path': 'View.vue'}], body=qa)
     run = lambda *a, **k: SimpleNamespace(stdout=json.dumps(remote), returncode=0, stderr='')
-    facts.ci(tmp_path, url, run=lambda *a, **k: SimpleNamespace(stdout='[]', stderr=''))
+    facts.ci(tmp_path, url, run=run)
     assert 'pr-proof' in facts.gate(tmp_path)
     expected = tmp_path / 'body.md'
     note = tmp_path / 'qa.md'
@@ -59,6 +59,9 @@ def test_published_pr_proof_follows_real_body_images_head_and_qa(tmp_path, monke
         original = facts._published
         m.setattr(facts, '_published', lambda pr, fields, _: original(pr, fields, run))
         assert facts.gate(tmp_path).startswith('PASS')
+        remote['baseRefOid'] = '3'*40
+        assert 'CI revisions differ' in facts.gate(tmp_path, before_merge=True)
+        remote['baseRefOid'] = '2'*40
         remote['body'] = qa
         assert 'repeat pr-proof' in facts.gate(tmp_path)
     facts.track(tmp_path, 'add', ['qa', 'keyboard cycle'])

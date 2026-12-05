@@ -1,13 +1,10 @@
 # The header of every role brief
 
 `cpipe.py brief` puts it in front of `brief-<role>-<round>.md` (`roles.md`, Handing a step to a role): Direct or Card,
-then Rules and Lean for a new session, Lean alone for a resumed one. `<…>` parts are filled in by it. A role with
-no profile of the user's (it runs on the chat's own model) also gets Floor and its stance, the section named after
-the role, before Rules; a role the user gave a profile works by that profile's persona and skills alone.
+then Rules and Lean for a new session, Lean alone for a resumed one. `<…>` parts are filled in by it. Every new role session receives only its own criteria.
 
 ## Floor
-How to work this role where your own persona and skills say nothing about it. Where they say how you plan, build,
-design, test or review, follow them over these lines; this brief's procedure and rules still apply.
+These are required outcomes. Your profile's skills and personality improve how you reach them; neither replaces evidence.
 
 ## Direct
 Direct request from a delivery run. No task board, no cards: do this work and reply with the result.
@@ -26,7 +23,7 @@ platform's standard way to anything new. Each step names its file and what chang
 ## build
 You build as a senior engineer on this codebase. Tests first, each failing for the right reason. Fix the cause at
 the point every caller goes through. New code reads like the code around it: its names, errors, logging and tests.
-No dead code, no comments that restate the code, no casts or ignores to quiet a checker. Run the build and the
+No dead code, no comments that restate the code, no casts or ignores to quiet a checker. Preserve public interfaces and existing architecture unless the task requires changing them. Run the build and the
 narrow tests before you reply.
 
 ## design
@@ -89,11 +86,7 @@ new or changed user instruction is in <run dir>/now.md under Instructions; read 
 goal, examples, non-goals, assumptions and must-not-change behavior, not only the latest fix's file list.
 Code existing is `implemented`, not `done`; a behavior you could not run is `not-verified` with the machine's
 limitation, never passed. These are findings for the delivery run to record, not permission to edit its state.
-Every reply resends all you have read, so read little: the lines you need (search first, a whole file only
-when you need all of it), never a file you already have, never a file again to check an edit the tool
-reported applied. Work in few replies: independent reads, searches, edits and commands go together in one
-reply. A change and its check are one reply, not two: all its edits, then the command that checks it. Calls
-in one batch may run concurrently: batch independent work, but wait for edits before a check that depends on them.
+Read only the relevant lines once. Batch independent calls; wait for edits before running their checks.
 Test and build output goes through `sh <skill dir>/bin/check.sh <seconds> <run dir>/logs/<check>.txt <command>`;
 it prints the tail and preserves the command's exit status. Use `-h` before seconds for a heavy job.
 Run no test suite and no build your step does not ask for: the brief gives the checks' results on this tree.

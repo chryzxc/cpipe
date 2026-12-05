@@ -8,10 +8,10 @@ message names; `bin/` also holds the time limit, the progress tick and the role 
 and prints data and a verdict, and you act on what it prints:
 
 - `results <run dir>/results/<check>.<tree>.json <junit|jest|tsc|eslint|lines> <files>`: a check's results from
-  the runner's machine-readable output (`<tree>` is `base`, `head`, `base-alone` or `head-alone`), so a cut-off
+  the runner's machine-readable output (`<tree>` is `base`, `head`, `base-alone`, `head-alone`, `head-group` or `base-group`), so a cut-off
   log never decides anything (`steps/verify.md`, Names from the runner).
 - `compare <run dir> <check>`: every failing name on the delivery as **new**, **baseline**, **flaky** or a rerun
-  to do (`rerun-head`: run it alone on the delivery; `rerun-base`: run it on the base). Never undecided: do the
+  to do (`rerun-head`: run it alone on the delivery; `rerun-base`: run it on the base; `rerun-group` / `rerun-base-group`: repeat the original group on that side). Never undecided: do the
   reruns and compare again.
 - `track <run dir> add <step> <text>`, `set <id> implemented|done|not-verified|skip|user <evidence>`,
   `open [<step>]`: the checklist in

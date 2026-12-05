@@ -305,7 +305,7 @@ scope: whatever the goal needs inside the worktree is authorized, and a limit yo
 | A failing check, back to build | 3 attempts per approach, each a different idea; then a new approach |
 | QA failures, back to build | Fix and re-run the failed items until they pass; a new idea after 3 rounds |
 | Review, back to build | 2 rounds: one full review, one delta review of the fixes; a fix after that is proven by its test and the checks (plus a security delta). Review and security rounds count over the whole run, so a re-plan never starts them again |
-| Fixes for checks, conflicts, the cleanup | No review or QA round; the last verify is their proof |
+| Fixes for checks, conflicts, the cleanup | Recheck only changed behavior and build inputs |
 | No progress | 3 rounds in a row: change the approach and loop again |
 | Build rounds | 3 since the last plan or review: re-plan before another, so a fix that keeps growing is cut back early. Each step prints the run's round counts, and a role at its cap gets no further round |
 | Fixes that fight or chain | A fix that breaks working behavior, or two rounds whose fix raised new findings: back to the last green tree, narrower approach; the finding goes to the report |
@@ -352,13 +352,12 @@ The chat's context is the scarcest resource in a long run, so cpipe decides what
 ### Cost engineering
 
 - **Fast checks.** While building, only the narrow tests run. Every verify runs the tests related to the changed
-  files, never the full suite, which the pull request's CI runs; the build runs once, in the first verify, never
+  files, never the full suite, which the pull request's CI runs; build initially and again only for changed build inputs, never
   beside another heavy job, with the runner's own parallel workers. Serial or single-worker flags are used
   only when the project's CI uses them. Long checks run in the background with a completion notification.
 - **Same tree, same result.** Each check result carries a tree id built from the content of the files, so a
   commit does not change it; a check is not run again while the id is unchanged, and QA reuses verify's result.
-- **New failures, once each.** A failure not in the baseline is rerun alone once; a test that passes alone is
-  recorded as flaky. One with no baseline result is run once in the base worktree, and that decides it.
+- **New failures, once each.** A failure not in the baseline is rerun alone once; a pass alone triggers a rerun of the original group to catch order dependence. One with no baseline result is run once in the base worktree, and that decides it.
 - **Baseline once, never in the way.** The light checks and the build run once on the base, in a worktree of the
   base commit with its own install, started in set up and running in the background while the code is explored
   and built. Only verify waits for them. Deliveries from the same base commit share one baseline, and a check that
@@ -404,7 +403,7 @@ The chat's context is the scarcest resource in a long run, so cpipe decides what
   the project's general guides.
 - **The project's commands only.** Checks run with the project's own commands, with no wrapper scripts,
   harnesses or receipts around them. Fixes for checks or compile errors, conflicts, the cleanup and an update
-  onto a moved base are proven by their tests and the last verify, not by another review round.
+  onto a moved base reuse proof only for unaffected work. A behavioral delta gets focused review and affected QA.
 
 ### Evidence over claims
 
@@ -495,8 +494,7 @@ safe, bounds in place, no queries in loops. Changes to
 authentication, permissions, payments, data deletion or migrations also get a security reviewer in parallel,
 on a brief of its own (access per actor, injection, secrets, concurrent writes) so the two never read the same
 things twice. A run has one
-full review and at most one delta review; a fix after the delta review is proven by its test and the checks (a
-security fix also gets a delta from the security reviewer) and listed as fixed after the last review. The scope is
+full review, then delta-only review of changed behavior, including late fixes. The scope is
 the goal, not the planned files: a finding that the change does not do what the goal says yet (a bypassable
 guard, a race in the new check) is fixed wherever the fix lands, never left for you.
 
@@ -948,7 +946,7 @@ cpipe/
     ├── contract.md       the rules pinned in the system prompt while a run is going
     ├── bin/cpipe.py      facts: check results, comparison, checklist, gate, report skeleton
     ├── parallel.md       --parallel: one sub-agent per issue, reporting to the chat
-    ├── header.md         the working rules in front of every role brief; a stance for a role with no profile
+    ├── header.md         the working rules in front of every role brief; required criteria for each role, including configured profiles
     ├── bin/step.sh       runs one role session from its brief, under the time limit
     ├── bin/check.sh      captures a check's log and returns its real exit status
     ├── bin/limit.pl      the time limit and low priority of every background job

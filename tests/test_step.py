@@ -93,7 +93,7 @@ def test_wait_returns_once_every_step_log_has_its_exit_line(tmp_path):
     assert 'the reply' in out and 'exit 2 (no query' in out and out.rstrip().splitlines()[-1].startswith('Rounds')
 
 
-def test_a_profile_on_the_chats_model_gets_its_speed_and_no_stance(tmp_path):
+def test_a_profile_on_the_chats_model_gets_its_speed_and_role_criteria(tmp_path):
     run = tmp_path / 'run'; run.mkdir()
     (run / 'now.md').write_text('## Instructions\n## Step\nBuild\n')
     (run / 'brief-build-1.md').write_text('Test brief')
@@ -107,4 +107,4 @@ def test_a_profile_on_the_chats_model_gets_its_speed_and_no_stance(tmp_path):
                              '--service-tier', 'priority'], env=env, text=True, capture_output=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert 'tier=priority args=-p forge chat -m m1 --provider p1 -Q' in result.stdout
-    assert 'Floor' not in (run / 'logs' / 'query-build-1.md').read_text()  # header.md's stance: only a bare role
+    assert 'Tests first' in (run / 'logs' / 'query-build-1.md').read_text()

@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.59.9
+version: 4.60.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -169,7 +169,7 @@ file tool from this skill's directory (the start message names its `SKILL.md`). 
 | 6. Build | Tests first, then the change, following the playbook; it builds before it is handed back. | `steps/build.md` | build |
 | 7. Verify | Run the plan's checks with honest states; completion gate. | `steps/verify.md` | |
 | 8. QA | Use the change on the real surface, try to break it, check the broader suite. Runs alongside 9. | `steps/qa.md` | qa |
-| 9. Review | Independent review in a fresh context; act on findings; at most two rounds. Runs alongside 8. | `steps/review.md` | review, security |
+| 9. Review | Independent review in a fresh context; act on findings; delta-only after the initial review. Runs alongside 8. | `steps/review.md` | review, security |
 | 10. Clean | The builder's cleanup of its own diff, then the last verify on the final tree. | `steps/build.md` | build |
 | 11. Report | Commit, a draft pull request and a merge only if asked, the report. | `steps/publish.md`, then `steps/report.md` | |
 
@@ -248,11 +248,12 @@ still decides the flow and the guard rails: a user skill never authorizes a push
 ask for. Take from a user skill how the work is done, not a different flow: skip its parts about task boards, cards
 or handing work to other agents. Note in the run log which user skills you used.
 
-cpipe is the floor under a thin setup: when none of the user's skills covers a step, cpipe's own text is the default
-(the step's file, a stance from `header.md` for a role with no profile of the user's, and for how a screen looks
-`guides/ui.md` in this skill). A role the user gave a profile works by that profile's own setup. Note it in the run
-log (`Skills: no UI design skill, cpipe's guide`); the report names it when the run needed it (`steps/report.md`,
-Needs attention).
+Every role, configured or not, gets the same minimum quality contract from its step and its own section of
+`header.md`. Brief it with the outcome, scope, acceptance examples, must-not-change behavior and evidence to
+return. Profile skills add techniques, architecture guidance and stricter applicable checks; they cannot remove
+these outcomes. With no suitable skill use the step itself (and `guides/ui.md` for screen design). The coordinator
+checks the returned evidence, not the profile's name. Resume the existing session for missing evidence; do not
+start another reader or builder merely to repeat the brief.
 
 ## Playbooks
 
@@ -386,10 +387,9 @@ that already failed is never repeated.
   the fix in this chat) and loop again.
 - QA: a fix round for its failures and a re-run of the items that failed, as many rounds as it takes, each with a
   different idea after the third.
-- Review: one full review, then one delta review of the fixes it and QA led to; no third round. A fix after the
-  delta review is proven by its test and the checks, and the report lists it as fixed after the last review.
-  Fixes for a failing check or a compile error, a resolved conflict, the cleanup and an update onto a moved base
-  start no review or QA round: the last verify is their proof (`steps/review.md`).
+- Review: one full review and a delta for fixes. If a later edit changes behavior (including a conflict or cleanup),
+  resume the same reviewer on just that delta and repeat affected QA. Mechanical edits need neither. This targeted
+  check is the exception to the normal round caps below; never reopen unrelated findings.
 - A reply that offers less than the goal (part of it, a gap left open and disclosed, "not feasible within
   the constraint") is not a result, and neither is no progress for three rounds in a row. Step back to the
   user's words in `now.md`: every constraint, test and Done when in the way names the instruction it serves,
@@ -474,7 +474,7 @@ that already failed is never repeated.
 - The project's own commands for checks: no scripts, harnesses, receipts or manifests of your own around them,
   and no test runs on other trees (`steps/verify.md`).
 - Narrow tests while building; every verify runs the tests related to the change, never the full suite, which
-  CI runs. The build runs once, in the first verify (`steps/verify.md`, Fast checks).
+  CI runs. Rebuild only after build inputs change (`steps/verify.md`, Fast checks).
 - A profile's result is its output or its reply file (`roles.md`); never search its session history for it.
 - A step that does not apply, or mechanical work (format, commit, pull request body, a rebase without
   conflicts), gets no profile (`roles.md`).

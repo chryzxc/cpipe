@@ -227,7 +227,7 @@ def test_gate_cannot_call_unknown_or_baseline_failing_ci_green(tmp_path):
     path.write_text('[{"name":"unit","bucket":"fail"}]')
     (tmp_path / 'results/ci-base.json').write_text(path.read_text())
     verdict = facts.gate(tmp_path)
-    assert verdict.startswith('PASS') and 'baseline' in verdict and 'CI green' not in verdict
+    assert verdict == 'FIX: CI unit: fail'  # job names alone cannot establish the cause
 
 
 def test_duplicate_callback_is_not_a_new_watch_turn(tmp_path, monkeypatch):

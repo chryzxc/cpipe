@@ -44,14 +44,7 @@ saves the checks to `results/ci.json` on every read and reads through GitHub's p
 so never use `gh pr checks --watch`, which ends on the first one. When it ends with checks still running (the 30
 minutes passed) or unreadable, and a merge was asked for, start it again: a wait never ends the run, and a status
 read in between proves nothing new. A failure the change caused is fixed like any failing check: fix, verify,
-commit, push, wait again. Save the base
-commit's checks to `results/ci-base.json`
-(`gh api repos/<owner>/<repo>/commits/<base sha>/check-runs --jq '[.check_runs[]|{name,conclusion,status}]'`):
-`gate` counts a job that fails on both as the base's. A skipped job (`skipping`) is the workflow's own choice
-(its condition runs it on another event or branch, such as a deploy after the merge), so it is neither a failure
-nor a risk: the report's CI line names it once as skipped by the workflow, never with ⚠️, and it is no row in
-Needs attention or Risk. A job that fails before any of its steps runs (billing, no runner) fails on the base too,
-so it is the base's; it holds no merge and goes under Risk. Checks still running after the wait are ⏳ in the
+commit, push, wait again. CI snapshots identify the PR URL, base and head. A job name is not a failure diagnosis. Compare the underlying failed step/test and exact diagnostic on both commits. Only when identical, record the observed comparison in `results/ci-diagnostics.json` (array of `{head,base,workflow,name,head_step,base_step,head_error,base_error}`); keep source log links in the run log. If the PR has no checks, verify CI applicability from the project configuration; only if genuinely inapplicable, record a `ci` checklist item as `skip` with `n/a:` evidence. Unknown causes remain open. Skips are not successful execution of required behavior. Checks still running after the wait are ⏳ in the
 report.
 
 ## Early draft (when asked)
@@ -80,10 +73,7 @@ the ones that are okay to merge"): mark each one ready once they hold, and leave
 - the pull request's CI is pass, skipped or baseline (`results/ci.json` and `results/ci-base.json`, Pull request);
 - every condition the user named (`now.md`, Instructions).
 
-These are the whole condition. Nothing else holds a merge the user asked for: not a check that was not run here
-(the full suite, a typecheck tool that is missing), a CI job that was skipped, a flaky result whose cause is unknown, a deployment or
-production setup that was not verified, a reviewer's or a skill's general readiness gates, or wanting more
-proof. Those go under Risk in the report, apart from a job the workflow skipped (Pull request). When the action-specific gate
+A machine-only exception can finish a report, not a required acceptance check for readiness. Obtain equivalent evidence on the same revision. Truly inapplicable checks are `n/a:`. When the action-specific gate
 says `READY`, perform only the authorized transition and read back its remote state before closing its checklist row: no extra review,
 comparison or readiness pass first. `FIX` is work, `WAIT` a wait line, `ASK` the ❓ waiting lines,
 `NEEDS-USER` the `⚠️ Done except` line.
@@ -92,9 +82,9 @@ comparison or readiness pass first. `FIX` is work, `WAIT` a wait line, `ASK` the
 base branch moved since, update the delivery branch on it (Updating a pushed branch, below), run the last
 verify once more on that tree, and compare by name again. A conflict goes to that delivery's builder as a
 follow-up (without a build profile, you resolve it), keeping what both sides meant; that verify is its proof,
-with no review. Several deliveries merge one after another, each
+with delta review and affected QA if conflict resolution changes behavior. Several deliveries merge one after another, each
 updated on what the previous merge left. That is the whole proof: no extra suites on other trees, harnesses or
-environment patches, and a failure that passes alone is flaky, never a regression (`steps/verify.md`). Never
+environment patches, and a passing isolated rerun needs its original group checked (`steps/verify.md`). Never
 run the full suite for a merge: CI runs it, and a check the run does not run never holds a merge.
 
 Never use a final `PASS` as a prerequisite to record the action that earns it. If a mixed checklist row includes a precondition, verify that clause independently; do not classify the whole row as a bare ready/merge action. Use the checked-draft workflow in `steps/report.md` for a report prerequisite.

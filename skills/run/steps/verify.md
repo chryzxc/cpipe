@@ -31,10 +31,7 @@ name and its failure lines from the log, never the log to read.
 
 Formatters and linters fix only the lines the change touches. A red formatting or lint baseline stays the
 baseline: never reformat files or the repository to clear it unless the task asks. A red lint or typecheck
-baseline hides nothing: its new errors are found by id like any failure, and each one is yours. An error the
-base has word for word in other files (test-runner globals, untyped imports) is the project's setup, so `compare`
-counts it as baseline in a new file too. A new error is fixed in the change's own lines only, never by changing
-the project's config, dependencies or type setup, or files the change did not touch.
+baseline hides nothing: its new errors are found by id like any failure, and each one is yours. Compare static diagnostics by file, rule, message and occurrence count. A matching message elsewhere is not evidence of a baseline failure. Investigate renames explicitly; never infer one from the diagnostic alone.
 
 ## Fast checks
 
@@ -50,7 +47,7 @@ request's CI runs it. Run each check only where it proves something:
   gets committed, `steps/build.md` step 10) runs the narrow tests, the light checks and the tests related to
   every file the change touches since the base, through the runner's related mode (such as
   `vitest related <files>` or `jest --findRelatedTests <files>`); a runner without one runs the test files beside
-  the changed files and the ones that import them. The build runs once, in the first verify. With no fix round,
+  the changed files and the ones that import them. Build in the first verify, then only when source, configuration, dependencies or other build inputs changed. With no fix round,
   the first verify's results stand for the last one.
 - **Never the full suite.** No verify, QA, review or merge runs the project's whole test suite, and "no
   regressions" does not ask for it: the related tests compared with the base, plus the pull request's CI, are the
@@ -99,10 +96,7 @@ request's CI runs it. Run each check only where it proves something:
   base, with the same command and its time limit, in the base worktree set up added (`now.md`; when it is gone,
   add it again the way `steps/setup.md` step 8 does), into `results/<check>.base-alone.json`. Then compare
   again. The base runs its own files only: never copy the delivery's tests onto it. A test this run wrote fails
-  on the base by design (it is the RED), so it is never baseline: it passes on the delivery or the loop goes on. **Flaky** (it passed alone) is not a regression, whether or not its cause is known, so it never holds a
-  commit, a pull request or a merge; do not build tools to chase its cause. A failure seen while two suites or
-  builds ran side by side in one worktree says nothing about the code: the run alone decides. No copies or
-  archives of the tree, no further comparisons.
+  on the base by design (it is the RED), so it is never baseline: it passes on the delivery or the loop goes on. A pass alone does not rule out order dependence. For `rerun-group`, repeat the original group with the same order, seed and concurrency into `<check>.head-group.json`; if it fails again run the equivalent base group into `<check>.base-group.json`. Reuse a group run across its failing names. Never mix rerun files from different trees; invalidate those files when inputs change. A group that now passes is intermittent, not proof of a fix.
 - **The run's own tests are claims.** A test this run wrote can be wrong. When one still fails after a fix
   attempt, or no fix passes it without breaking another test, question the test before the code: check its
   expectation against the base's behavior today (read or run it on the base), the task and the user's words. A
@@ -124,7 +118,7 @@ Never stop the run for this. Work down the list; the first thing that works wins
 | The project's own app, server or local service is not running, or stopped mid-run | Start it again the way the project does (its dev script, its local setup), wait until it answers, and continue. Only a service this machine cannot run is not run here. |
 | Needs a service (database, browser, device, network API) that is not available | Use the project's test doubles or in-memory setup if it has one. Otherwise verify the logic with unit tests and record the end-to-end part as not run here. |
 | Times out | Run the failing files alone (Fast checks, New failures), raise the timeout once, look for a hang you caused. |
-| Flaky | Run it again once, alone. A different result twice means flaky: record both runs. |
+| Flaky | Use the original-group procedure above; record both outcomes. |
 | Expected report or output file is missing | Judge by the exit code and the printed summary. |
 | A tool or profile errors or returns nothing | Read the error, retry once differently, or do the step yourself. |
 
@@ -224,6 +218,6 @@ fixtures and test data, migrations, and data files. Split every other listed fil
 ## Done when
 
 Every check this verify runs (Fast checks) has a state on the current tree; in the last verify, that is every
-check from the plan, with the build from the first verify. `compare` lists no new name and nothing to rerun for
+check from the plan, with build evidence for the final inputs. `compare` lists no new name and nothing to rerun for
 any check (an approach that fails three times is replaced, `cpipe:run`, Limits), the completion gate passes, and
 this step's items in `track.json` are closed with their evidence.

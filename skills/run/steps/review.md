@@ -212,14 +212,7 @@ after the base moved (an update onto it, a merge from it), read what the base no
 calling anything a regression. Behavior the base already has is not one; a test this change added that expects
 otherwise is wrong, so fix the test to the base's behavior and say so in the report.
 
-The delta review is the last full review round. Its **act** findings are fixed the same way and proven by their
-tests and the checks (a race by a test that forces the interleaving), with no further review, except that a
-security fix gets one more delta review from the security reviewer on that fix alone; the report lists them as
-fixed after the last review. Anything else still
-open goes into the report with its disposition. Then go to the last verify (`steps/build.md`, step 10).
-
-Fixes for a failing check or a compile error, a conflict, the cleanup and an update onto a moved base get no
-review: their tests and the checks are their proof.
+After the delta review, rerun only affected checks. For any later behavioral edit (including conflict resolution or cleanup), resume the same reviewer on the changed lines and repeat affected QA; a security-sensitive fix also returns to the security reviewer. Purely mechanical edits need no new review. Record which revision each result covers.
 
 ## Rules
 
@@ -233,9 +226,7 @@ review: their tests and the checks are their proof.
   the change caused, and a finding that the goal is not met yet, are never out of scope.
 - An **act** finding is never left for the user to fix or to ask for again: no report goes out while one is
   open and the run can still fix it.
-- Two review rounds at most (one full review, one delta review), plus the security delta above: one, never a
-  chain. Its findings are fixed and proven by their tests, or listed, with no further review. The counts are
-  `step.sh`'s Rounds line (`SKILL.md`, Rounds), never your own tally.
+- Cap broad review at one full and one delta. A later behavior change reopens only its affected evidence.
 - Every review gap is closed by the run, never handed to the user.
 
 ## Done when

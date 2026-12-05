@@ -128,7 +128,7 @@ def test_a_new_name_is_rerun_alone_then_decided(tmp_path):
     put(tmp_path, "unit.head-alone.json", passed=["a"], failed=["b", "c"])
     (tmp_path / "results" / "unit.head-alone.raw.json").write_text('{"numFailedTests": 2}')  # the reporter's own
     c = facts.compare(tmp_path, "unit")
-    assert c["flaky"] == ["a"] and c["new"] == ["b"] and c["rerun-base"] == ["c"]
+    assert c["rerun-group"] == ["a"] and c["new"] == ["b"] and c["rerun-base"] == ["c"]
     put(tmp_path, "unit.base-alone.json", failed=["c"])
     c = facts.compare(tmp_path, "unit")
     assert c["baseline"] == ["c"] and c["new"] == ["b"] and "new failure b" in facts.gate(tmp_path)
@@ -144,7 +144,7 @@ def test_static_errors_compare_by_id_without_reruns(tmp_path):
     assert c["baseline"] == ["a.ts:TS1:x"] and c["new"] == ["b.ts:TS2:y"]
 
 
-def test_a_new_file_with_the_bases_own_setup_errors_is_baseline(tmp_path):
+def test_a_new_file_cannot_inherit_another_files_static_errors(tmp_path):
     put(tmp_path, "types.base.json", kind="static", errors=[
         "old.test.js:TS2304:Cannot find name 'expect'.",
         "views/__tests__/old.spec.js:TS2307:Cannot find module '../Old.vue' or its corresponding type declarations."])
@@ -153,8 +153,7 @@ def test_a_new_file_with_the_bases_own_setup_errors_is_baseline(tmp_path):
         "views/__tests__/new.spec.js:TS2307:Cannot find module '../a/New.vue' or its corresponding type declarations.",
         "new.test.js:TS2339:Property 'typo' does not exist on type 'User'."])
     c = facts.compare(tmp_path, "types")
-    assert c["new"] == ["new.test.js:TS2339:Property 'typo' does not exist on type 'User'."]
-    assert len(c["baseline"]) == 2
+    assert len(c["new"]) == 3 and not c["baseline"]
 
 
 def test_track_needs_evidence_and_the_gate_orders_its_verdicts(tmp_path, monkeypatch):
@@ -189,11 +188,26 @@ def test_track_needs_evidence_and_the_gate_orders_its_verdicts(tmp_path, monkeyp
     assert facts.gate(tmp_path) == "FIX: CI lint: fail"
     base = [{"name": "lint", "status": "completed", "conclusion": "startup_failure"}]
     (tmp_path / "results" / "ci-base.json").write_text(json.dumps(base))
+    assert facts.gate(tmp_path) == "FIX: CI lint: fail"  # a job name is not its cause
+    ci[-1]["bucket"] = "pass"
+    (tmp_path / "results" / "ci.json").write_text(json.dumps(ci))
     assert facts.gate(tmp_path) == f"NEEDS-USER: {b} external: a required approving review"
     assert facts.report(tmp_path).startswith("⚠️ Done except")
 
 
-def test_checked_report_and_undraft_are_not_their_own_prerequisites(tmp_path):
+@pytest.fixture
+def published(tmp_path, monkeypatch):
+    live = dict(body='Published', headRefOid='1'*40, baseRefOid='2'*40, statusCheckRollup=[dict(name='unit', conclusion='SUCCESS')])
+    monkeypatch.setattr(facts, '_published', lambda *a: live)
+    monkeypatch.setattr(facts, '_head', lambda tree: live['headRefOid'])
+    def capture():
+        d = tmp_path / 'results'
+        write(d/'pr-1.json', dict(url='url', head=live['headRefOid'], body=facts._body_hash('Published'), tree='.', qa=facts._pr_qa(tmp_path)))
+        write(d/'ci.json', dict(url='url', head=live['headRefOid'], base=live['baseRefOid'], checks=facts._checks(live)))
+    return capture
+
+
+def test_checked_report_and_undraft_are_not_their_own_prerequisites(tmp_path, published):
     run = tmp_path
     closed(run)
     for tree in ('base', 'head'):
@@ -211,6 +225,7 @@ def test_checked_report_and_undraft_are_not_their_own_prerequisites(tmp_path):
     qa = facts.track(run, 'add', ['qa', 'Exercise changed flow'])
     assert qa in facts.gate(run, before_ready=True)
     facts.track(run, 'set', [qa, 'done', 'observed expected result'])
+    published()
     assert facts.gate(run, before_ready=True).startswith('READY:')
     assert ready_id in facts.gate(run)
     merge = facts.track(run, 'add', ['instruction', 'Merge it once done'])
@@ -238,7 +253,7 @@ def test_checked_report_and_undraft_are_not_their_own_prerequisites(tmp_path):
     ("Undraft the PR once done so I can check and merge it once CI passes", False),
     ("Undraft it so I can review it and you can deploy it", False),
 ])
-def test_readiness_defers_explanatory_purpose_but_keeps_real_requirements(tmp_path, instruction, is_ready_receipt):
+def test_readiness_defers_explanatory_purpose_but_keeps_real_requirements(tmp_path, instruction, is_ready_receipt, published):
     closed(tmp_path)
     for tree in ("base", "head"):
         put(tmp_path, f"unit.{tree}.json", passed=["checks"])
@@ -248,6 +263,7 @@ def test_readiness_defers_explanatory_purpose_but_keeps_real_requirements(tmp_pa
     assert normal in facts.gate(tmp_path)
     assert extra in facts.gate(tmp_path)
     assert extra in facts.gate(tmp_path, before_merge=True)
+    published()
     readiness = facts.gate(tmp_path, before_ready=True)
     assert (normal not in readiness)
     assert readiness.startswith("READY:") if is_ready_receipt else readiness == f"FIX: {extra} {instruction}"
@@ -576,9 +592,9 @@ def test_brief_puts_the_header_in_front(tmp_path):
     again = facts.brief(str(tmp_path), "/wt", "review", 1, resume=True)
     assert again.startswith("The goal and what must hold are in") and "Work only in" not in again
     assert facts.brief(str(tmp_path), "/wt", "review", 1, card=True).startswith("Card from a delivery run.")
-    assert "You review code" not in first  # a profile of the user's works by its own setup
+    assert "You review code" in first  # every profile receives its role criteria
     bare = facts.brief(str(tmp_path), "/wt", "review", 1, bare=True)
-    assert bare.index("follow them over these lines") < bare.index("You review code") < bare.index("Work only in")
+    assert bare.index("required outcomes") < bare.index("You review code") < bare.index("Work only in")
     assert "You review code" not in facts.brief(str(tmp_path), "/wt", "review", 1, resume=True, bare=True)
     (tmp_path / "brief-other-1.md").write_text("x")
     assert "You review code" not in facts.brief(str(tmp_path), "/wt", "other", 1, bare=True)  # no stance for it
@@ -685,20 +701,18 @@ def test_cost_counts_tokens_per_profile_and_model(tmp_path, monkeypatch):
 
 def test_ci_reads_through_passing_errors(tmp_path):
     import types
-    replies = iter([
-        ("", "HTTP 401: Requires authentication (https://api.github.com/graphql)"),
-        ('[{"name": "label", "bucket": "pass"}, {"name": "Security", "bucket": "pending"}]', ""),
-        ("", "HTTP 502: Bad Gateway"),
-        ('[{"name": "label", "bucket": "pass"}, {"name": "Security", "bucket": "pass"}]', ""),
-    ])
-    run = lambda *a, **k: types.SimpleNamespace(**dict(zip(("stdout", "stderr"), next(replies))))
-    code, line = facts.ci(tmp_path, 5690, run=run, sleep=lambda s: None)
-    assert code == 0 and line == "CI done: label pass, Security pass"
-    assert "pass" in (tmp_path / "results" / "ci.json").read_text()
-    down = lambda *a, **k: types.SimpleNamespace(stdout="", stderr="HTTP 401: Requires authentication")
-    assert facts.ci(tmp_path, 1, tries=3, run=down, sleep=lambda s: None)[0] == 1
-    none = lambda *a, **k: types.SimpleNamespace(stdout="", stderr="no checks reported on the 'x' branch")
-    assert facts.ci(tmp_path, 1, tries=3, run=none, sleep=lambda s: None) == (0, "CI done: no checks")
+    def response(checks):
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps(dict(url='url', headRefOid='1'*40,
+            baseRefOid='2'*40, statusCheckRollup=checks)), stderr='')
+    down = types.SimpleNamespace(returncode=1, stdout='', stderr='network unavailable')
+    replies = iter([down, response([{'name':'unit','status':'IN_PROGRESS'}]), down,
+                    response([{'name':'unit','conclusion':'SUCCESS'}])])
+    code, line = facts.ci(tmp_path, 5690, run=lambda *a, **k: next(replies), sleep=lambda s: None)
+    assert code == 0 and line == 'CI done: unit success'
+    assert json.loads((tmp_path/'results/ci.json').read_text())['head'] == '1'*40
+    assert facts.ci(tmp_path, 1, tries=2, run=lambda *a, **k: down, sleep=lambda s: None)[0] == 1
+    assert not (tmp_path/'results/ci.json').exists()
+    assert facts.ci(tmp_path, 1, tries=2, run=lambda *a, **k: response([]), sleep=lambda s: None) == (0, 'CI done: no checks')
 
 
 def test_port_lists_source_lines_the_port_lost(tmp_path):
@@ -859,3 +873,48 @@ def test_a_batch_resumes_a_lane_with_a_stale_report(tmp_path, monkeypatch, chang
     assert facts.lanes(batch, record=False).splitlines()[-1] == "DONE"
     assert facts.check_report(batch).startswith("PASS:")
     assert not active.exists()
+
+def test_failed_empty_jest_report_is_inconclusive(tmp_path):
+    with pytest.raises(SystemExit, match="inconclusive"):
+        facts.results(tmp_path / 'out', 'jest', [write(tmp_path / 'raw', {'success': False, 'testResults': []})], '.')
+
+
+def test_duplicate_static_error_counts_as_new(tmp_path):
+    for side, lines in [('base', 1), ('head', 2)]:
+        facts.results(tmp_path / 'results' / f'types.{side}.json', 'tsc',
+                      [write(tmp_path / side, 'src/a.ts(1,1): error TS1234: mistake\n' * lines)], '.')
+    assert facts.compare(tmp_path, 'types')['new'] == ['src/a.ts:TS1234:mistake']
+
+
+def test_unverified_behavior_is_reportable_not_merge_ready(tmp_path):
+    closed(tmp_path)
+    put(tmp_path, 'unit.head.json', passed=['a'])
+    q = facts.track(tmp_path, 'add', ['qa', 'primary journey'])
+    facts.track(tmp_path, 'set', [q, 'not-verified', 'machine: unavailable device'])
+    assert facts.gate(tmp_path).startswith('PASS:')
+    assert q in facts.gate(tmp_path, before_merge=True)
+
+
+def test_group_failure_after_isolated_pass_is_a_regression(tmp_path):
+    put(tmp_path, 'unit.base.json', passed=['a'])
+    put(tmp_path, 'unit.head.json', failed=['a'])
+    put(tmp_path, 'unit.head-alone.json', passed=['a'])
+    put(tmp_path, 'unit.head-group.json', failed=['a'])
+    put(tmp_path, 'unit.base-group.json', passed=['a'])
+    assert facts.compare(tmp_path, 'unit')['new'] == ['a']
+
+
+def test_baseline_ci_requires_same_revision_job_step_and_diagnostic(tmp_path, published):
+    closed(tmp_path)
+    put(tmp_path, 'unit.head.json', passed=['ok'])
+    published()
+    dest = tmp_path/'results'
+    ci = json.loads((dest/'ci.json').read_text())
+    ci['checks'][0]['bucket'] = 'failure'
+    write(dest/'ci.json', ci)
+    row = dict(head=ci['head'],base=ci['base'],workflow='',name='unit',head_step='run',base_step='build',head_error='E1',base_error='E1')
+    write(dest/'ci-diagnostics.json', [row])
+    assert 'CI unit: failure' in facts.gate(tmp_path)
+    row['base_step'] = 'run'
+    write(dest/'ci-diagnostics.json', [row])
+    assert 'CI revisions differ' in facts.gate(tmp_path)  # cached failure matched, but live job differs

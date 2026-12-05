@@ -19,6 +19,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py port <source commit or from..to> <base> [--repo <source repository>]
 """
 
+from collections import Counter
 import hashlib
 import importlib.util
 import json
@@ -121,48 +122,55 @@ def _jest(files, root):
     out = {"passed": set(), "failed": set(), "skipped": set(), "errors": set()}
     for f in files:
         data = json.loads(Path(f).read_text())
-        for suite in data.get("testResults", []):
+        if not isinstance(data, dict) or not isinstance(data.get("testResults"), list):
+            raise ValueError("invalid Jest report")
+        has_failure = False
+        for suite in data["testResults"]:
             where = _rel(suite.get("name") or suite.get("testFilePath"), root)
             tests = suite.get("assertionResults") or suite.get("testResults") or []
             for t in tests:
                 name = f"{where}::{' '.join([*t.get('ancestorTitles', []), t.get('title', '')]).strip()}"
                 status = t.get("status")
+                has_failure |= status == "failed"
                 out["passed" if status == "passed" else "failed" if status == "failed" else "skipped"].add(name)
             if suite.get("status") == "failed" and not any(t.get("status") == "failed" for t in tests):
+                has_failure = True
                 out["errors"].add(f"{where}::<suite failed to run>")
+        if data.get("success") is False and not has_failure:
+            raise ValueError("inconclusive failed Jest run without failure details")
     return out
 
 
 def _tsc(files, root):
     pattern = re.compile(r"^(.+?)(?:\(\d+,\d+\)|:\d+:\d+)\s*[-:]\s*error\s+(TS\d+):\s*(.*)$")
-    errors = set()
+    errors = []
     for f in files:
         for line in Path(f).read_text(errors="replace").splitlines():
             m = pattern.match(line.strip())
             if m:
-                errors.add(f"{_rel(m[1], root)}:{m[2]}:{m[3].strip()}")
+                errors.append(f"{_rel(m[1], root)}:{m[2]}:{m[3].strip()}")
     return {"passed": set(), "failed": set(), "skipped": set(), "errors": errors}
 
 
 def _eslint(files, root):
-    errors = set()
+    errors = []
     for f in files:
         for entry in json.loads(Path(f).read_text()):
             for m in entry.get("messages", []):
                 if m.get("severity", 2) >= 2:
-                    errors.add(f"{_rel(entry.get('filePath'), root)}:{m.get('ruleId') or 'parse'}:{m.get('message')}")
+                    errors.append(f"{_rel(entry.get('filePath'), root)}:{m.get('ruleId') or 'parse'}:{m.get('message')}")
     return {"passed": set(), "failed": set(), "skipped": set(), "errors": errors}
 
 
 def _lines(files, root):
     """One error per line, any tool: the line and column are dropped, since they move when code is added."""
-    errors = set()
+    errors = []
     for f in files:
         for line in Path(f).read_text(errors="replace").splitlines():
             line = line.strip()
             if line:
                 path, _, rest = line.partition(":")
-                errors.add(LINE_COL.sub("", f"{_rel(path, root)}:{rest}" if rest else line))
+                errors.append(LINE_COL.sub("", f"{_rel(path, root)}:{rest}" if rest else line))
     return {"passed": set(), "failed": set(), "skipped": set(), "errors": errors}
 
 
@@ -211,17 +219,11 @@ def _bad(r):
     return set(r["failed"]) | set(r["errors"]) if r else set()
 
 
-def _error_kind(name):
-    """A static error without its file, and with relative import paths reduced to their extension."""
-    rest = name.split(":", 1)[1] if ":" in name else name
-    return re.sub(r"'\.{1,2}/[^']*?(\.\w+)?'", lambda m: f"'*{m[1] or ''}'", rest)
-
-
 def compare(run_dir, check):
     """Every failing name on the delivery is new, baseline, flaky or still to run alone: never undecided."""
     d = Path(run_dir) / "results"
     base, head = _result_record(d / f"{check}.base.json"), _result_record(d / f"{check}.head.json")
-    out = {k: [] for k in ("new", "baseline", "fixed", "flaky", "rerun-head", "rerun-base")}
+    out = {k: [] for k in ("new", "baseline", "fixed", "flaky", "rerun-head", "rerun-base", "rerun-group", "rerun-base-group")}
     if head is None:
         out["rerun-head"] = ["*"]
         return out
@@ -237,14 +239,26 @@ def compare(run_dir, check):
     head_alone_bad = {n for r in alone["head"] for n in _bad(r)}
     out["fixed"] = sorted(_bad(base) & set(head["passed"]))
     static = head.get("kind") == "static"
-    # A static error the base has word for word in another file is the project's setup (test globals, untyped
-    # imports), not this change: a new file gets the same error every old one has
-    base_kinds = {_error_kind(n) for n in base_bad} if static else set()
+    if static and base is not None:
+        old, current = Counter(base['errors']), Counter(head['errors'])
+        out['baseline'] = sorted((old & current).elements())
+        out['new'] = sorted((current - old).elements())
+        return out
+    group = {k: _result_record(d / f'{check}.{k}-group.json') for k in ('head', 'base')}
     for name in sorted(_bad(head)):
-        if name in base_bad or (static and _error_kind(name) in base_kinds):
-            out["baseline"].append(name)
-        elif not static and name in head_alone_ok:
-            out["flaky"].append(name)
+        if name in base_bad:
+            out['baseline'].append(name)
+        elif name in head_alone_ok:
+            if group['head'] and name in group['head']['passed'] and name not in _bad(group['head']):
+                out['flaky'].append(name)
+            elif name not in _bad(group['head']):
+                out['rerun-group'].append(name)
+            elif name in _bad(group['base']):
+                out['baseline'].append(name)
+            elif group['base'] and (name in group['base']['passed'] or name not in base_seen):
+                out['new'].append(name)
+            else:
+                out['rerun-base-group'].append(name)
         elif not static and name not in head_alone_bad:
             out["rerun-head"].append(name)
         elif name in base_ok or (static and base is not None) or (alone["base"] and name not in base_seen):
@@ -310,7 +324,7 @@ def _ci_bucket(ci):
     return (ci.get("bucket") or ci.get("conclusion") or ci.get("state") or ci.get("status") or "").lower()
 
 
-CI_RUNNING = ("pending", "in_progress", "queued")
+CI_RUNNING = ("pending", "in_progress", "queued", "waiting", "requested", "expected")
 CI_PASSED = {"pass", "success", "neutral", "skipping", "skipped"}
 CI_TRIES = 10  # ponytail: consecutive failed reads before the wait says so; a GitHub blip (401, 502) passes well within
 
@@ -375,6 +389,14 @@ def pr_proof(run_dir, pr, body_file, qa_file, upload=None, *, require_screenshot
     return f"PASS: verified published PR at {head}"
 
 
+def _checks(live):
+    rows = live['statusCheckRollup']
+    if not isinstance(rows, list) or len(rows) >= 100:
+        raise ValueError('missing or potentially truncated checks')
+    return [dict(name=c.get('name') or c['context'], bucket=_ci_bucket(c),
+                   workflow=c.get('workflowName', '')) for c in rows]
+
+
 def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sleep):
     """Waits for the pull request's CI, saving results/ci.json on every read. `gh pr checks --watch` ends on the
     first failed request (a passing 401 or 502 from GitHub), so this reads again instead, and gives up only after
@@ -383,21 +405,25 @@ def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sle
     out.parent.mkdir(parents=True, exist_ok=True)
     _pr_record(run_dir, pr).touch(exist_ok=True)  # a draft may exist before its final QA proof
     while True:
-        r = run(["gh", "pr", "checks", str(pr), "--json", "name,bucket"], capture_output=True, text=True)
         try:
-            checks = json.loads(r.stdout)
-        except ValueError:
-            checks, err = None, (r.stderr or r.stdout).strip()
-        if checks is None:
+            live = _published(pr, 'url,headRefOid,baseRefOid,statusCheckRollup', run)
+            if not all(re.fullmatch(r'[a-f0-9]{40}', live[k]) for k in ('headRefOid', 'baseRefOid')):
+                raise ValueError('invalid CI revision')
+            checks = _checks(live)
+            snapshot = dict(url=live['url'], head=live['headRefOid'], base=live['baseRefOid'], checks=checks)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            out.unlink(missing_ok=True)  # never reuse a previous green read
             failed += 1
-            if failed < tries:
-                sleep(every)
-                continue
-            if "no checks reported" not in err:  # none yet right after a push, or none at all once the tries pass
-                return 1, f"CI unreadable after {tries} tries, last: {err[-300:]}"
-            checks = []
+            if failed >= tries:
+                return 1, f'CI unreadable after {tries} tries: {exc}'
+            sleep(every)
+            continue
+        out.write_text(json.dumps(snapshot, indent=1) + "\n")
+        if not checks and failed + 1 < tries:
+            failed += 1
+            sleep(every)
+            continue
         failed = 0
-        out.write_text(json.dumps(checks, indent=1) + "\n")
         running = [c["name"] for c in checks if _ci_bucket(c) in CI_RUNNING]
         if not running:
             return 0, "CI done: " + (", ".join(f"{c['name']} {_ci_bucket(c)}" for c in checks) or "no checks")
@@ -437,6 +463,9 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
             continue
         if i["status"] in ("open", "implemented") or (i["status"] != "user" and not i["evidence"]):
             fix.append(f"{i['id']} {i['text']}")
+        elif (before_ready or before_merge) and (i['status'] == 'not-verified' or
+                (i['status'] == 'skip' and _kind(i['evidence'], ('machine',)))):
+            fix.append(f"{i['id']}: verify required behavior before publication")
         elif i["status"] not in STATUSES:
             fix.append(f"{i['id']}: unknown checklist status {i['status']}")
         elif i["status"] == "not-verified" and not _kind(i["evidence"], ("machine",)):
@@ -491,11 +520,27 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         fix += [f"{check}: new failure {n}" for n in c["new"]]
         fix += [f"{check}: run {n} alone on the delivery (results {check}.head-alone.json)" for n in c["rerun-head"]]
         fix += [f"{check}: run {n} on the base (results {check}.base-alone.json)" for n in c["rerun-base"]]
-    # A job that fails the same way on the base commit is the base's, as with any check
-    base_failed = {ci.get("name") for ci in _load(d / "ci-base.json") or [] if _ci_bucket(ci) in CI_FAILED}
-    for ci in _load(d / "ci.json") or []:
+        for key, side in [('rerun-group', 'head'), ('rerun-base-group', 'base')]:
+            fix += [f"{check}: rerun original group on {side} ({check}.{side}-group.json): {n}" for n in c[key]]
+    snapshot = _load(d / 'ci.json')
+    bound = isinstance(snapshot, dict)
+    ci_checks = snapshot.get('checks') if bound else snapshot  # legacy records are report-only
+    action = before_ready or before_merge
+    if action and bound and ci_checks == [] and not any(
+            i['step'] == 'ci' and i['status'] == 'skip' and _kind(i['evidence'], ('n/a',)) for i in items):
+        fix.append('no CI checks: verify project CI applicability and required behavior')
+    if action and not fix and (not proofs or not bound or not isinstance(ci_checks, list)):
+        fix.append('capture CI and pr-proof for the final PR head')
+    diagnostics = _load(d / 'ci-diagnostics.json') or []
+    for ci in ci_checks or []:
         bucket = _ci_bucket(ci)
-        if bucket in CI_FAILED and ci.get("name") not in base_failed:
+        # A baseline exception identifies the same failed step and diagnostic on both revisions.
+        same = bucket in CI_FAILED and isinstance(snapshot, dict) and isinstance(ci_checks, list) and ci_checks.count(ci) == 1 and any(isinstance(r, dict) and r.get('head') == snapshot['head'] and
+            r.get('base') == snapshot['base'] and r.get('name') == ci.get('name') and
+            r.get('workflow') == ci.get('workflow') and r.get('head_step') and
+            r['head_step'] == r.get('base_step') and r.get('head_error') and
+            r['head_error'] == r.get('base_error') for r in diagnostics)
+        if bucket in CI_FAILED and not same:
             fix.append(f"CI {ci.get('name')}: {bucket}")
         elif bucket in CI_RUNNING:
             wait.append(f"CI {ci.get('name')}")
@@ -511,13 +556,15 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         return "NEEDS-USER: " + " | ".join(user)
     for proof in proofs:  # network only when the local gate would otherwise pass
         try:
-            live = _published(proof['url'], 'body,headRefOid', subprocess.run)
+            live = _published(proof['url'], 'body,headRefOid,baseRefOid,statusCheckRollup', subprocess.run)
+            if (action or bound) and (not bound or snapshot.get('url') != proof['url'] or
+                    snapshot.get('head') != live['headRefOid'] or snapshot.get('base') != live['baseRefOid'] or ci_checks != _checks(live)):
+                return 'FIX: CI revisions differ; capture current PR checks'
             if live['headRefOid'] == proof['head'] and _body_hash(live['body']) == proof['body']:
                 continue
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             pass
         return 'FIX: published PR changed or unreadable; repeat pr-proof before delivery'
-    ci_checks = _load(d / "ci.json")  # say what was read: a run that never read CI must not claim it is green
     ci_note = ("CI not recorded" if ci_checks is None else "CI has no checks" if not ci_checks
                else "CI has baseline failures" if any(_ci_bucket(c) in CI_FAILED for c in ci_checks)
                else "CI complete (includes workflow skips)" if any(_ci_bucket(c) != "pass" and
@@ -546,7 +593,7 @@ def report(run_dir, sid=None, *, draft=False):
     for p in sorted((Path(run_dir) / "results").glob("*.head.json")):
         check = p.name[: -len(".head.json")]
         c, head = compare(run_dir, check), _load(p)
-        mark = "✅" if not (c["new"] or c["rerun-head"] or c["rerun-base"]) else "⚠️"
+        mark = "✅" if not (any(c[k] for k in ("new", "rerun-head", "rerun-base", "rerun-group", "rerun-base-group"))) else "⚠️"
         checks.append(f"{mark} {check}: {len(head['passed'])} pass, {len(c['baseline'])} baseline, "
                       f"{len(c['new'])} new, {len(c['flaky'])} flaky, {len(c['fixed'])} fixed")
     for ident in (k for k in _spec(run_dir) if k[0] in TRACED):  # each spec line with what proves it
@@ -1114,7 +1161,7 @@ def chat(profile=None):
 
 def brief(run_dir, worktree, role, round_, resume=False, card=False, bare=False):
     """A role's query: header.md's lines, filled in, then <run dir>/brief-<role>-<round>.md as the run wrote it.
-    bare: the role has no profile of the user's, so it gets cpipe's stance; a profile works by its own setup."""
+    bare is retained for compatibility; all profiles receive the same role criteria."""
     skill = Path(__file__).resolve().parent.parent
     parts = dict(re.findall(r"(?ms)^## (\w+)\n(.*?)(?=^## |\Z)", (skill / "header.md").read_text()))
     try:
@@ -1123,7 +1170,7 @@ def brief(run_dir, worktree, role, round_, resume=False, card=False, bare=False)
         told = None
     if bad := unsaid(run_dir):  # a role takes these as settled, so a reading here decides the work
         raise SystemExit(" | ".join(UNSAID.format(line) for line in bad))
-    stance = parts["Floor"] + parts[role] if bare and role in parts else ""
+    stance = parts["Floor"] + parts[role] if role in parts else ""
     head = parts["Lean"] if resume else parts["Card" if card else "Direct"] + stance + parts["Rules"] + parts["Lean"]
     for key, value in (("<worktree>", worktree), ("<run dir>", run_dir), ("<role>", role),
                        ("<skill dir>", str(skill)), ("<instructions>", told and told.group(1).strip() or "none")):

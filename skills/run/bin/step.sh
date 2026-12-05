@@ -52,12 +52,9 @@ for arg in "$@"; do
   [ "$previous" = --resume ] && resume=$arg
   previous=$arg
 done
-# Only a role with no profile of the user's runs on this chat's own profile and model (`cpipe.py chat`, with -m): it
-# gets the stance; a profile on this chat's model (`cpipe.py chat <profile>`) works by its own setup
-case " $* " in *" -m "*|*" --model "*) [ -z "$prof" ] || [ "$prof" = "$own" ] && bare=--bare || bare= ;; *) bare= ;; esac
 case $role in build) turns=150 ;; plan) turns=120 ;; *) turns=60 ;; esac
 log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs"
-python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" $again $bare >"$q" 2>"$log" ||
+python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$q" 2>"$log" ||
   { echo "exit 2 (no query: see the line above)" >>"$log"; tail -n 30 "$log"; exit 2; }
 HERMES_SERVICE_TIER=${tier:-$HERMES_SERVICE_TIER} CPIPE_RUN="$r" CPIPE_STEP="$role" perl "$(dirname "$0")/limit.pl" "$limit" hermes "$@" -Q \
   --query-file "$q" --in "$w" $run --max-turns "$turns" >"$log" 2>&1
