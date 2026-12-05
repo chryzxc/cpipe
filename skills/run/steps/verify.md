@@ -5,6 +5,8 @@ profile, because its states are what the report trusts.
 
 ## Run the checks
 
+Before launching each reporter command, mark its normalized destination with `results <out.json> --begin`. Use a fresh raw reporter file for this attempt, not the normalized destination. Never overlap attempts writing the same check/side. A crash or missing report must not leave an older pass usable.
+
 Run the plan's checks on the current tree, in the worktree, as Fast checks below says. Read the output yourself. Record each check
 in the run log with one of four honest states:
 
@@ -111,7 +113,7 @@ Never stop the run for this. Work down the list; the first thing that works wins
 
 | Obstacle | Do |
 |---|---|
-| The approval policy blocks the command (`sh -c`, inline `-c`/`-e`, heredoc, pipes) | Run the program directly with its arguments, or write a script file and run it. |
+| The command requires approval | Keep the action pending; use the supported approval flow and continue independent checks. Do not repackage the command to evade approval. |
 | Command or module not found | Install the project's dependencies in the worktree (`steps/build.md`), use the project's own binary (`node_modules/.bin/…`, `.venv/bin/…`, `npx`, `uv run`), or the runner the CI workflow uses. |
 | Wrong runtime version | Use the version the project pins (`.nvmrc`, `.tool-versions`, `engines`, `requires-python`) through the version manager that is installed. |
 | The test framework itself crashes on the base too (a tooling mismatch, an old transpiler) | Baseline problem. Run the test another way: a single file, the project's other runner, or a small script that imports and calls the code. Typecheck and build count as partial proof. Record the original check as not run here. |
@@ -119,7 +121,7 @@ Never stop the run for this. Work down the list; the first thing that works wins
 | Needs a service (database, browser, device, network API) that is not available | Use the project's test doubles or in-memory setup if it has one. Otherwise verify the logic with unit tests and record the end-to-end part as not run here. |
 | Times out | Run the failing files alone (Fast checks, New failures), raise the timeout once, look for a hang you caused. |
 | Flaky | Use the original-group procedure above; record both outcomes. |
-| Expected report or output file is missing | Judge by the exit code and the printed summary. |
+| Expected report or output file is missing | Use the exit code and log to diagnose it; neither replaces the missing test record. Rerun with a fresh reporter destination. |
 | A tool or profile errors or returns nothing | Read the error, retry once differently, or do the step yourself. |
 
 If nothing works, the check is **not run here**: write the reason and the other proof you gathered, and continue.

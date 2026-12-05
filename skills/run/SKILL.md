@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.60.0
+version: 4.61.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -375,6 +375,9 @@ A "continue" (or `--continue`), a `--restart` or a chat restarted mid-run: load
 run as Unattended says.
 
 ## Limits
+
+Count failed attempts against the **same observable example**, not the number of briefs for the whole task.
+After each distinct failed fix, `track <run dir> miss <item-id> <attempt-id> "<observed result>"`. Repeated notifications for the same attempt use the same ID. Reference the item ID in the follow-up. After two misses, trace the real entry point and test a different explanation before editing again. Do not relaunch an unchanged brief. Independent examples and scope added by the user do not count as retries. A read-only investigation may finish with an inconclusive result and no code; never manufacture a fix to complete the flow.
 
 The run loops until the goal is met: fix, verify, check the goal and every instruction in `now.md`, and go
 round again while anything is unmet. Only what the user alone may do (Unattended rules) or what this machine

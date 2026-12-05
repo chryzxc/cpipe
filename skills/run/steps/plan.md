@@ -221,6 +221,7 @@ Before building, check the plan item by item and fix every no. It is your own ch
 - Each step depends only on steps before it.
 - Every idea in Approach names its source (a path in this codebase, or the installed version's docs or types),
   and no step is on the not-standard list of `steps/build.md`, Standard approach.
+- For each automated acceptance example, bind the checklist item to the normalized test name as soon as it exists (`track <run dir> bind <id> <check> "<exact test ID>"`). Keep manual QA as an observation, not a pretend automated test.
 - Every acceptance rule has the `When … <result>` form and is covered by a test that starts at an entrance.
 - Every L line has an acceptance rule per field and context it matches (each field in the output, the time in
   the zone the existing feature uses), and its test runs with data in a zone other than UTC and the machine's.

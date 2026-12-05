@@ -10,6 +10,9 @@ and prints data and a verdict, and you act on what it prints:
 - `results <run dir>/results/<check>.<tree>.json <junit|jest|tsc|eslint|lines> <files>`: a check's results from
   the runner's machine-readable output (`<tree>` is `base`, `head`, `base-alone`, `head-alone`, `head-group` or `base-group`), so a cut-off
   log never decides anything (`steps/verify.md`, Names from the runner).
+- `results <out.json> --begin`: invalidate the previous result before starting a check (including isolated/group reruns). Normalize only this attempt's raw output. If it is missing, stale or unreadable, the item stays incomplete.
+- `track <run dir> bind <id> <check> "<exact normalized test ID>"`: declare a test promised by a checklist item. Bind each promised test before marking it done. All bound tests must pass in `<check>.head.json`; an isolated rerun cannot replace a missing primary result. Unrelated skips are not acceptance failures. For manual proof, use the normal evidence field.
+- `track <run dir> miss <id> <attempt-id> "<observed result>"`: reopen the example and count each failed implementation attempt once. Use one attempt ID for all notifications of the same failure.
 - `compare <run dir> <check>`: every failing name on the delivery as **new**, **baseline**, **flaky** or a rerun
   to do (`rerun-head`: run it alone on the delivery; `rerun-base`: run it on the base; `rerun-group` / `rerun-base-group`: repeat the original group on that side). Never undecided: do the
   reruns and compare again.

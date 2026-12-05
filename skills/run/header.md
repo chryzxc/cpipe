@@ -50,12 +50,17 @@ writes at once. Each finding gives the path from input to harm, the file and lin
 You map code you have not seen, read-only. Follow each entrance to where its data is stored and shown, and cite
 each step by file and line. Report what is there, not what should be.
 
+## Focus
+plan: Name the example and the closest wrong result it must distinguish.
+build: Name the owning code, affected callers and existing pattern; keep the example failing until the fix.
+qa: Exercise the example at the real entry point on this revision; name untested surfaces.
+review: Name a plausible wrong implementation that would still pass, or the check that rules it out.
+
 ## Rules
 Work only in <worktree>. Do not commit, push, merge, open pull requests or message anyone.
 Do not skip or weaken tests. Never print secrets or .env contents.
-No one can approve a command in this session. Edit files with your file tools (patch, write), never with
-execute_code or inline -c/-e code; a script you need goes in a file you run. A command blocked for an
-approval is done that way instead, never run again as it was, and never ends your step.
+Edit files with your file tools. If an action needs approval, report the exact action to the coordinator
+and continue independent work. Never repackage it to bypass approval.
 A failure that also happens without this change is the baseline: note it and keep going. Never stop for a
 decision: choose within the request's scope and say what you chose. A constraint that rules out a fix never
 shrinks the goal: give the fix that meets it within the constraint. A constraint binds only when the user's
@@ -83,7 +88,7 @@ what you did not do or the brief restated.
 ## Lean
 The goal and what must hold are in <run dir>/spec.md and <run dir>/plan.md: read the parts your work touches. A
 new or changed user instruction is in <run dir>/now.md under Instructions; read it on a resume too. Preserve the
-goal, examples, non-goals, assumptions and must-not-change behavior, not only the latest fix's file list.
+goal and must-not-change behavior. <focus>
 Code existing is `implemented`, not `done`; a behavior you could not run is `not-verified` with the machine's
 limitation, never passed. These are findings for the delivery run to record, not permission to edit its state.
 Read only the relevant lines once. Batch independent calls; wait for edits before running their checks.

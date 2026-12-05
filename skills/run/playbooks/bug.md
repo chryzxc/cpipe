@@ -9,6 +9,7 @@
    state across isolated runs. Missing end-to-end evidence stays unverified. Hit the bug yourself: a test, a command, a small script that calls the code. A bug you
    cannot trigger is a bug you cannot prove you fixed. If it will not reproduce, write down what you tried, make
    the closest failing test you can, and say so in the report.
+   When multiple mechanisms fit the symptom, first run the cheapest check that distinguishes them. Keep **defect reproduced** separate from **reported symptom explained**: a different proven defect does not establish the incident's cause. Preserve the exact starting state, action and expected observation across Build and QA. Never substitute an easier surface for the one reported.
 2. **Find the root cause.** Look, do not guess: trace the real values along the flow (a log line, a debugger, a
    small script) for a working case and the failing one; the first place they differ is where the cause is. If
    it worked before, find the commit that broke it with `git bisect run <reproducing test>` between a known good

@@ -166,7 +166,9 @@ pages to learn the command line.
    points there. Never search the profile's session history or transcripts for it: when neither holds a result,
    the role failed.
 
-3. **Follow-ups.** Before sending work when the user specifies a model or provider, compare that requirement with the target session's saved model and provider. Profile defaults alone do not prove what a resumed session will restore. If they differ or the saved route cannot be verified, do not send the brief or claim the requested model ran. Record the mismatch and continue unrelated permitted checks; never use a model change to retry a provider-refused action.
+3. **Follow-ups.** For a fix, send only the checklist ID and exact example, what the last attempt established, and the new discriminating check. Include a path to prior evidence instead of repeating logs or the plan. If nothing changed, don't launch the same investigation again. On a resume, confirm the actual checkout and base before trusting earlier file references.
+
+   Before sending work when the user specifies a model or provider, compare that requirement with the target session's saved model and provider. Profile defaults alone do not prove what a resumed session will restore. If they differ or the saved route cannot be verified, do not send the brief or claim the requested model ran. Record the mismatch and continue unrelated permitted checks; never use a model change to retry a provider-refused action.
 
    Each role has one session per worktree (the plan review has its own). Every later piece of
    work for that role resumes it: a fix round, a correction, a conflict, a QA re-run, the delta review, the next

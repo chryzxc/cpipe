@@ -4,6 +4,8 @@ It reads files and prints data and verdicts. It never starts a model, picks a st
 every step and acts on what this prints (skills/run/SKILL.md). Standard library only.
 
   python3 cpipe.py results <out.json> <junit|jest|tsc|eslint|lines> <file>... [--root <dir>]
+  python3 cpipe.py results <out.json> --begin
+  python3 cpipe.py track <run dir> bind <id> <check> <test-id> | miss <id> <attempt-id> <observation>
   python3 cpipe.py compare <run dir> <check>
   python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] | open [<step>]
   python3 cpipe.py gate <run dir> [--before-ready | --before-merge]
@@ -178,17 +180,37 @@ PARSERS = {"junit": ("tests", _junit), "jest": ("tests", _jest), "tsc": ("static
            "eslint": ("static", _eslint), "lines": ("static", _lines)}
 
 
+def begin_results(out, *, before_run=False):
+    path = Path(out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"incomplete":"running"}\n' if before_run else '{"incomplete":true}\n')  # discoverable even if the runner never finishes
+
+
 def results(out, fmt, files, root):
+    if any(Path(f).resolve() == Path(out).resolve() for f in files):
+        raise SystemExit('raw and normalized results need separate files')
+    started = None
+    try:
+        with Path(out).open('rb') as previous:
+            if previous.readline(64).strip() == b'{"incomplete":"running"}':
+                started = os.fstat(previous.fileno()).st_mtime_ns
+    except FileNotFoundError:
+        pass
+    if started is None:
+        begin_results(out)
+    if not files or fmt not in PARSERS:
+        raise SystemExit('results needs a supported format and reporter input')
     kind, parse = PARSERS[fmt]
-    missing = [f for f in files if not Path(f).is_file()]
+    missing = [str(f) for f in files if not Path(f).is_file()]
     if missing:
         raise SystemExit(f"no results file {', '.join(missing)}: run the check again with its reporter writing it")
+    if started is not None and any(Path(f).stat().st_mtime_ns < started for f in files):
+        raise SystemExit('reporter output predates this attempt: rerun with fresh raw output')
     try:
         data = parse(files, root)
     except (ET.ParseError, ValueError) as exc:
         raise SystemExit(f"results file cut off or unreadable ({exc}): run the check again with its reporter")
     record = {"kind": kind, **{k: sorted(v) for k, v in data.items()}}
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text(json.dumps(record, indent=1) + "\n")
     return record
 
@@ -205,6 +227,8 @@ def _result_record(path, *, allow_raw=False):
         data = _load(path)
     except (OSError, ValueError) as exc:
         raise ValueError(problem) from exc
+    if isinstance(data, dict) and data.get('incomplete'):
+        raise ValueError(f'{path.name}: latest attempt incomplete; collect fresh reporter output')
     if not isinstance(data, dict) or data.get("kind") not in ("tests", "static"):
         if allow_raw:
             return None
@@ -286,6 +310,23 @@ def track(run_dir, action, args):
         n = 1 + sum(i["step"] == step for i in items)
         items.append({"id": f"{step}-{n}", "step": step, "text": text, "status": "open", "evidence": ""})
         result = items[-1]["id"]
+    elif action in ('bind', 'miss'):
+        if len(args) != 3 or not all(arg.strip() for arg in args):
+            raise SystemExit(f'track {action} needs a checklist ID, check/attempt and test ID/observation')
+        ident, key, value = args
+        item = next((row for row in items if row['id'] == ident), None)
+        if item is None:
+            raise SystemExit(f'no item {ident}')
+        if action == 'bind':
+            if not re.fullmatch(r'[\w-]+(?:\.[\w-]+)*', key):
+                raise SystemExit('use a check name, not a path')
+            tests = item.setdefault('tests', [])
+            if [key, value] not in tests:
+                tests.append([key, value])
+        else:
+            item.setdefault('misses', {})[key] = value
+            item.update(status='open', evidence='')
+        result = f'{ident}: {action} recorded'
     elif action == "set":
         ident, status, evidence = args[0], args[1], " ".join(args[2:]).strip()
         if status not in STATUSES:
@@ -306,12 +347,16 @@ def track(run_dir, action, args):
         if status == "skip" and _fold(match[0]["text"]) in map(_fold, _told(run_dir)):
             raise SystemExit(NOT_SKIP_TOLD.format(ident))
         match[0].update(status=status, evidence=evidence)
+        if status == 'done':
+            match[0].pop('misses', None)
         result = f"{ident} {status}"
-    else:
+    elif action == "open":
         step = args[0] if args else None
         return "\n".join(f"{i['id']} [{i['status']}] {i['text']}" for i in items
                          if i["status"] in ("open", "implemented") and
                          (step is None or i["step"] == step)) or "nothing open"
+    else:
+        raise SystemExit("unknown track action")
     _track_path(run_dir).write_text(json.dumps(items, indent=1) + "\n")
     return result
 
@@ -511,8 +556,18 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     if not checks:
         fix.append("no check results: save each check's results on the base and the delivery with results "
                    "(results/<check>.base.json, results/<check>.head.json)")
-    for check in checks:
+    promised = {}
+    for item in items:
+        if item['status'] == 'done':
+            for check, name in item.get('tests', []):
+                promised.setdefault(check, []).append((item['id'], name))
+    for check in sorted(set(checks) | promised.keys()):
         try:
+            if check in promised:
+                head = _result_record(d / f'{check}.head.json')
+                passed = set(head['passed']) - set(head['skipped']) - _bad(head) if head else set()
+                fix += [f'{ident}: required test did not pass: {check}: {name}'
+                        for ident, name in promised[check] if name not in passed]
             c = compare(run_dir, check)
         except ValueError as exc:
             fix.append(str(exc))
@@ -592,7 +647,11 @@ def report(run_dir, sid=None, *, draft=False):
     checks = []
     for p in sorted((Path(run_dir) / "results").glob("*.head.json")):
         check = p.name[: -len(".head.json")]
-        c, head = compare(run_dir, check), _load(p)
+        try:
+            c, head = compare(run_dir, check), _load(p)
+        except ValueError as exc:
+            checks.append(f'⚠️ {exc}')
+            continue
         mark = "✅" if not (any(c[k] for k in ("new", "rerun-head", "rerun-base", "rerun-group", "rerun-base-group"))) else "⚠️"
         checks.append(f"{mark} {check}: {len(head['passed'])} pass, {len(c['baseline'])} baseline, "
                       f"{len(c['new'])} new, {len(c['flaky'])} flaky, {len(c['fixed'])} fixed")
@@ -650,9 +709,9 @@ def check_report(run_dir, *, sid=None, close=True, draft=False):
     if draft:
         return 'DRAFT CHECKED: report structure and current proof match; run remains open. Regenerate and check the final report after delivery.'
     # The run ends with its report: close it for this chat, so a later message is the user's own work.
-    closed = "; the run is closed for this chat" if close and os.environ.get("HERMES_SESSION_ID") else ""
+    closed = "; the run is closed for this chat" if close and (sid or os.environ.get("HERMES_SESSION_ID")) else ""
     if closed:
-        active(run_dir, done=True)
+        active(run_dir, done=True, session_id=sid)
     return f"PASS: post {path} word for word as the final reply{closed}"
 
 
@@ -920,15 +979,20 @@ def _legacy_cost(run_dir, worktree):
                       row("**Total**", "", total)])
 
 
-def active(run_dir, done=False):
+def active(run_dir, done=False, *, session_id=None):
     """Register this chat's run so the pinned rules find it after a compaction (__init__.py, _pinned)."""
-    sid = os.environ.get("HERMES_SESSION_ID", "")
+    sid = session_id or os.environ.get("HERMES_SESSION_ID", "")
     if not sid:
         raise SystemExit("no HERMES_SESSION_ID in this shell: the pinned rules come from CPIPE_RUN instead")
     path = hermes_root() / "cpipe" / "active" / f"{sid}.json"
     if done:
         # The plugin finds a run through the chats this one was compacted from, so each of their records goes.
         for each in _lineage(sid, forks=False):
+            record = _load(path.with_name(each + '.json'))
+            if not record:
+                continue
+            if record.get('run_dir') != str(Path(run_dir).resolve()):
+                break  # never close a different delivery or a pending registration
             for suffix in (".json", ".watch"):
                 path.with_name(each + suffix).unlink(missing_ok=True)
         return f"run closed for {sid}"
@@ -1172,13 +1236,22 @@ def brief(run_dir, worktree, role, round_, resume=False, card=False, bare=False)
         raise SystemExit(" | ".join(UNSAID.format(line) for line in bad))
     stance = parts["Floor"] + parts[role] if role in parts else ""
     head = parts["Lean"] if resume else parts["Card" if card else "Direct"] + stance + parts["Rules"] + parts["Lean"]
-    for key, value in (("<worktree>", worktree), ("<run dir>", run_dir), ("<role>", role),
+    focus = dict(line.split(': ', 1) for line in parts['Focus'].strip().splitlines())
+    for key, value in (("<focus>", focus.get(role, 'Return evidence for the example in this brief.')), ("<worktree>", worktree), ("<run dir>", run_dir), ("<role>", role),
                        ("<skill dir>", str(skill)), ("<instructions>", told and told.group(1).strip() or "none")):
-        head = head.replace(key, value)
+        head = head.replace(key, str(value))
     path = Path(run_dir) / f"brief-{role}-{round_}.md"
     if not path.exists():  # a run that started before briefs had their round in the name
         path = path.with_name(f"brief-{role}.md")
-    return head + "\n" + path.read_text()
+    task = path.read_text()
+    guidance = []
+    if resume:
+        for item in _items(run_dir):
+            misses = item.get('misses', {})
+            if len(misses) >= 2 and re.search(rf"(?<![\w-]){re.escape(item['id'])}(?![\w-])", task):
+                guidance.append(f"{item['id']}: {len(misses)} distinct attempts; last observation: "
+                                f"{list(misses.values())[-1]}. Trace the failing entry point; test a different explanation.")
+    return head + "\n" + "\n".join([*guidance, task])
 
 REPLANS = 2  # SKILL.md, Looping: a third re-plan is a loop, not a new approach
 ROUND_CAPS = {"build": 3, "review": 2, "security": 3}  # SKILL.md, Rounds: build since the last plan or review, the rest per run
@@ -1429,6 +1502,10 @@ def main(argv):
         raise SystemExit(__doc__)
     cmd, args = argv[1], argv[2:]
     if cmd == "results":
+        if len(args) == 2 and args[1] == '--begin':
+            begin_results(args[0], before_run=True)
+            print(f'{args[0]}: awaiting this attempt')
+            return
         root = os.getcwd()
         if "--root" in args:
             i = args.index("--root")

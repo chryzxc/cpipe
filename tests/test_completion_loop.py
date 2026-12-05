@@ -207,3 +207,17 @@ def test_unchanged_gate_pause_preserves_reply_without_queueing_again(run, monkey
     assert 'independent' in chat.queued[-1]
     assert 'paused' in chat.turn('auto', 'Still incomplete.', chat.queued[-1])
     assert len(chat.queued) == plugin.GIVE_UP + 1
+
+
+def test_exact_valid_report_ends_wakes_even_without_shell_session_id(run, monkeypatch):
+    path, facts = run
+    for row in facts._items(path): facts.track(path,'set',[row['id'],'done','checked'])
+    report = re.sub(r'<[^<>\n]+>', 'written', facts.report(path))
+    (path/'report.md').write_text(report)
+    monkeypatch.delenv('HERMES_SESSION_ID')
+    chat = Chat()
+    plugin.register(chat)
+    assert 'continuing' in chat.turn('different','Done, looks good')
+    chat.queued.clear()
+    assert chat.turn('deliver',report) == report
+    assert not chat.queued and not plugin._run_dir({'session_id':'owner'})

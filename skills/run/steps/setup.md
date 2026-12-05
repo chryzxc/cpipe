@@ -108,7 +108,7 @@ background, so whoever explores (`steps/plan.md`) starts at once and the build n
 
 When the background work ends, record each check's result in the run log: pass, fail (which tests), not finished
 (`exit 124`: it hit its time limit, so a test hangs or the suite is slower than its limit), or not run here (why).
-Save each check's results with `results <run dir>/results/<check>.base.json` (`cpipe:run`, Facts), run in the base
+Before its baseline command, mark the normalized destination with `results <out.json> --begin`; use fresh raw reporter output for that attempt. Save each check's results with `results <run dir>/results/<check>.base.json` (`cpipe:run`, Facts), run in the base
 worktree so its paths are read from there, so verify compares by name, not by count. An error's id is its file, rule
 or code and message, without line or column, since lines move when code is added above them. A check that did not
 finish gets a line in `now.md` too. A check already red is the baseline, not your job, unless the task is to fix it.

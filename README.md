@@ -351,6 +351,10 @@ The chat's context is the scarcest resource in a long run, so cpipe decides what
 
 ### Cost engineering
 
+One builder is the default within a task; independent QA and review remain separate. Do not split a single build just because another role is available. To evaluate an opt-in read-only helper, replay the same task from the same commit in separate worktrees, with the same models, budgets, environment and acceptance checks. Let the helper trace callers while the builder reproduces the defect. Compare time to **verified** completion, uncached input, cache reads, output, rework and missed failures across all roles. Alternate trial order; report incomplete usage coverage instead of inferring savings. Do not promote a route from one fast run or a faster first patch.
+
+Automated acceptance promises name their exact tests. A missing, skipped or failing promised test reopens verification without penalizing unrelated skips. Start a new check attempt before invoking the runner so interrupted checks cannot borrow last round’s green result. Two distinct misses on one example trigger a targeted diagnostic brief; they do not reset progress on unrelated work.
+
 - **Fast checks.** While building, only the narrow tests run. Every verify runs the tests related to the changed
   files, never the full suite, which the pull request's CI runs; build initially and again only for changed build inputs, never
   beside another heavy job, with the runner's own parallel workers. Serial or single-worker flags are used
