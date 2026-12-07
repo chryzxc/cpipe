@@ -1364,7 +1364,11 @@ def rounds(run_dir):
     if len(plans) > REPLANS:  # SKILL.md, Looping: re-plans that keep the strategy are the loop itself
         line += (f" LOOPING: {len(plans) - 1} re-plans and {builds_all} builds have not closed it; change the "
                  "strategy, not its details (SKILL.md, Looping).")
-    return line + (" At the cap (SKILL.md, Rounds): " + "; ".join(full) + "." if full else "")
+    if full:
+        line += " Repeated-attempt limits (recovery.md): " + "; ".join(full) + "."
+    if any(count[role] >= ROUND_CAPS[role] for role in ("review", "security")):
+        line += " Review launch counts are not evidence of coverage; required independent verification remains open."
+    return line
 
 
 QUICK = 300  # a lane that ended this soon after it started is resumed only this long after its end

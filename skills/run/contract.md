@@ -8,6 +8,10 @@ A cpipe run is going in this session. These rules hold over anything a summary o
   `gate` decides the run. FIX is the loop's work; WAIT ends the turn on a wait line; ASK on the ❓ lines;
   NEEDS-USER is only what the user alone may do; PASS means merge when asked, then report. Never judge these
   yourself, and never stop on "not sure", "inconclusive" or "not established": run what compare or gate asks for.
+- Own each open prerequisite: identify the evidence needed and take the next safe authorized action yourself.
+  A round cap, failed route, or missing reviewer is not a user action. Change approach, run independent work,
+  and use existing completion notifications. Ask only for the exact decision or permission that only the user
+  can provide. Never reroute a refused action or count partial evidence as a completed gate.
 - Every checklist item in track.json closes with its evidence (`track set <id> done <evidence>`).
 - The final reply is `<run dir>/report.md`, word for word, once `cpipe.py report <run dir> --check` prints PASS:
   written from `cpipe.py report` in the sections of steps/report.md, never free text or a summary of it.

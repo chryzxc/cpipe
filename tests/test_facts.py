@@ -791,6 +791,18 @@ def test_rounds_count_since_the_latest_plan(tmp_path):
     assert facts.rounds(tmp_path / "new").startswith("Rounds since the start: build 0")
 
 
+def test_review_round_count_does_not_tell_coordinator_to_drop_missing_coverage(tmp_path):
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    for n in range(1, 4):
+        (logs / f'query-review-{n}.md').write_text('Prior slice')
+    line = facts.rounds(tmp_path)
+    assert 'review 3' in line
+    assert 'not evidence of coverage' in line
+    assert 'recovery.md' in line
+    assert 'At the cap' not in line
+
+
 def test_active_names_the_project_that_holds_the_repository(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()

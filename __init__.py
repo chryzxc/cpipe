@@ -534,6 +534,7 @@ def _independent_work(ctx, session_id, run):
             "closed decisions and existing evidence: " + ', '.join(ids) + ". Do not ask settled questions. "
             "For each mixed item separate the prerequisites from the final action without rewriting the user's "
             "instruction. Complete every independent, permitted item now and record its actual evidence. "
+            "Own any distinct required review or verification handoff yourself; do not tell the user to arrange it. "
             "Keep blocked and dependent items open. Do not undraft, merge or claim completion without all "
             "original gates. If nothing independent remains, record exactly which items depend on what and stop.")
     if not _queue(ctx, session_id, note):
