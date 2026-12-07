@@ -354,86 +354,13 @@ something done, kept under the Hermes root. Where they live, how they are read, 
 `skill_view(name='cpipe:run', file_path='learning.md')`, loaded when explore reads them, when a miss is found and
 at the report, never before.
 
-## After the report
+## After the report and Continue
 
-The report ends the run. A plain message after it, even about the same work, is the user's own request, not the
-run's: do it directly in the worktree the way the chat would without cpipe (the change, its narrow test, the commits
-and pushes the user asked for), with no run steps, roles, briefs or reviews. Only `/cpipe` reopens the run (a
-follow-up with `/cpipe <what to change>`, or `/cpipe-feedback <what they found>`). For a `/cpipe` follow-up, reuse
-the worktree and the run log (or, if it was removed after its merge, a new worktree from the base), record the miss
-and its learning (`learning.md`, Feedback), update the plan, then run build, verify, QA and a delta review on the
-follow-up only, and report again. Reproduce what the user describes before answering. If it can mean two things,
-check both and answer with what you found; do not ask which one they meant. A different task starts a new run. "Fix
-it" after a report that said something could not be fixed reopens the loop: never answer again that it cannot be
-done with nothing changed. Take an approach not tried yet, at least the one in `steps/review.md` (When fixes fight),
-and loop until the goal is met.
-
-## Continue
-
-A "continue" (or `--continue`), a `--restart` or a chat restarted mid-run: load
-`skill_view(name='cpipe:run', file_path='continue.md')` and do what it says. A notification mid-run resumes the
-run as Unattended says.
+After reporting, or when a user resumes a delivery, load `follow-up.md` for the matching procedure. A new request never inherits prior publication authority.
 
 ## Limits
 
-Count failed attempts against the **same observable example**, not the number of briefs for the whole task.
-After each distinct failed fix, `track <run dir> miss <item-id> <attempt-id> "<observed result>"`. Repeated notifications for the same attempt use the same ID. Reference the item ID in the follow-up. After two misses, trace the real entry point and test a different explanation before editing again. Do not relaunch an unchanged brief. Independent examples and scope added by the user do not count as retries. A read-only investigation may finish with an inconclusive result and no code; never manufacture a fix to complete the flow.
-
-The run loops until the goal is met: fix, verify, check the goal and every instruction in `now.md`, and go
-round again while anything is unmet. Only what the user alone may do (Unattended rules) or what this machine
-cannot run ends a loop early. The limits below keep one approach from grinding, never the run from its goal:
-reaching one means change the approach and loop again, not report. Each round changes something; an attempt
-that already failed is never repeated.
-
-- A failing check: three fix attempts, each from a Cause line (`steps/build.md`, Root cause) with a different idea;
-  then write the Cause again from scratch and change the approach (another design, the builder on another profile,
-  the fix in this chat) and loop again.
-- QA: a fix round for its failures and a re-run of the items that failed, as many rounds as it takes, each with a
-  different idea after the third.
-- Review: one full review and a delta for fixes. If a later edit changes behavior (including a conflict or cleanup),
-  resume the same reviewer on just that delta and repeat affected QA. Mechanical edits need neither. This targeted
-  check is the exception to the normal round caps below; never reopen unrelated findings.
-- A reply that offers less than the goal (part of it, a gap left open and disclosed, "not feasible within
-  the constraint") is not a result, and neither is no progress for three rounds in a row. Step back to the
-  user's words in `now.md`: every constraint, test and Done when in the way names the instruction it serves,
-  and one that none carries is the run's own (a limit you inferred, a test stricter than the instruction
-  asks). It gives way: drop it or rewrite the test to what the instruction says, and log why. Then re-plan
-  (`steps/plan.md`, step 5, on the plan profile) from those words, the obstacle and every approach tried,
-  taking the simplest design that meets them, and loop again. A brief asks for the goal, never offers a way
-  out ("otherwise explain the obstacle"). Only the user ends a goal short.
-- When what is in the way is the user's own words, two of their lines that cannot both hold (a smallest fix
-  with no new setup, against a guarantee only a new setup gives), no re-plan can meet both: that is a spec
-  question (`spec.md`, Reconcile, Conflict), asked once with the recommended answer. Ask it the first time a
-  re-plan hits that obstacle, keep working on everything else, and wait on it only when nothing else is left
-  (`gate` says ASK). A behavior the base branch has too is not a regression of this change: closing it is the
-  goal only when an instruction asks for it.
-- A gap a builder or re-plan discloses counts as the goal unmet only when it traces to the user's words; one that
-  traces to a finding's own "should" is **consider** (`steps/review.md`, A finding is not a requirement). A
-  re-plan never grows the design past what the user asked: no new subsystem the goal did not name. The same
-  holds for what a builder reports as remaining: each item is sorted like a review finding before it becomes a
-  brief, and one that traces neither to the user's words nor to the change's own regressions goes to the report,
-  not into another round. A brief never asks to "reconcile other paths" the goal does not name.
-- Each round closes more than it opens. A round whose fix led to new findings, twice in a row, or a fix that
-  breaks working behavior: go back to the last green tree and take the narrower approach (`steps/review.md`,
-  When fixes fight). Looping is for the goal, not for every finding a reviewer can raise beside it.
-- **Rounds.** `step.sh` ends with the run's round counts (`cpipe.py rounds`). A role it names at its cap gets
-  no further round. Build at 3 (since the last plan or review): the approach is not closing, so re-plan
-  (`steps/plan.md`, step 5) before another build brief, unless all that is left is a failing check or compile
-  error of the last round. Review at 2 and security at 3 count over the whole run, so a re-plan never buys
-  another review: their open findings are fixed and proven by their tests, or listed as **consider**, with no
-  further review. A re-plan starts a new build count only; it never grows the design to answer a finding the
-  user's words do not carry.
-- **Looping.** Re-plans that keep the same strategy are the loop itself: `rounds` says `LOOPING` after the
-  third. Knowing it is looping, stop the small rounds and think as an engineer would whose last hours went
-  nowhere: what did every round have in common (the same files, the same obstacle, the same kind of brief), and
-  which strategy for the whole job removes that (start again from a clean base instead of patching a tangled
-  tree, take the source change whole and adapt it instead of reconciling it piece by piece, do it in this chat
-  instead of briefing again, or cut the scope to what the user's words need). Commit and push what is already
-  verified when the user asked for pushes, write `Decided: <the new strategy> · because <what the loop had in
-  common>`, and post it to the user in one line with the time it needs. Then go on with that strategy. A
-  stalled strategy is not a finished delivery. Keep the checklist open, change the implementation or verification
-  route, and run the gate again. Only a checked report closes the run. If the host refuses continuation or the
-  recovery budget is exhausted without a change to the gate or checklist, leave the run explicitly paused, not done.
+On the first failing check, repeated miss, replan or stalled run, load `recovery.md` and follow its limits. Keep the one-builder default, independent review, failed-example tracking and final evidence gates. A retry changes the diagnostic or fix, never the approval boundary. Unchanged work is not another attempt.
 
 ## Guard rails
 
@@ -476,8 +403,7 @@ that already failed is never repeated.
   errors, conflicts and the cleanup.
 - The project's own commands for checks: no scripts, harnesses, receipts or manifests of your own around them,
   and no test runs on other trees (`steps/verify.md`).
-- Narrow tests while building; every verify runs the tests related to the change, never the full suite, which
-  CI runs. Rebuild only after build inputs change (`steps/verify.md`, Fast checks).
+- Narrow tests while building; every verify runs the tests related to the change, leaving broader required checks to CI only when CI runs them. Rebuild only after build inputs change (`steps/verify.md`, Fast checks).
 - A profile's result is its output or its reply file (`roles.md`); never search its session history for it.
 - A step that does not apply, or mechanical work (format, commit, pull request body, a rebase without
   conflicts), gets no profile (`roles.md`).

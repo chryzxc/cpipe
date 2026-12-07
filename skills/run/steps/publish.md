@@ -117,3 +117,4 @@ method), and report `⚠️ Done except` that approval.
   did, do it (Merge).
 - Never write a pull request or commit message by hand when the user has a skill for it.
 - No secrets, local paths or chat details in the commit message or pull request.
+For a positively verified no-CI project, record `ci` as `skip` with `n/a:` evidence naming the checked workflow and branch requirements. Run required verification locally. A merely empty rollup, delayed checks, or an unreadable service is not proof: retain the normal wait.

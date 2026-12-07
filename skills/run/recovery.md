@@ -1,0 +1,67 @@
+# Recovery on a failed check, repeated miss or stalled run
+
+## Limits
+
+Count failed attempts against the **same observable example**, not the number of briefs for the whole task.
+After each distinct failed fix, `track <run dir> miss <item-id> <attempt-id> "<observed result>"`. Repeated notifications for the same attempt use the same ID. Reference the item ID in the follow-up. After two misses, trace the real entry point and test a different explanation before editing again. Do not relaunch an unchanged brief. Independent examples and scope added by the user do not count as retries. A read-only investigation may finish with an inconclusive result and no code; never manufacture a fix to complete the flow.
+
+The run loops until the goal is met: fix, verify, check the goal and every instruction in `now.md`, and go
+round again while anything is unmet. Only what the user alone may do (Unattended rules) or what this machine
+cannot run ends a loop early. The limits below keep one approach from grinding, never the run from its goal:
+reaching one means change the approach and loop again, not report. Each round changes something; an attempt
+that already failed is never repeated.
+
+- A failing check: three fix attempts, each from a Cause line (`steps/build.md`, Root cause) with a different idea;
+  then write the Cause again from scratch and change the approach (another design, the builder on another profile,
+  the fix in this chat) and loop again.
+- QA: a fix round for its failures and a re-run of the items that failed, as many rounds as it takes, each with a
+  different idea after the third.
+- Review: one full review and a delta for fixes. If a later edit changes behavior (including a conflict or cleanup),
+  resume the same reviewer on just that delta and repeat affected QA. Mechanical edits need neither. This targeted
+  check is the exception to the normal round caps below; never reopen unrelated findings.
+- A reply that offers less than the goal (part of it, a gap left open and disclosed, "not feasible within
+  the constraint") is not a result, and neither is no progress for three rounds in a row. Step back to the
+  user's words in `now.md`: every constraint, test and Done when in the way names the instruction it serves,
+  and one that none carries is the run's own (a limit you inferred, a test stricter than the instruction
+  asks). It gives way: drop it or rewrite the test to what the instruction says, and log why. Then re-plan
+  (`steps/plan.md`, step 5, on the plan profile) from those words, the obstacle and every approach tried,
+  taking the simplest design that meets them, and loop again. A brief asks for the goal, never offers a way
+  out ("otherwise explain the obstacle"). Only the user ends a goal short.
+- When what is in the way is the user's own words, two of their lines that cannot both hold (a smallest fix
+  with no new setup, against a guarantee only a new setup gives), no re-plan can meet both: that is a spec
+  question (`spec.md`, Reconcile, Conflict), asked once with the recommended answer. Ask it the first time a
+  re-plan hits that obstacle, keep working on everything else, and wait on it only when nothing else is left
+  (`gate` says ASK). A behavior the base branch has too is not a regression of this change: closing it is the
+  goal only when an instruction asks for it.
+- A gap a builder or re-plan discloses counts as the goal unmet only when it traces to the user's words; one that
+  traces to a finding's own "should" is **consider** (`steps/review.md`, A finding is not a requirement). A
+  re-plan never grows the design past what the user asked: no new subsystem the goal did not name. The same
+  holds for what a builder reports as remaining: each item is sorted like a review finding before it becomes a
+  brief, and one that traces neither to the user's words nor to the change's own regressions goes to the report,
+  not into another round. A brief never asks to "reconcile other paths" the goal does not name.
+- Each round closes more than it opens. A round whose fix led to new findings, twice in a row, or a fix that
+  breaks working behavior: go back to the last green tree and take the narrower approach (`steps/review.md`,
+  When fixes fight). Looping is for the goal, not for every finding a reviewer can raise beside it.
+- **Rounds.** `step.sh` ends with the run's round counts (`cpipe.py rounds`). A role it names at its cap gets
+  no further round. Build at 3 (since the last plan or review): the approach is not closing, so re-plan
+  (`steps/plan.md`, step 5) before another build brief, unless all that is left is a failing check or compile
+  error of the last round. Review at 2 and security at 3 count over the whole run: do not send another identical brief or reclassify a required gate as advisory. If the required independent verdict is missing, identify the exact uncovered revision or criterion and repair the handoff through the existing workflow (for example, use a targeted delta when prior coverage applies, or a fresh full review when it does not). Respect explicit role and approval constraints. A re-plan starts a new build count only and does not expand scope.
+- **Looping.** Re-plans that keep the same strategy are the loop itself: `rounds` says `LOOPING` after the
+  third. Knowing it is looping, stop the small rounds and think as an engineer would whose last hours went
+  nowhere: what did every round have in common (the same files, the same obstacle, the same kind of brief), and
+  which strategy for the whole job removes that (start again from a clean base instead of patching a tangled
+  tree, take the source change whole and adapt it instead of reconciling it piece by piece, do it in this chat
+  instead of briefing again, or cut the scope to what the user's words need). Commit and push what is already
+  verified when the user asked for pushes, write `Decided: <the new strategy> · because <what the loop had in
+  common>`, and post it to the user in one line with the time it needs. Then go on with that strategy. A
+  stalled strategy is not a finished delivery. Keep the checklist open, change the implementation or verification
+  route, and run the gate again. Only a checked report closes the run. If the host refuses continuation or the
+  recovery budget is exhausted without a change to the gate or checklist, leave the run explicitly paused, not done.
+
+## When a gate is stuck
+
+Read the actual open checklist IDs and the latest receipts. Separate work the agent can do, work running or owned elsewhere, and work that truly requires a human. An unmet gate is a work item, not a reason to stop. Separate mixed instructions into prerequisite and transition receipts without changing the user's words or marking either done early.
+
+- Do the independent work in the current turn. If a worker or tool could not finish, diagnose why and use a supported, authorized alternative for that work. Do not reroute an explicitly refused action, reuse partial review as full approval, or revisit settled policy. If an independent review is required, obtain it through the workflow on the exact revision; do not substitute self-review.
+- Before repeating a recovery pass, select one unfinished requirement and name the new action that will change its evidence. A fresh status read, clean merge preview, or rewritten checkpoint is not evidence for a missing behavior or review. When another owner is working, verify its state and use the existing completion notification instead of repeatedly checking it.
+- If no permitted action remains, state each unmet requirement, its owner, the specific obstacle and what you tried, what it prevents, and the one action only the user can take if there is one. A wake, budget or tool failure is an operational pause, not a completed delivery or a request for the user to do agent work.

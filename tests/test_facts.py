@@ -71,7 +71,7 @@ def test_invalid_comparison_record_names_evidence_to_regenerate(tmp_path, capsys
     d = tmp_path / "results"
     d.mkdir()
     for side in ("base", "head"):
-        write(d / f"focused.{side}.json", {"kind": "tests", "passed": ["a"], "failed": [],
+        write(d / f"focused.{side}.json", {"kind": "tests", "attempt": 1, "exit_code": 0, "passed": ["a"], "failed": [],
                                            "skipped": [], "errors": []})
     write(d / f"focused.{tree}.json", raw)
     with pytest.raises(SystemExit, match=rf"focused\.{tree}\.json.*regenerate"):
@@ -84,6 +84,10 @@ def test_invalid_comparison_record_names_evidence_to_regenerate(tmp_path, capsys
 def put(run, name, **kw):
     (run / "results").mkdir(parents=True, exist_ok=True)
     rec = {"kind": "tests", "passed": [], "failed": [], "skipped": [], "errors": [], **kw}
+    primary = re.fullmatch(r'(.+\.(?:base|head))-(?:alone.*|group)\.json', name)
+    target = run / 'results' / (primary[1] + '.json') if primary else None
+    rec.update(attempt=time.time_ns(), source='fixture', parent=json.loads(target.read_text())['attempt'] if target and target.exists() else None,
+               exit_code=int(bool(rec['failed'] or rec['errors'])), diagnostics={n: ['fixture failure'] for n in rec['failed']})
     (run / "results" / name).write_text(json.dumps(rec))
 
 
@@ -440,6 +444,14 @@ def test_a_whole_loop_through_the_command_line(tmp_path):
     import sys
 
     def cli(*args):
+        if args[0] == 'results':
+            # Model the production runner contract: begin, produce raw report and runner log, collect.
+            dest, raw = args[1], Path(args[3])
+            subprocess.run([sys.executable, str(facts.__file__), 'results', str(dest), '--begin'], check=True, capture_output=True)
+            raw.touch()
+            log = raw.with_suffix('.log')
+            log.write_text('exit 1\n' if '<failure' in raw.read_text() else 'exit 0\n')
+            args = (*args, '--log', log)
         out = subprocess.run([sys.executable, spec.origin, *map(str, args)], capture_output=True, text=True)
         return (out.stdout + out.stderr).strip()
 
@@ -881,8 +893,11 @@ def test_failed_empty_jest_report_is_inconclusive(tmp_path):
 
 def test_duplicate_static_error_counts_as_new(tmp_path):
     for side, lines in [('base', 1), ('head', 2)]:
-        facts.results(tmp_path / 'results' / f'types.{side}.json', 'tsc',
-                      [write(tmp_path / side, 'src/a.ts(1,1): error TS1234: mistake\n' * lines)], '.')
+        dest = tmp_path / 'results' / f'types.{side}.json'
+        facts.begin_results(dest, before_run=True)
+        log = write(tmp_path / 'check.log', 'exit 2\n')
+        facts.results(dest, 'tsc',
+                      [write(tmp_path / side, 'src/a.ts(1,1): error TS1234: mistake\n' * lines)], '.', log)
     assert facts.compare(tmp_path, 'types')['new'] == ['src/a.ts:TS1234:mistake']
 
 

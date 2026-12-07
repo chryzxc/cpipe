@@ -3,7 +3,7 @@
 It reads files and prints data and verdicts. It never starts a model, picks a step or stops a run: the model runs
 every step and acts on what this prints (skills/run/SKILL.md). Standard library only.
 
-  python3 cpipe.py results <out.json> <junit|jest|tsc|eslint|lines> <file>... [--root <dir>]
+  python3 cpipe.py results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>]
   python3 cpipe.py results <out.json> --begin
   python3 cpipe.py track <run dir> bind <id> <check> <test-id> | miss <id> <attempt-id> <observation>
   python3 cpipe.py compare <run dir> <check>
@@ -108,6 +108,12 @@ def _rel(path, root):
         return path
 
 
+def _signature(out, name, detail, root):
+    if detail and detail.strip():
+        normalized = ' '.join(detail.replace(str(Path(root).resolve()) + '/', '').split())
+        out.setdefault('diagnostics', {}).setdefault(name, set()).add(hashlib.sha256(normalized.encode()).hexdigest())
+
+
 def _junit(files, root):
     out = {"passed": set(), "failed": set(), "skipped": set(), "errors": set()}
     for f in files:
@@ -117,6 +123,11 @@ def _junit(files, root):
             kids = {child.tag for child in case}
             state = ("failed" if kids & {"failure", "error"} else "skipped" if "skipped" in kids else "passed")
             out[state].add(name)
+            for child in case:
+                if child.tag in ('failure', 'error'):
+                    detail = child.get('message') or child.text
+                    if detail:
+                        _signature(out, name, f"{child.tag}:{child.get('type', '')}:{detail}", root)
     return out
 
 
@@ -133,10 +144,13 @@ def _jest(files, root):
             for t in tests:
                 name = f"{where}::{' '.join([*t.get('ancestorTitles', []), t.get('title', '')]).strip()}"
                 status = t.get("status")
+                if status == 'failed':
+                    _signature(out, name, '\n'.join(t.get('failureMessages') or []), root)
                 has_failure |= status == "failed"
                 out["passed" if status == "passed" else "failed" if status == "failed" else "skipped"].add(name)
             if suite.get("status") == "failed" and not any(t.get("status") == "failed" for t in tests):
                 has_failure = True
+                _signature(out, f"{where}::<suite failed to run>", suite.get('message'), root)
                 out["errors"].add(f"{where}::<suite failed to run>")
         if data.get("success") is False and not has_failure:
             raise ValueError("inconclusive failed Jest run without failure details")
@@ -180,37 +194,88 @@ PARSERS = {"junit": ("tests", _junit), "jest": ("tests", _jest), "tsc": ("static
            "eslint": ("static", _eslint), "lines": ("static", _lines)}
 
 
-def begin_results(out, *, before_run=False):
+def _source(root):
+    """Revision plus staged/unstaged inputs; ignored reporter output is not source."""
+    def git(*args):
+        return subprocess.check_output(['git', '-C', root, *args], stderr=subprocess.DEVNULL)
+    try:
+        top = Path(os.fsdecode(git('rev-parse', '--show-toplevel')).rstrip('\n'))
+    except subprocess.CalledProcessError:
+        return None
+    root = str(top)
+    digest = hashlib.sha256(git('rev-parse', 'HEAD') + git('diff', '--cached', '--raw', '--no-abbrev', 'HEAD'))
+    for name in sorted(set(git('ls-files', '--modified', '--others', '--exclude-standard', '-z').split(b'\0')) - {b''}):
+        path = top / os.fsdecode(name)
+        try:
+            st = path.lstat()
+            stamp = (st.st_mode, st.st_size, st.st_ctime_ns, st.st_mtime_ns, st.st_ino)
+        except FileNotFoundError:
+            stamp = None
+        digest.update(name + b'\0' + repr(stamp).encode() + b'\0')
+    return digest.hexdigest()
+
+
+def _primary(path):
+    m = re.fullmatch(r'(.+\.(?:head|base))-(?:alone[^/]*|group)\.json', path.name)
+    return path.with_name(m[1] + '.json') if m else None
+
+
+def begin_results(out, *, before_run=False, root='.'):
     path = Path(out)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"incomplete":"running"}\n' if before_run else '{"incomplete":true}\n')  # discoverable even if the runner never finishes
+    marker: dict = {'incomplete': True}
+    path.write_text(json.dumps(marker))  # invalidate old evidence before inspecting inputs
+    if before_run:
+        parent = _primary(path)
+        marker.update(start=time.time_ns(), source=_source(root), parent=(_load(parent) or {}).get('attempt') if parent else None)
+        path.write_text(json.dumps(marker))
 
 
-def results(out, fmt, files, root):
-    if any(Path(f).resolve() == Path(out).resolve() for f in files):
+def results(out, fmt, files, root, log=None):
+    path = Path(out)
+    if any(Path(f).resolve() == path.resolve() for f in files):
         raise SystemExit('raw and normalized results need separate files')
-    started = None
-    try:
-        with Path(out).open('rb') as previous:
-            if previous.readline(64).strip() == b'{"incomplete":"running"}':
-                started = os.fstat(previous.fileno()).st_mtime_ns
-    except FileNotFoundError:
-        pass
-    if started is None:
+    previous = _load(path) if path.is_file() else None
+    marker = previous if isinstance(previous, dict) and previous.get('incomplete') else {}
+    started = marker.get('start')
+    if not started:
         begin_results(out)
+    named = re.search(r'\.(?:base|head)(?:-(?:alone.*|group))?\.json$', path.name)
+    if named and (not started or not log):
+        raise SystemExit('begin the check first and supply --log from check.sh')
     if not files or fmt not in PARSERS:
         raise SystemExit('results needs a supported format and reporter input')
     kind, parse = PARSERS[fmt]
     missing = [str(f) for f in files if not Path(f).is_file()]
     if missing:
         raise SystemExit(f"no results file {', '.join(missing)}: run the check again with its reporter writing it")
-    if started is not None and any(Path(f).stat().st_mtime_ns < started for f in files):
+    if started is not None and any(Path(f).stat().st_mtime_ns < started for f in [*files, *([log] if log else [])]):
         raise SystemExit('reporter output predates this attempt: rerun with fresh raw output')
     try:
         data = parse(files, root)
     except (ET.ParseError, ValueError) as exc:
         raise SystemExit(f"results file cut off or unreadable ({exc}): run the check again with its reporter")
+    signatures = data.pop('diagnostics', {})
+    status = None
+    if log:
+        with Path(log).open('rb') as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 64))
+            match = re.search(rb'(?:^|\n)exit (\d+)\n?\Z', stream.read())
+        if not match:
+            raise SystemExit('no completed runner exit status')
+        status = int(match[1])
+        failures = bool(data['failed'] or data['errors'])
+        allowed = (1, 2) if fmt == 'tsc' else (1,)
+        if (status == 0 and failures) or (status != 0 and (status not in allowed or not failures)):
+            raise SystemExit(f'inconclusive runner exit {status}; inspect its log')
+        if kind == 'tests' and not (data['passed'] or failures):
+            raise SystemExit('required test check executed no tests')
+        if started and marker['source'] != _source(root):
+            raise SystemExit('source changed during check; rerun on stable inputs')
     record = {"kind": kind, **{k: sorted(v) for k, v in data.items()}}
+    if named:
+        record.update(attempt=started, source=marker.get('source'), parent=marker.get('parent'), exit_code=status,
+                      diagnostics={k: sorted(v) for k, v in signatures.items()})
     Path(out).write_text(json.dumps(record, indent=1) + "\n")
     return record
 
@@ -236,6 +301,8 @@ def _result_record(path, *, allow_raw=False):
     if not all(isinstance(v := data.get(k), list) and all(isinstance(n, str) for n in v)
                for k in ("passed", "failed", "skipped", "errors")):
         raise ValueError(problem)
+    if not isinstance(data.get('exit_code'), int) or not data.get('attempt'):
+        raise ValueError(f'{path.name}: missing runner evidence; regenerate it with results --begin and --log')
     return data
 
 
@@ -251,34 +318,46 @@ def compare(run_dir, check):
     if head is None:
         out["rerun-head"] = ["*"]
         return out
-    # Only records `results` wrote: a reporter's raw output saved next to them matches the glob too
-    alone = {tree: [r for p in sorted(d.glob(f"{check}.{tree}-alone*.json")) if (r := _result_record(p, allow_raw=True))]
-             for tree in ("base", "head")}
-    base_bad = _bad(base) | {n for r in alone["base"] for n in _bad(r)}
-    base_ok = set(base["passed"]) if base else set()
-    base_ok |= {n for r in alone["base"] for n in r["passed"]}
-    # Run on the base and still not there: the delivery added it, so it can only be new
-    base_seen = {n for r in [base, *alone["base"]] if r for k in ("passed", "failed", "skipped", "errors") for n in r[k]}
-    head_alone_ok = {n for r in alone["head"] for n in r["passed"]}
-    head_alone_bad = {n for r in alone["head"] for n in _bad(r)}
-    out["fixed"] = sorted(_bad(base) & set(head["passed"]))
+    out['fixed'] = sorted(_bad(base) & set(head['passed']))
+    if not _bad(head):
+        return out  # old reruns cannot add evidence to a clean primary
     static = head.get("kind") == "static"
     if static and base is not None:
         old, current = Counter(base['errors']), Counter(head['errors'])
         out['baseline'] = sorted((old & current).elements())
         out['new'] = sorted((current - old).elements())
         return out
-    group = {k: _result_record(d / f'{check}.{k}-group.json') for k in ('head', 'base')}
+    # Only records `results` wrote: a reporter's raw output saved next to them matches the glob too
+    def rerun_record(path, primary):
+        row = _result_record(path, allow_raw=True)
+        return row if (row and primary and primary.get('source') and row.get('source') == primary['source']
+                       and row.get('parent') == primary['attempt']) else None
+    alone = {tree: [r for p in sorted(d.glob(f"{check}.{tree}-alone*.json")) if (r := rerun_record(p, primary))]
+             for tree, primary in [('base', base), ('head', head)]}
+    def same_failure(name, row, other):
+        sig = row.get('diagnostics', {}).get(name) if row else None
+        return bool(sig and other and sig == other.get('diagnostics', {}).get(name))
+    base_bad = {n for r in [base, *alone['base']] if r for n in _bad(r) if same_failure(n, head, r)}
+    base_ok = set(base["passed"]) if base else set()
+    base_ok |= {n for r in alone["base"] for n in r["passed"]}
+    # Run on the base and still not there: the delivery added it, so it can only be new
+    base_seen = {n for r in [base, *alone["base"]] if r for k in ("passed", "failed", "skipped", "errors") for n in r[k]}
+    head_alone_ok = {n for r in alone["head"] for n in r["passed"]}
+    head_alone_bad = {n for r in alone["head"] for n in _bad(r)}
+    group = {k: rerun_record(d / f'{check}.{k}-group.json', primary) for k, primary in [('head', head), ('base', base)]}
     for name in sorted(_bad(head)):
         if name in base_bad:
             out['baseline'].append(name)
-        elif name in head_alone_ok:
+        elif any(name in _bad(r) for r in [base, *alone['base']] if r):
+            out['new'].append(name)  # same test, different or unproven diagnostic
+        elif name in head_alone_ok and name not in head_alone_bad:
             if group['head'] and name in group['head']['passed'] and name not in _bad(group['head']):
                 out['flaky'].append(name)
             elif name not in _bad(group['head']):
                 out['rerun-group'].append(name)
             elif name in _bad(group['base']):
-                out['baseline'].append(name)
+                key = 'baseline' if same_failure(name, head, group['base']) else 'new'
+                out[key].append(name)
             elif group['base'] and (name in group['base']['passed'] or name not in base_seen):
                 out['new'].append(name)
             else:
@@ -442,6 +521,10 @@ def _checks(live):
                    workflow=c.get('workflowName', '')) for c in rows]
 
 
+def _no_ci(items):
+    return any(i['step'] == 'ci' and i['status'] == 'skip' and _kind(i['evidence'], ('n/a',)) for i in items)
+
+
 def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sleep):
     """Waits for the pull request's CI, saving results/ci.json on every read. `gh pr checks --watch` ends on the
     first failed request (a passing 401 or 502 from GitHub), so this reads again instead, and gives up only after
@@ -464,7 +547,7 @@ def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sle
             sleep(every)
             continue
         out.write_text(json.dumps(snapshot, indent=1) + "\n")
-        if not checks and failed + 1 < tries:
+        if not checks and failed + 1 < tries and not _no_ci(_items(run_dir)):
             failed += 1
             sleep(every)
             continue
@@ -581,8 +664,7 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     bound = isinstance(snapshot, dict)
     ci_checks = snapshot.get('checks') if bound else snapshot  # legacy records are report-only
     action = before_ready or before_merge
-    if action and bound and ci_checks == [] and not any(
-            i['step'] == 'ci' and i['status'] == 'skip' and _kind(i['evidence'], ('n/a',)) for i in items):
+    if action and bound and ci_checks == [] and not _no_ci(items):
         fix.append('no CI checks: verify project CI applicability and required behavior')
     if action and not fix and (not proofs or not bound or not isinstance(ci_checks, list)):
         fix.append('capture CI and pr-proof for the final PR head')
@@ -1497,10 +1579,39 @@ def port(source, base, repo=None, root="."):
     return "\n".join(lines)
 
 
+def preview(path):
+    """Bound a notification, not the evidence. Preserve both the diagnostic and the runner footer."""
+    limit = 4096
+    with Path(path).open('rb') as stream:
+        size = os.fstat(stream.fileno()).st_size
+        stream.seek(max(0, size - limit))
+        tail = stream.read().splitlines(keepends=True)
+        data = b''.join(tail[-30:])
+        if len(data) < limit or (size == limit and len(tail) <= 30):
+            return data
+        notice = f'\n… full log: {path}\n'.encode()
+        if re.fullmatch(r'(?:build|plan|qa|review|security|explore|design)-\d+\.txt', Path(path).name):
+            import mmap
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as contents:
+                at = contents.rfind(b'session_id: ')
+                if at >= 0:
+                    session = re.match(rb'session_id: [\w.-]{1,128}(?=\s|$)', contents[at:at + 142])
+                    if session:
+                        notice += session[0] + b'\n'
+
+        room = limit - len(notice)
+        stream.seek(0)
+        start = stream.read(max(0, room // 3))
+        return (start + notice + data[-max(1, room - room // 3):]).decode('utf-8', 'ignore').encode()
+
+
 def main(argv):
     if len(argv) < 2:
         raise SystemExit(__doc__)
     cmd, args = argv[1], argv[2:]
+    if cmd == 'preview':
+        sys.stdout.buffer.write(preview(args[0]))
+        return
     if cmd == "results":
         if len(args) == 2 and args[1] == '--begin':
             begin_results(args[0], before_run=True)
@@ -1510,7 +1621,11 @@ def main(argv):
         if "--root" in args:
             i = args.index("--root")
             root, args = args[i + 1], args[:i] + args[i + 2:]
-        r = results(args[0], args[1], args[2:], root)
+        log = None
+        if '--log' in args:
+            i = args.index('--log')
+            log, args = args[i+1], args[:i] + args[i+2:]
+        r = results(args[0], args[1], args[2:], root, log)
         print(f"{args[0]}: {len(r['passed'])} passed, {len(r['failed'])} failed, {len(r['skipped'])} skipped, "
               f"{len(r['errors'])} errors")
     elif cmd == "compare":

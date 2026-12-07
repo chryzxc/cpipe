@@ -1,3 +1,4 @@
+. "$(dirname "$0")/preview.sh" || exit 2
 # sh wait.sh <run dir> <seconds> <log>...
 # Waits in the foreground until every role step started in the background (`step.sh`) has written its exit line to
 # its log, then prints each log's end and the run's round counts (`cpipe.py rounds`), as `step.sh` does. After
@@ -11,5 +12,5 @@ for log in "$@"; do
     sleep 5
   done
 done
-for log in "$@"; do echo "== $log"; tail -n 30 "$log"; done
+for log in "$@"; do echo "== $log"; preview "$log"; done
 python3 "$(dirname "$0")/cpipe.py" rounds "$r"

@@ -135,7 +135,7 @@ def test_check_does_not_start_if_its_log_cannot_be_written(tmp_path):
 def prepared(run, step='qa'):
     (run / 'spec.md').write_text('# Spec\n')
     (run / 'results').mkdir()
-    result = dict(kind='tests', passed=['regression'], failed=[], errors=[], skipped=[])
+    result = dict(exit_code=0, attempt=1, kind='tests', passed=['regression'], failed=[], errors=[], skipped=[])
     for tree in ('base', 'head'):
         (run / f'results/unit.{tree}.json').write_text(json.dumps(result))
     return facts.track(run, 'add', [step, 'Visible scrolling is smooth'])

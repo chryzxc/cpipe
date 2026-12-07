@@ -31,7 +31,7 @@ def run(tmp_path, monkeypatch):
     results.mkdir()
     for tree in ('base', 'head'):
         (results / f'check.{tree}.json').write_text(json.dumps(dict(
-            kind='tests', passed=['keeps saved values'], failed=[], errors=[], skipped=[])))
+            exit_code=0, attempt=1, kind='tests', passed=['keeps saved values'], failed=[], errors=[], skipped=[])))
     facts = plugin._facts()
     facts.track(path, 'add', ['verify', 'Keep the saved value'])
     facts.track(path, 'add', ['qa', 'Capture the requested screenshots'])
@@ -199,7 +199,7 @@ def test_unchanged_gate_pause_preserves_reply_without_queueing_again(run, monkey
     assert len(chat.queued) == plugin.GIVE_UP
     assert (path / 'watch.txt').read_text() == stamp
 
-    prompt = 'Then continue, we have to finish this'
+    prompt = 'Just finish it please'
     context = chat.hooks['pre_llm_call'](session_id='owner', turn_id='resume', user_message=prompt)
     assert 'FIX: same gate' in context['context']
     assert 'continuing' in chat.turn('resume', 'Still incomplete.', prompt)

@@ -1,3 +1,4 @@
+. "$(dirname "$0")/preview.sh" || exit 2
 # sh step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> [--resume <id>] [--reasoning <effort>]
 # Runs one role session from <run dir>/brief-<role>-<round>.md behind header.md (`cpipe.py brief`) under the time limit,
 # its output in logs/<role>-<round>.txt, then prints the log's end (the reply and the session id) and the
@@ -55,13 +56,13 @@ done
 case $role in build) turns=150 ;; plan) turns=120 ;; *) turns=60 ;; esac
 log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs"
 python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$q" 2>"$log" ||
-  { echo "exit 2 (no query: see the line above)" >>"$log"; tail -n 30 "$log"; exit 2; }
+  { echo "exit 2 (no query: see the line above)" >>"$log"; preview "$log"; exit 2; }
 HERMES_SERVICE_TIER=${tier:-$HERMES_SERVICE_TIER} CPIPE_RUN="$r" CPIPE_STEP="$role" perl "$(dirname "$0")/limit.pl" "$limit" hermes "$@" -Q \
   --query-file "$q" --in "$w" $run --max-turns "$turns" >"$log" 2>&1
 status=$?
 printf 'cpipe_profile: %s\n' "$profile" >>"$log"
 printf 'cpipe_resume: %s\n' "$resume" >>"$log"
-echo "exit $status" >>"$log"; tail -n 30 "$log"
+echo "exit $status" >>"$log"; preview "$log"
 python3 "$(dirname "$0")/cpipe.py" rounds "$r"
 diagnostic=$?
 [ "$status" -ne 0 ] && exit "$status"

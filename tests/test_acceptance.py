@@ -9,22 +9,30 @@ def test_new_attempt_replaces_old_green_until_verified(tmp_path, outcome):
     closed(tmp_path)
     dest = tmp_path / 'results/unit.head.json'
     raw = tmp_path / 'raw.xml'
+    facts.begin_results(dest, before_run=True)
+    log = tmp_path / 'check.log'
+    log.write_text('exit 0\n')
     raw.write_text('<testsuite><testcase name="ok"/></testsuite>')
-    facts.results(dest, 'junit', [raw], '.')
+    facts.results(dest, 'junit', [raw], '.', log)
     assert facts.gate(tmp_path).startswith('PASS:')
     if outcome == 'not-finished':
         facts.main(['cpipe.py','results',str(dest),'--begin'])
     else:
+        facts.begin_results(dest, before_run=True)
+        log.touch()
         if outcome == 'missing':
             raw.unlink()
         else:
             raw.write_text('<suite')
         with pytest.raises(SystemExit):
-            facts.results(dest,'junit',[raw],'.')
+            facts.results(dest,'junit',[raw],'.',log)
     assert facts.gate(tmp_path).startswith('FIX:')
     assert not facts.check_report(tmp_path, close=False).startswith('PASS:')
+    facts.begin_results(dest, before_run=True)
+    log = tmp_path / 'check.log'
+    log.write_text('exit 0\n')
     raw.write_text('<testsuite><testcase name="ok"/></testsuite>')
-    facts.results(dest,'junit',[raw],'.')
+    facts.results(dest,'junit',[raw],'.',log)
     assert facts.gate(tmp_path).startswith('PASS:')
 
 
@@ -72,8 +80,12 @@ def test_role_contract_survives_profile_and_resume(tmp_path, role, criterion):
 def test_a_new_attempt_cannot_adopt_the_previous_raw_output(tmp_path):
     dest = tmp_path / 'results/unit.head.json'
     raw = tmp_path / 'old.xml'
+    facts.begin_results(dest, before_run=True)
+    log = tmp_path / 'check.log'
+    log.write_text('exit 0\n')
     raw.write_text('<testsuite><testcase name="ok"/></testsuite>')
     os.utime(raw,(1,1))
     facts.main(['cpipe.py','results',str(dest),'--begin'])
+    log.touch()
     with pytest.raises(SystemExit, match='predates'):
-        facts.results(dest,'junit',[raw],'.')
+        facts.results(dest,'junit',[raw],'.',log)

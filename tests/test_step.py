@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -66,7 +67,7 @@ def test_launcher_records_inherited_profile_and_resume(tmp_path, profile, args):
 def test_diagnostics_do_not_hide_child_failure(tmp_path, child, expected):
     run = tmp_path / 'run'; run.mkdir()
     for name, script in [('hermes', f'#!/bin/sh\necho session_id: fixture\nexit {child}\n'),
-                         ('python3', '#!/bin/sh\n[ "$2" = rounds ] && exit 9\nprintf "query\\n"\n')]:
+                         ('python3', f'#!/bin/sh\n[ "$2" = preview ] && exec "{sys.executable}" "$@"\n[ "$2" = rounds ] && exit 9\nprintf "query\\n"\n')]:
         binary = tmp_path / name; binary.write_text(script); binary.chmod(0o755)
     env = dict(os.environ, PATH=f'{tmp_path}{os.pathsep}{os.environ["PATH"]}')
     result = subprocess.run(['sh', str(ROOT / 'skills/run/bin/step.sh'), str(run), str(tmp_path),

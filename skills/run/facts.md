@@ -7,10 +7,10 @@ Questions with an exact answer are answered by `bin/cpipe.py` beside this file, 
 message names; `bin/` also holds the time limit, the progress tick and the role launcher); it reads files
 and prints data and a verdict, and you act on what it prints:
 
-- `results <run dir>/results/<check>.<tree>.json <junit|jest|tsc|eslint|lines> <files>`: a check's results from
+- `results <run dir>/results/<check>.<tree>.json <junit|jest|tsc|eslint|lines> <files> --log <check.sh log>`: a check's results from
   the runner's machine-readable output (`<tree>` is `base`, `head`, `base-alone`, `head-alone`, `head-group` or `base-group`), so a cut-off
   log never decides anything (`steps/verify.md`, Names from the runner).
-- `results <out.json> --begin`: invalidate the previous result before starting a check (including isolated/group reruns). Normalize only this attempt's raw output. If it is missing, stale or unreadable, the item stays incomplete.
+- `results <out.json> --begin`: invalidate the previous result before starting a check (including isolated/group reruns), from the actual source worktree. Write raw and normalized artifacts and the check log outside source inputs or to ignored paths. Finish using `--log` from the same invocation; no tests, missing status, abnormal exits and mismatched evidence are not passes. A rerun belongs only to the primary attempt and source state on its side. Normalize only this attempt's raw output. If it is missing, stale or unreadable, the item stays incomplete.
 - `track <run dir> bind <id> <check> "<exact normalized test ID>"`: declare a test promised by a checklist item. Bind each promised test before marking it done. All bound tests must pass in `<check>.head.json`; an isolated rerun cannot replace a missing primary result. Unrelated skips are not acceptance failures. For manual proof, use the normal evidence field.
 - `track <run dir> miss <id> <attempt-id> "<observed result>"`: reopen the example and count each failed implementation attempt once. Use one attempt ID for all notifications of the same failure.
 - `compare <run dir> <check>`: every failing name on the delivery as **new**, **baseline**, **flaky** or a rerun

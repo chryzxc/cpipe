@@ -315,7 +315,8 @@ def _text(content):
 RESUME_ACTION = ("Use the current gate to do the next permitted, unfinished action with a tool now, not recap "
                  "previous work. Record its observed result. If a provider or safety boundary refused an action, "
                  "do not retry it through another route. Finish independent permitted work; if none remains, "
-                 "name the exact unmet criterion and blocker. Never mark missing proof complete.")
+                 "name the unmet criterion, who owns it, the exact obstacle, what you tried, and what it prevents. "
+                 "Ask only for an action that requires the user. Never mark missing proof complete.")
 
 
 def _completion_question(message):
@@ -327,7 +328,7 @@ def _completion_question(message):
 def _resume_request(message):
     text = _text(message).strip()
     return text.startswith(CONTINUE[:30]) or bool(re.match(
-        r'^(?:(?:ok(?:ay)?|then|please)[\s,]+)*(?:continue|resume|finish (?:it|this|the (?:task|run)))\b', text, re.I))
+        r'^(?:(?:ok(?:ay)?|then|please|just)[\s,]+)*(?:continue|resume|finish (?:it|this|the (?:task|run)))\b', text, re.I))
 
 
 def _steering(user_message=None, session_id="", **_):
@@ -482,7 +483,8 @@ ASKS = {
     "report": "Every item is done: write the report now (steps/report.md).",
     "fix": "Do the next item.",
     "stuck": "This is nudge {n} with no change in the gate or the checklist: the same approach is not working. "
-             "Change it now (cpipe:run, Limits): reproduce the root cause, change the implementation strategy or "
+             "Change it now: load recovery.md, When a gate is stuck. Select an unfinished requirement and change its evidence, not just its status. "
+             "Reproduce the root cause, change the implementation strategy or "
              "verification route, then check the remaining requirements. Preserve verified work.",
 }
 STUCK_AT, GIVE_UP = 3, 8  # wake budget for an unchanged gate/checklist, not a completion exception
