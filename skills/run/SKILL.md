@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.61.1
+version: 4.61.2
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -67,6 +67,12 @@ merge it asks for is asked for. This task's own instructions win where they diff
 of the run's own work (commit, push, merge): the run does it after the role replies.
 
 ## Unattended: the task is the last message
+
+The task is all the coordinator needs to begin. Own the next action, checks, independent role handoffs and
+follow-up through the verified result. Never ask the user to choose the next step, arrange a reviewer, or
+say to continue. A running job must have a completion wake; a missing wake is work to recover, not a request
+for the user to drive the run. An unfinished draft stays draft: ready, merge and deploy are separate actions
+that need authorization and their own gates. Do not infer permission from a request to finish the work.
 
 Do the work without plan-approval waits. Only unresolved spec questions use `spec.md`; keep working while they
 are open. Only

@@ -80,9 +80,7 @@ STARTED = """**cpipe** · {task}
 Runs on its own and reports here. Open questions are decided and listed in the report; one only you can
 answer is asked as ❓ while the work goes on. Nothing is pushed unless you asked.
 
-✅ done · ⏳ waiting, resumes on its own · ❓ your answer needed · ⚠️ problem, handled
-
-Quiet with no ⏳? `/cpipe-continue`"""
+✅ done · ⏳ waiting, resumes on its own · ❓ your answer needed · ⚠️ problem, handled"""
 
 LANES = "\n- **Lanes:** each issue in a sub-agent of this chat (open it from the chat to watch), up to 4 at once"
 SPEC = "\n- **Spec:** first worked out with your plan profile, here in this chat; then the run builds on its own"
@@ -523,15 +521,20 @@ def _queue(ctx, session_id, text):
 
 
 def _independent_work(ctx, session_id, run):
-    """One dependency review, then another only after strictly fewer open items. Never change the gate."""
+    """Wake once for new requirements or recorded proof, not repeated recaps. Never change the gate."""
     items = _facts()._items(run)
-    ids = sorted(i['id'] for i in items if i['status'] in ('open', 'implemented'))
+    ids = {i['id'] for i in items if i['status'] in ('open', 'implemented')}
     marker = run / 'watch-independent.json'
-    if not ids or (marker.exists() and not set(ids) < set(json.loads(marker.read_text()))):
+    prior = json.loads(marker.read_text()) if marker.exists() else {}
+    # Existing runs stored just the last reviewed list of open IDs.
+    seen = set(prior if isinstance(prior, list) else prior.get('seen', []))
+    settled = set() if isinstance(prior, list) else set(prior.get('settled', []))
+    proved = {i['id'] for i in items if i['id'] in seen and i['status'] == 'done' and i['evidence']}
+    if not ids or not (ids - seen or proved - settled):
         return
     note = ("[cpipe watcher] A provider-refused action remains blocked; never retry it, delegate it, or "
             "use an alternative route for it. Review these remaining checklist IDs against the saved scope, "
-            "closed decisions and existing evidence: " + ', '.join(ids) + ". Do not ask settled questions. "
+            "closed decisions and existing evidence: " + ', '.join(sorted(ids)) + ". Do not ask settled questions. "
             "For each mixed item separate the prerequisites from the final action without rewriting the user's "
             "instruction. Complete every independent, permitted item now and record its actual evidence. "
             "Own any distinct required review or verification handoff yourself; do not tell the user to arrange it. "
@@ -539,7 +542,7 @@ def _independent_work(ctx, session_id, run):
             "original gates. If nothing independent remains, record exactly which items depend on what and stop.")
     if not _queue(ctx, session_id, note):
         return 'cpipe could not queue the independent checklist review. The run is still open.'
-    marker.write_text(json.dumps(ids))
+    marker.write_text(json.dumps({'seen': sorted(seen | ids), 'settled': sorted(settled | proved)}))
     return 'cpipe is checking for independent work; the blocked requirement remains open.'
 
 

@@ -207,7 +207,7 @@ single report at the end:
 >
 > ✅ done · ⏳ waiting, resumes on its own · ⚠️ problem, handled
 >
-> Quiet with no ⏳? `/cpipe-continue`
+> A running step wakes the run when it finishes. You do not need to send a follow-up.
 
 ```
 1/11 Set up · this chat · worktree, dependencies, baseline

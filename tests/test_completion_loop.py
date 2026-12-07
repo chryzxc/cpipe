@@ -168,6 +168,32 @@ def test_saved_provider_blocker_ends_wakes_without_completing_run(run):
     assert 'continuing' in chat.turn('active', reply, 'Continue')
 
 
+def test_new_independent_requirement_wakes_open_run_without_another_user_turn(run):
+    path, facts = run
+    chat = Chat()
+    plugin.register(chat)
+    (path / 'now.md').write_text('## Current\nBlocker: provider-refused\n')
+    # A checkpoint written by the previous release had already checked both open IDs.
+    (path / 'watch-independent.json').write_text(json.dumps(['qa-1', 'verify-1']))
+    review = facts.track(path, 'add', ['review', 'Review the finished diff independently'])
+    automatic = '[cpipe watcher] Check the open run after the last result.'
+    chat.turn('new-work', 'The task is still open.', automatic)
+    assert len(chat.queued) == 1
+    follow_up = chat.queued.pop()
+    assert review in follow_up and 'never retry it' in follow_up
+    assert 'verify-1' in facts.gate(path)
+
+    chat.turn('unchanged', 'Still open.', follow_up)
+    assert not chat.queued
+    # A reopened item already considered is not a new reason to start the same review loop.
+    facts.track(path, 'set', [review, 'done', 'Independent verdict on the frozen diff'])
+    chat.turn('verified', 'The independent review is recorded.', automatic)
+    assert len(chat.queued) == 1 and review not in chat.queued.pop()
+    facts.track(path, 'set', [review, 'open'])
+    chat.turn('same-item', 'Still open.', automatic)
+    assert not chat.queued
+
+
 def test_finish_question_checks_existing_evidence_without_rearming_refused_work(run, monkeypatch):
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: verify account-creation evidence')
     chat = Chat()
