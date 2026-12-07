@@ -56,7 +56,9 @@ that already failed is never repeated.
   common>`, and post it to the user in one line with the time it needs. Then go on with that strategy. A
   stalled strategy is not a finished delivery. Keep the checklist open, change the implementation or verification
   route, and run the gate again. Only a checked report closes the run. If the host refuses continuation or the
-  recovery budget is exhausted without a change to the gate or checklist, leave the run explicitly paused, not done.
+  recovery budget is exhausted without a change to the gate or checklist, pause automatic wakes, not the run.
+  When the user next speaks, interpret the message in context and act on any new direction or evidence in
+  that turn, without requiring particular wording or restarting the same automatic retry loop.
 
 ## When a gate is stuck
 

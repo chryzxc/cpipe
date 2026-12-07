@@ -78,7 +78,8 @@ def test_start_message_counts_learned_rules(tmp_path, monkeypatch):
 
 def test_mid_run_message_gets_the_steering_reminder(tmp_path, monkeypatch):
     monkeypatch.setenv("CPIPE_RUN", str(tmp_path))
-    assert cpipe._steering("change the PR title")["context"] == cpipe.STEERING
+    context = cpipe._steering("change the PR title")["context"]
+    assert "Current gate: FIX:" in context and "no checklist" in context
     assert cpipe._steering([{"type": "text", "text": "merge it"}])
     assert cpipe._steering("/cpipe continue") is None
     resumed = cpipe.CONTINUE.format(skill="s", root="r", version="1", verdict="") + "continue"

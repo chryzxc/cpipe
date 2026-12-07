@@ -183,7 +183,12 @@ def test_finish_question_checks_existing_evidence_without_rearming_refused_work(
     assert len(chat.queued) == plugin.GIVE_UP
 
 
-def test_unchanged_gate_pause_preserves_reply_without_queueing_again(run, monkeypatch):
+@pytest.mark.parametrize('prompt', [
+    'The missing proof is still yours to obtain.',
+    'The policy decision is already recorded; take care of everything it unblocks.',
+    'This is dragging. I need the actual outcome, not another checkpoint.',
+])
+def test_unchanged_gate_pause_gives_user_turn_context_without_restarting_wakes(run, monkeypatch, prompt):
     path, _ = run
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: same gate')
     chat = Chat()
@@ -199,14 +204,12 @@ def test_unchanged_gate_pause_preserves_reply_without_queueing_again(run, monkey
     assert len(chat.queued) == plugin.GIVE_UP
     assert (path / 'watch.txt').read_text() == stamp
 
-    prompt = 'Just finish it please'
     context = chat.hooks['pre_llm_call'](session_id='owner', turn_id='resume', user_message=prompt)
     assert 'FIX: same gate' in context['context']
-    assert 'continuing' in chat.turn('resume', 'Still incomplete.', prompt)
-    assert len(chat.queued) == plugin.GIVE_UP + 1
-    assert 'independent' in chat.queued[-1]
-    assert 'paused' in chat.turn('auto', 'Still incomplete.', chat.queued[-1])
-    assert len(chat.queued) == plugin.GIVE_UP + 1
+    assert chat.turn('resume', 'Still incomplete.', prompt) == 'Still incomplete.'
+    assert len(chat.queued) == plugin.GIVE_UP
+    assert (path / 'watch.txt').read_text() == stamp
+    assert chat.hooks['pre_llm_call'](session_id='owner', user_message='stop') is None
 
 
 def test_exact_valid_report_ends_wakes_even_without_shell_session_id(run, monkeypatch):

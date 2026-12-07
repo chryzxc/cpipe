@@ -299,8 +299,7 @@ def _pinned(info):
 
 STEERING = ("[cpipe] A cpipe run is going in this chat and this message arrived mid-run: it is steering, not a new "
             "task (cpipe:run, A message from the user mid-run). Do what it asks as part of the run, answer it in one "
-            "line in the same reply as the run's next tool call, and continue the run. Never end the turn on the "
-            "answer. An answer to a ❓ question goes into spec.md and closes its item; while spec.md says drafting, the "
+            "line before the run's next action when it asks you to act. An answer to a ❓ question goes into spec.md and closes its item; while spec.md says drafting, the "
             "message is the user's reply to the planner: pass it on word for word (cpipe:run, spec.md). A message that "
             "tells you to stop or cancel the run, or not to use cpipe, is not steering: it ends the run now "
             "(cpipe:run, The user ends the run).")
@@ -312,40 +311,23 @@ def _text(content):
     return content if isinstance(content, str) else ""
 
 
-RESUME_ACTION = ("Use the current gate to do the next permitted, unfinished action with a tool now, not recap "
-                 "previous work. Record its observed result. If a provider or safety boundary refused an action, "
-                 "do not retry it through another route. Finish independent permitted work; if none remains, "
-                 "name the unmet criterion, who owns it, the exact obstacle, what you tried, and what it prevents. "
-                 "Ask only for an action that requires the user. Never mark missing proof complete.")
-
-
-def _completion_question(message):
-    text = _text(message).strip()
-    return bool(re.match(r'^(?:so[ ,]+)?(?:what|how)\b', text, re.I)
-                and re.search(r'\b(?:finish|complete|remaining|left to do|still needed|next step)\b', text, re.I))
-
-
-def _resume_request(message):
-    text = _text(message).strip()
-    return text.startswith(CONTINUE[:30]) or bool(re.match(
-        r'^(?:(?:ok(?:ay)?|then|please|just)[\s,]+)*(?:continue|resume|finish (?:it|this|the (?:task|run)))\b', text, re.I))
+RUN_CONTEXT = ("Interpret the user's message in light of the open run, not by matching a command. If it asks for "
+               "the outcome, adds evidence, or settles a decision, use the current gate to do the next permitted "
+               "action now. A status question is not new authorization: inspect the evidence and answer it. "
+               "If the message changes or stops the task, honor that instead. Never infer permission to publish or "
+               "retry an explicitly refused action. Finish independent work; if none remains, state the unmet "
+               "criterion, owner, obstacle, what you tried, and what it prevents. Ask only for action the user alone can take.")
 
 
 def _steering(user_message=None, session_id="", **_):
-    """Context for a user message that arrives while a run is going (no flow control: the skill decides). A run
-    is going only while it is registered: its report closes it, and later messages are the user's own work."""
+    """Give the model run state on every ordinary user turn. The model interprets intent."""
     message = _text(user_message).lstrip()
-    if not message or os.environ.get("CPIPE_STEP") or message.startswith((*MARKS, "/cpipe", "[cpipe")):
+    if not message or os.environ.get("CPIPE_STEP") or message.startswith((*MARKS, "/cpipe", "[cpipe")) or _halt(message):
         return None
     run = _run_dir({"session_id": session_id})
-    if run and run.is_dir() and _completion_question(message):
-        return {"context": "[cpipe] A completion question is not new authorization. Inspect existing run evidence "
-                "and the current PR/check status before answering. Do independent work already authorized where "
-                "permitted; report what actually changed or the exact remaining blocker, not a hypothetical plan. "
-                "Do not retry a refused operation or route it elsewhere. Current gate: " + _short(_gate(run, session_id), 1500)}
-    if run and run.is_dir() and _resume_request(message):
-        return {"context": f"[cpipe] {RESUME_ACTION}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
-    return {"context": STEERING} if (run and run.is_dir()) or _pending(session_id) else None
+    if run and run.is_dir():
+        return {"context": f"{STEERING}\n{RUN_CONTEXT}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
+    return {"context": STEERING} if _pending(session_id) else None
 
 
 UNFINISHED = ("[cpipe] The run's gate still has work, so this turn cannot end here: {verdict}\n"
@@ -597,15 +579,12 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             return
         seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
         n, stamp = _progress(run, verdict, seen)
-        # An explicit new resume gets one targeted continuation, not eight more automatic retries.
-        resumed = n > GIVE_UP and _resume_request(user_message) and verdict.startswith('FIX:') and not ids
-        if n > GIVE_UP and not resumed:
-            if _completion_question(user_message):
-                return  # preserve the answer; an informational question did not spend or renew the budget
-            return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
+        # The limit caps synthetic wakes, not the model's ability to act on a new user turn.
+        if n > GIVE_UP:
+            if _text(user_message).lstrip().startswith('[cpipe watcher]'):
+                return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
+            return  # the ordinary turn already saw the gate; preserve its answer
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
-        if resumed:
-            hint = RESUME_ACTION
         accepted = _queue(ctx, session_id, WATCH.format(verdict=_short(verdict, 1500), ask=hint))
         if not accepted:
             logger.warning("cpipe completion watcher could not queue the next turn")
