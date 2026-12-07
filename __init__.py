@@ -521,7 +521,7 @@ def _queue(ctx, session_id, text):
 
 
 def _independent_work(ctx, session_id, run):
-    """Wake once for new requirements or recorded proof, not repeated recaps. Never change the gate."""
+    """Wake on new independent work or progress, not repeated recaps. Never change the gate."""
     import hashlib
     facts = _facts()
     items = facts._items(run)
@@ -538,7 +538,14 @@ def _independent_work(ctx, session_id, run):
     settled = set() if isinstance(prior, list) else set(prior.get('settled', []))
     proved = {i['id'] for i in items if i['id'] in seen and i['status'] == 'done' and i['evidence']}
     prior_untracked = set() if isinstance(prior, list) else set(prior.get('untracked', []))
-    if not (untracked - prior_untracked or (ids and (ids - seen or proved - settled))):
+    data = prior if isinstance(prior, dict) else {}
+    checks = facts._check_issues(run / 'results', run, items)
+    current_checks = {hashlib.sha256(line.encode()).hexdigest() for line in checks}
+    seen_checks = set(data.get('seen_checks', []))
+    cleared_checks = set(data.get('cleared_checks', []))
+    newly_cleared = set(data.get('open_checks', [])) - current_checks - cleared_checks
+    if not (untracked - prior_untracked or (ids and (ids - seen or proved - settled))
+            or current_checks - seen_checks or newly_cleared):
         return
     note = ("[cpipe watcher] A provider-refused action remains blocked; never retry it, delegate it, or "
             "use an alternative route for it. Review these remaining checklist IDs against the saved scope, "
@@ -546,15 +553,25 @@ def _independent_work(ctx, session_id, run):
             "For each mixed item separate the prerequisites from the final action without rewriting the user's "
             "instruction. Complete every independent, permitted item now and record its actual evidence. "
             "Own any distinct required review or verification handoff yourself; do not tell the user to arrange it. "
-            "Keep blocked and dependent items open. Do not undraft, merge or claim completion without all "
-            "original gates. If nothing independent remains, record exactly which items depend on what and stop.")
+            "Keep blocked and dependent items unresolved unless the user explicitly removed them from scope. "
+            "Record exclusions as unverified, not passed. Do not undraft, merge or claim completion without all "
+            "applicable gates. If nothing independent remains, record exactly which items depend on what and stop.")
+    if checks:
+        note += (" Local evidence findings: " + _short(" | ".join(checks), 1400) +
+                 ". Read the current gate for the full list. Resolve independent findings now: "
+                 "compare each to the current acceptance criteria, "
+                 "repair required evidence and reconcile superseded attempts without deleting their history. "
+                 "Do not waive required evidence or use a new verification to retry the refused action.")
     if untracked:
         note += (" Reconcile the untracked instructions now: check the original user messages and add the missing "
                  "verbatim entries. Do not treat recording an instruction as proof it was met.")
     if not _queue(ctx, session_id, note):
         return 'cpipe could not queue the independent checklist review. The run is still open.'
     marker.write_text(json.dumps({'seen': sorted(seen | ids), 'settled': sorted(settled | proved),
-                                  'untracked': sorted(prior_untracked | untracked)}))
+                                  'untracked': sorted(prior_untracked | untracked),
+                                  'seen_checks': sorted(seen_checks | current_checks),
+                                  'cleared_checks': sorted(cleared_checks | newly_cleared),
+                                  'open_checks': sorted(current_checks)}))
     return 'cpipe is checking for independent work; the blocked requirement remains open.'
 
 

@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.61.3
+version: 4.61.4
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -68,7 +68,8 @@ of the run's own work (commit, push, merge): the run does it after the role repl
 
 ## Unattended: the task is the last message
 
-The task is all the coordinator needs to begin. Own the next action, checks, independent role handoffs and
+The original task is the standing goal, not a one-turn request. Keep its completion criteria active across
+turns. Own the next action, checks, independent role handoffs and
 follow-up through the verified result. Never ask the user to choose the next step, arrange a reviewer, or
 say to continue. A running job must have a completion wake; a missing wake is work to recover, not a request
 for the user to drive the run. An unfinished draft stays draft: ready, merge and deploy are separate actions

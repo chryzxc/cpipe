@@ -578,6 +578,37 @@ _READY_ACTION = re.compile(rf"(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: 
 _MERGE_ACTION = re.compile(rf"merge(?: {_PR})?(?: (?:once|when) done)?[.!]?", re.I)
 
 
+def _check_issues(d, run_dir, items):
+    """Local runner and required test evidence used by both the gate and recovery."""
+    fix = []
+    checks = sorted({p.name.rsplit(".", 2)[0] for p in [*d.glob("*.base.json"), *d.glob("*.head.json")]})
+    if not checks:
+        fix.append("no check results: save each check's results on the base and the delivery with results "
+                   "(results/<check>.base.json, results/<check>.head.json)")
+    promised = {}
+    for item in items:
+        if item['status'] == 'done':
+            for check, name in item.get('tests', []):
+                promised.setdefault(check, []).append((item['id'], name))
+    for check in sorted(set(checks) | promised.keys()):
+        try:
+            if check in promised:
+                head = _result_record(d / f'{check}.head.json')
+                passed = set(head['passed']) - set(head['skipped']) - _bad(head) if head else set()
+                fix += [f'{ident}: required test did not pass: {check}: {name}'
+                        for ident, name in promised[check] if name not in passed]
+            c = compare(run_dir, check)
+        except ValueError as exc:
+            fix.append(str(exc))
+            continue
+        fix += [f"{check}: new failure {n}" for n in c["new"]]
+        fix += [f"{check}: run {n} alone on the delivery (results {check}.head-alone.json)" for n in c["rerun-head"]]
+        fix += [f"{check}: run {n} on the base (results {check}.base-alone.json)" for n in c["rerun-base"]]
+        for key, side in [('rerun-group', 'head'), ('rerun-base-group', 'base')]:
+            fix += [f"{check}: rerun original group on {side} ({check}.{side}-group.json): {n}" for n in c[key]]
+    return fix
+
+
 def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     """Check local work and explicit requirements, then user actions. Hosted CI is advisory."""
     if any((p / "brief.md").exists() for p in Path(run_dir).iterdir()):  # a --parallel batch: its lanes decide
@@ -645,31 +676,7 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
             pass
         fix.append(f'{record.stem}: run pr-proof on the final published body, screenshots and QA')
-    checks = sorted({p.name.rsplit(".", 2)[0] for p in [*d.glob("*.base.json"), *d.glob("*.head.json")]})
-    if not checks:
-        fix.append("no check results: save each check's results on the base and the delivery with results "
-                   "(results/<check>.base.json, results/<check>.head.json)")
-    promised = {}
-    for item in items:
-        if item['status'] == 'done':
-            for check, name in item.get('tests', []):
-                promised.setdefault(check, []).append((item['id'], name))
-    for check in sorted(set(checks) | promised.keys()):
-        try:
-            if check in promised:
-                head = _result_record(d / f'{check}.head.json')
-                passed = set(head['passed']) - set(head['skipped']) - _bad(head) if head else set()
-                fix += [f'{ident}: required test did not pass: {check}: {name}'
-                        for ident, name in promised[check] if name not in passed]
-            c = compare(run_dir, check)
-        except ValueError as exc:
-            fix.append(str(exc))
-            continue
-        fix += [f"{check}: new failure {n}" for n in c["new"]]
-        fix += [f"{check}: run {n} alone on the delivery (results {check}.head-alone.json)" for n in c["rerun-head"]]
-        fix += [f"{check}: run {n} on the base (results {check}.base-alone.json)" for n in c["rerun-base"]]
-        for key, side in [('rerun-group', 'head'), ('rerun-base-group', 'base')]:
-            fix += [f"{check}: rerun original group on {side} ({check}.{side}-group.json): {n}" for n in c[key]]
+    fix += _check_issues(d, run_dir, items)
     action = before_ready or before_merge
     if action and not fix and not proofs:
         fix.append('capture pr-proof for the final PR head and base')

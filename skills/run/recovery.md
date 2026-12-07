@@ -63,6 +63,13 @@ that already failed is never repeated.
 
 Read the actual open checklist IDs and the latest receipts. Separate work the agent can do, work running or owned elsewhere, and work that truly requires a human. An unmet gate is a work item, not a reason to stop. Separate mixed instructions into prerequisite and transition receipts without changing the user's words or marking either done early.
 
+- Fix what the gate names before giving a status update. Work from the current acceptance criteria, not the
+  length of the artifact list: map each evidence gap to a required outcome and the exact base/head it needs.
+  Reconcile historical attempts against their same-scope, revision-specific replacements; keep old records as
+  history, not current proof. If a required result has no valid replacement, obtain fresh permitted evidence.
+  A passing neighboring check does not close the gap. If the user explicitly narrows scope, record their exact
+  direction, revise the dependent acceptance and transition items, and disclose what was excluded or unverified.
+  An excluded or refused action never counts as passed, and a scope change never overrides safety or branch protection.
 - Do the independent work in the current turn. If a worker or tool could not finish, diagnose why and use a supported, authorized alternative for that work. Do not reroute an explicitly refused action, reuse partial review as full approval, or revisit settled policy. If an independent review is required, obtain it through the workflow on the exact revision; do not substitute self-review.
 - Before repeating a recovery pass, select one unfinished requirement and name the new action that will change its evidence. A fresh status read, clean merge preview, or rewritten checkpoint is not evidence for a missing behavior or review. When another owner is working, verify its state and use the existing completion notification instead of repeatedly checking it.
 - If no permitted action remains, state each unmet requirement, its owner, the specific obstacle and what you tried, what it prevents, and the one action only the user can take if there is one. A wake, budget or tool failure is an operational pause, not a completed delivery or a request for the user to do agent work.

@@ -84,20 +84,24 @@ def test_codex_completion_loop_uses_open_proof_not_status_prose(run, monkeypatch
     chat = Chat()
     plugin.register(chat)
     reply = '## Checks\n\n⚠️ Done except the actual fix and screenshots.'
-    assert chat.turn('t1', reply, post=True) == (
+    assert chat.turn('t1', reply, 'Fix saved values and verify the result on desktop and mobile.', post=True) == (
         reply + '\n\ncpipe is continuing with the remaining work; this is not the final report.')
-    assert len(chat.queued) == 1 and 'Keep the saved value' in chat.queued.pop()
+    assert len(chat.queued) == 1
+    wake = chat.queued.pop()
+    assert 'Keep the saved value' in wake
     items = {item['text']: item['id'] for item in json.loads((path / 'track.json').read_text())}
     facts.track(path, 'set', [items['Keep the saved value'], 'done', 'base/head comparison'])
-    assert 'continuing' in chat.turn('t2', '✅ Done: I fixed the code.')
-    assert 'Capture the requested screenshots' in chat.queued.pop()
+    assert 'continuing' in chat.turn('t2', '✅ Done: I fixed the code.', wake)
+    wake = chat.queued.pop()
+    assert 'Capture the requested screenshots' in wake
     facts.track(path, 'set', [items['Capture the requested screenshots'], 'done', 'desktop.png and mobile.png'])
-    assert 'continuing' in chat.turn('t3', '✅ Done: skipped writing the report.')
-    assert 'write the report' in chat.queued.pop()
+    assert 'continuing' in chat.turn('t3', '✅ Done: skipped writing the report.', wake)
+    wake = chat.queued.pop()
+    assert 'write the report' in wake
     report = re.sub(r'<[^<>\n]+>', 'written', facts.report(path))
     (path / 'report.md').write_text(report)
     assert facts.check_report(path).startswith('PASS:')
-    assert chat.turn('t4', report, post=True) == report
+    assert chat.turn('t4', report, wake, post=True) == report
     assert not chat.queued
 
 
@@ -208,6 +212,42 @@ def test_checklist_repair_gets_a_turn_even_when_refusal_and_open_ids_are_unchang
     assert 'Reconcile the untracked instructions' in follow_up and 'never retry it' in follow_up
     chat.turn('unchanged', 'Still open.', follow_up)
     assert not chat.queued
+
+
+def test_local_evidence_repair_continues_on_results_without_manual_steering(run):
+    path, facts = run
+    chat = Chat()
+    plugin.register(chat)
+    (path / 'now.md').write_text('## Current\nBlocker: provider-refused\n')
+    (path / 'watch-independent.json').write_text(json.dumps({'seen': ['qa-1', 'verify-1'], 'settled': []}))
+    results = path / 'results'
+    fresh = (results / 'check.head.json').read_text()
+    old = json.loads(fresh)
+    del old['exit_code']
+    for check in ('first', 'second'):
+        (results / f'{check}.head.json').write_text(json.dumps(old))
+    automatic = '[cpipe watcher] Automatic continuation.'
+    assert 'first.head.json: missing runner evidence' in facts.gate(path)
+    chat.turn('recover', 'The run is blocked.', automatic)
+    assert len(chat.queued) == 1
+    first = chat.queued.pop()
+    assert 'first.head.json' in first and 'second.head.json' in first and 'never retry it' in first
+    # A real check result arrives, but no checklist rows were added or closed.
+    (results / 'first.head.json').write_text(fresh)
+    chat.turn('check-completed', 'One result repaired.', '[IMPORTANT: Background process completed.]')
+    assert len(chat.queued) == 1
+    second = chat.queued.pop()
+    assert 'second.head.json' in second and 'first.head.json' not in second
+    chat.turn('same-result', 'Still open.', second)
+    assert not chat.queued
+    (results / 'second.head.json').write_text(fresh)
+    chat.turn('last-check-completed', 'Both results repaired.', '[IMPORTANT: Background process completed.]')
+    assert len(chat.queued) == 1
+    follow_up = chat.queued.pop()
+    assert 'verify-1' in follow_up and 'second.head.json' not in follow_up
+    chat.turn('no-more-independent-work', 'Only the refused task remains.', follow_up)
+    assert not chat.queued
+    assert 'verify-1' in facts.gate(path)
 
 
 def test_finish_question_checks_existing_evidence_without_rearming_refused_work(run, monkeypatch):
