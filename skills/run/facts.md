@@ -37,8 +37,8 @@ and prints data and a verdict, and you act on what it prints:
   `NEEDS-USER: …` is what only the user may do; `PASS` means the checklist is settled, with any machine-only
   verification exceptions kept explicit in the report. It never proves absent CI green. Merge only when asked
   and its conditions hold, then report.
-- `ci <run dir> <pull request>`: waits for the pull request's CI, saving `results/ci.json` on every read and
-  reading through GitHub's passing errors; a `WAIT: CI …` turn ends only with it running (`steps/publish.md`).
+- `ci <run dir> <pull request>`: records one advisory `results/ci.json` snapshot without polling. It is not a
+  local, report, or PR readiness gate. `--wait` is available only for a specifically requested hosted check.
 - `report <run dir>`: the report's skeleton with its facts filled in; `report <run dir> --check`: `PASS` when
   `<run dir>/report.md` keeps those facts and has every section and cell written, else `FIX` with what is wrong
   (`steps/report.md`, Report).

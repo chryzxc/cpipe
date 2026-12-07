@@ -14,7 +14,7 @@ applies to `track.json` and run `gate`: only `PASS` or `NEEDS-USER` lets the rep
 for the user's answers first (`spec.md`). Check that every step in the report's Proof below would be ✅ or — and
 the goal is met. For any other step, go back and loop until it is (`cpipe:run`, Limits): fix every **act**
 finding and
-QA failure, retry a check another way, wait for CI, merge when asked. A step stays open only when the run truly
+QA failure, retry a required check another way, merge when asked. A step stays open only when the run truly
 cannot close it: something only the user may do, or a check that needs what this machine does not have. A question
 about how the code should behave, a needed policy, a role's hold or blocked verdict, a builder saying a fix is out
 of scope (`steps/review.md`, Fix and the delta review), or a flaky result whose cause is unknown (`steps/verify.md`,
@@ -157,9 +157,9 @@ Findings that were fixed are not rows here: Proof counts them. Omit the section 
 **Proof**: what the run proved, one line per kind, numbers over words, `✅` or `⚠️` first:
 - **Tests**: the bug reproduced; new tests RED → GREEN, how many.
 - **Checks**: each check and its state (lint, types, the related tests with pass and baseline counts, the
-  build; the full suite: CI). A job the workflow skipped is named, not warned about
-  (`✅ CI: 3 pass; production boot and deploy skipped by the workflow`). A CI job that passed with its test steps
-  skipped is not test evidence: say so (`⚠️ CI: test steps skipped`).
+  build, and any required broader coverage). If relevant, note hosted CI separately as advisory, naming failed,
+  pending, skipped or unavailable checks without treating them as local blockers or test evidence. Report any
+  host-enforced merge requirement as a remote condition, not a failure of local verification.
 - **QA**: scenarios run on the real surface and how many passed; must-not-change items held.
 - **Review**: findings by outcome (fixed, noted, dismissed), with the fixed ones named in a few words each, and
   the rounds run; when review and security ran on the builder's model, `same model as the build` ends the line,

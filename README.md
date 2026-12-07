@@ -781,8 +781,8 @@ worktree locations, commit conventions and check commands follow the project.
 
 ## The report
 
-The run reports only once the work is finished: findings fixed and proven, CI waited for when a pull
-request was asked for. It is written to the run folder's `report.md` and posted word for word once
+The run reports once the required work is finished and verified. Hosted CI is informational unless explicitly
+required; repository protections still govern merging. The report is written to the run folder's `report.md` and posted word for word once
 `cpipe.py report <run dir> --check` passes: the status line and Proof facts kept, every section and cell written,
 so it reads the same way every time. It is short, one line per row, and complete:
 

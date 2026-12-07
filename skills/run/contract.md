@@ -14,6 +14,8 @@ A cpipe run is going in this session. These rules hold over anything a summary o
   prompt you to continue. Ask only for the exact decision or permission that only the user can provide.
   Never reroute a refused action or count partial evidence as a completed gate. A request to finish does not
   authorize marking a draft ready, merging, or deploying.
+- Hosted CI does not block local work or the report. Report relevant status separately; preserve explicit
+  acceptance checks and never bypass a host-enforced merge requirement.
 - Every checklist item in track.json closes with its evidence (`track set <id> done <evidence>`).
 - The final reply is `<run dir>/report.md`, word for word, once `cpipe.py report <run dir> --check` prints PASS:
   written from `cpipe.py report` in the sections of steps/report.md, never free text or a summary of it.

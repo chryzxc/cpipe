@@ -40,7 +40,7 @@ baseline hides nothing: its new errors are found by id like any failure, and eac
 For contained styling, keep the focused checks and render evidence in `SKILL.md`; the heavier related build
 and separate review below are for the full route, unless a check is required or needed to prove the change.
 
-Start with tests for the change; avoid duplicating broader checks that CI actually runs. Run each check only where it proves something:
+Start with tests for the change. Run each local check where it proves something required by the task:
 
 - **Narrow first.** The plan's narrow tests first; the related tests and the build only once they pass. In the
   first verify, start the review then too, before them (`cpipe:run`, Flow): it only reads the code.
@@ -50,7 +50,7 @@ Start with tests for the change; avoid duplicating broader checks that CI actual
   `vitest related <files>` or `jest --findRelatedTests <files>`); a runner without one runs the test files beside
   the changed files and the ones that import them. Build in the first verify, then only when source, configuration, dependencies or other build inputs changed. With no fix round,
   the first verify's results stand for the last one.
-- **Full-suite ownership.** Use related tests locally when CI actually runs the required broader coverage. If CI is confirmed inapplicable, run required checks locally, including the full suite when needed and permitted. Record any unavailable coverage honestly; an empty rollup alone does not establish that CI is inapplicable.
+- **Coverage.** Run the task’s required local checks, including the full suite only when needed and permitted. Report unavailable coverage honestly. Hosted CI status is separate from local proof and is not a default gate.
 - **After the baseline.** The baseline (the build and the light checks on the base, `steps/setup.md` step 8) runs
   in its own worktree. The first verify's build starts only once `logs/baseline.done` exists, so two heavy jobs
   never run together; until then run the narrow and related tests and the light checks, then end the turn on the

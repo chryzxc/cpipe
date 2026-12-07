@@ -194,6 +194,22 @@ def test_new_independent_requirement_wakes_open_run_without_another_user_turn(ru
     assert not chat.queued
 
 
+def test_checklist_repair_gets_a_turn_even_when_refusal_and_open_ids_are_unchanged(run):
+    path, facts = run
+    chat = Chat()
+    plugin.register(chat)
+    (path / 'now.md').write_text('## Instructions\n- [ ] Save the approved screenshots.\n\n'
+                                 '## Current\nBlocker: provider-refused\n')
+    (path / 'watch-independent.json').write_text(json.dumps({'seen': ['qa-1', 'verify-1'], 'settled': []}))
+    assert 'instruction not on the checklist' in facts.gate(path)
+    chat.turn('recovery', 'The run is blocked.', '[cpipe watcher] Automatic continuation.')
+    assert len(chat.queued) == 1
+    follow_up = chat.queued.pop()
+    assert 'Reconcile the untracked instructions' in follow_up and 'never retry it' in follow_up
+    chat.turn('unchanged', 'Still open.', follow_up)
+    assert not chat.queued
+
+
 def test_finish_question_checks_existing_evidence_without_rearming_refused_work(run, monkeypatch):
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: verify account-creation evidence')
     chat = Chat()

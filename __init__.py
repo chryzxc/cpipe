@@ -522,15 +522,23 @@ def _queue(ctx, session_id, text):
 
 def _independent_work(ctx, session_id, run):
     """Wake once for new requirements or recorded proof, not repeated recaps. Never change the gate."""
-    items = _facts()._items(run)
-    ids = {i['id'] for i in items if i['status'] in ('open', 'implemented')}
+    import hashlib
+    facts = _facts()
+    items = facts._items(run)
+    told = facts._told(run)
+    explicit = set(map(facts._fold, told))
+    ids = {i['id'] for i in items if i['status'] in ('open', 'implemented')
+           and (i.get('step') != 'ci' or facts._fold(i['text']) in explicit)}
+    missing = facts._untracked_instructions(told, items)
+    untracked = {hashlib.sha256(line.encode()).hexdigest() for line in missing}
     marker = run / 'watch-independent.json'
     prior = json.loads(marker.read_text()) if marker.exists() else {}
     # Existing runs stored just the last reviewed list of open IDs.
     seen = set(prior if isinstance(prior, list) else prior.get('seen', []))
     settled = set() if isinstance(prior, list) else set(prior.get('settled', []))
     proved = {i['id'] for i in items if i['id'] in seen and i['status'] == 'done' and i['evidence']}
-    if not ids or not (ids - seen or proved - settled):
+    prior_untracked = set() if isinstance(prior, list) else set(prior.get('untracked', []))
+    if not (untracked - prior_untracked or (ids and (ids - seen or proved - settled))):
         return
     note = ("[cpipe watcher] A provider-refused action remains blocked; never retry it, delegate it, or "
             "use an alternative route for it. Review these remaining checklist IDs against the saved scope, "
@@ -540,9 +548,13 @@ def _independent_work(ctx, session_id, run):
             "Own any distinct required review or verification handoff yourself; do not tell the user to arrange it. "
             "Keep blocked and dependent items open. Do not undraft, merge or claim completion without all "
             "original gates. If nothing independent remains, record exactly which items depend on what and stop.")
+    if untracked:
+        note += (" Reconcile the untracked instructions now: check the original user messages and add the missing "
+                 "verbatim entries. Do not treat recording an instruction as proof it was met.")
     if not _queue(ctx, session_id, note):
         return 'cpipe could not queue the independent checklist review. The run is still open.'
-    marker.write_text(json.dumps({'seen': sorted(seen | ids), 'settled': sorted(settled | proved)}))
+    marker.write_text(json.dumps({'seen': sorted(seen | ids), 'settled': sorted(settled | proved),
+                                  'untracked': sorted(prior_untracked | untracked)}))
     return 'cpipe is checking for independent work; the blocked requirement remains open.'
 
 

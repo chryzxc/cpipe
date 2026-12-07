@@ -6,6 +6,7 @@ import os
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -186,13 +187,10 @@ def test_track_needs_evidence_and_the_gate_orders_its_verdicts(tmp_path, monkeyp
         facts.track(tmp_path, "set", [d, "skip", "machine: no merge rights here"])
     facts.track(tmp_path, "set", [d, "done", "merged"])
     (tmp_path / "results" / "ci.json").write_text(json.dumps([{"name": "test", "bucket": "pending"}]))
-    assert facts.gate(tmp_path) == "WAIT: CI test"
+    assert facts.gate(tmp_path) == f"NEEDS-USER: {b} external: a required approving review"
     ci = [{"name": "test", "bucket": "pass"}, {"name": "quality", "bucket": "skipping"}, {"name": "lint", "bucket": "fail"}]
     (tmp_path / "results" / "ci.json").write_text(json.dumps(ci))
-    assert facts.gate(tmp_path) == "FIX: CI lint: fail"
-    base = [{"name": "lint", "status": "completed", "conclusion": "startup_failure"}]
-    (tmp_path / "results" / "ci-base.json").write_text(json.dumps(base))
-    assert facts.gate(tmp_path) == "FIX: CI lint: fail"  # a job name is not its cause
+    assert facts.gate(tmp_path) == f"NEEDS-USER: {b} external: a required approving review"
     ci[-1]["bucket"] = "pass"
     (tmp_path / "results" / "ci.json").write_text(json.dumps(ci))
     assert facts.gate(tmp_path) == f"NEEDS-USER: {b} external: a required approving review"
@@ -206,7 +204,7 @@ def published(tmp_path, monkeypatch):
     monkeypatch.setattr(facts, '_head', lambda tree: live['headRefOid'])
     def capture():
         d = tmp_path / 'results'
-        write(d/'pr-1.json', dict(url='url', head=live['headRefOid'], body=facts._body_hash('Published'), tree='.', qa=facts._pr_qa(tmp_path)))
+        write(d/'pr-1.json', dict(url='url', head=live['headRefOid'], base=live['baseRefOid'], body=facts._body_hash('Published'), tree='.', qa=facts._pr_qa(tmp_path)))
         write(d/'ci.json', dict(url='url', head=live['headRefOid'], base=live['baseRefOid'], checks=facts._checks(live)))
     return capture
 
@@ -931,17 +929,37 @@ def test_group_failure_after_isolated_pass_is_a_regression(tmp_path):
     assert facts.compare(tmp_path, 'unit')['new'] == ['a']
 
 
-def test_baseline_ci_requires_same_revision_job_step_and_diagnostic(tmp_path, published):
+@pytest.mark.parametrize('snapshot, note', [
+    (None, 'CI not recorded'),
+    ({}, 'CI not recorded'),
+    ([], 'no checks reported'),
+    ([{'name': 'unit', 'bucket': 'pending'}], 'unit pending'),
+    ([{'name': 'unit', 'bucket': 'failure'}], 'unit failure'),
+    ([{'name': 'quality', 'bucket': 'skipping'}], 'quality skipping'),
+])
+def test_hosted_ci_does_not_block_delivery_or_readiness(tmp_path, published, snapshot, note):
     closed(tmp_path)
     put(tmp_path, 'unit.head.json', passed=['ok'])
     published()
-    dest = tmp_path/'results'
-    ci = json.loads((dest/'ci.json').read_text())
-    ci['checks'][0]['bucket'] = 'failure'
-    write(dest/'ci.json', ci)
-    row = dict(head=ci['head'],base=ci['base'],workflow='',name='unit',head_step='run',base_step='build',head_error='E1',base_error='E1')
-    write(dest/'ci-diagnostics.json', [row])
-    assert 'CI unit: failure' in facts.gate(tmp_path)
-    row['base_step'] = 'run'
-    write(dest/'ci-diagnostics.json', [row])
-    assert 'CI revisions differ' in facts.gate(tmp_path)  # cached failure matched, but live job differs
+    cached = tmp_path/'results'/'ci.json'
+    if snapshot is None:
+        cached.unlink()
+    else:
+        write(cached, snapshot)
+    facts.track(tmp_path, 'add', ['ci', 'Wait for hosted CI'])  # old implicit step
+    for flags, prefix in (({}, 'PASS:'), ({'before_ready': True}, 'READY:'), ({'before_merge': True}, 'READY:')):
+        verdict = facts.gate(tmp_path, **flags)
+        assert verdict.startswith(prefix) and note in verdict
+    required = facts.track(tmp_path, 'add', ['instruction', 'Merge only after hosted integration passes'])
+    assert required in facts.gate(tmp_path, before_merge=True)
+
+
+def test_advisory_snapshot_returns_on_first_pending_read(tmp_path):
+    live = dict(url='url', headRefOid='1'*40, baseRefOid='2'*40,
+                statusCheckRollup=[dict(name='unit', status='IN_PROGRESS')])
+    def no_wait(_):
+        pytest.fail('An advisory snapshot must not wait for hosted checks')
+    code, line = facts.ci(tmp_path, '1', once=True, run=lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout=json.dumps(live)), sleep=no_wait)
+    assert code == 0 and 'unit in_progress' in line
+    assert not (tmp_path/'results'/'pr-1.json').exists()

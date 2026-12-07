@@ -10,7 +10,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] | open [<step>]
   python3 cpipe.py gate <run dir> [--before-ready | --before-merge]
   python3 cpipe.py pr-proof <run dir> <PR> <final body> <public QA summary> [upload-result.json] [--require-screenshots]
-  python3 cpipe.py ci <run dir> <pull request> [--every <seconds>]
+  python3 cpipe.py ci <run dir> <pull request> [--wait [--every <seconds>]]
   python3 cpipe.py report <run dir> [--draft] [--check]
   python3 cpipe.py active <run dir> [--done]
   python3 cpipe.py chat
@@ -440,16 +440,12 @@ def track(run_dir, action, args):
     return result
 
 
-CI_FAILED = {"fail", "failure", "cancel", "cancelled", "timed_out", "startup_failure", "action_required"}
-
-
 def _ci_bucket(ci):
     """`gh pr checks` gives a bucket; the check-runs API a conclusion, or a status while it runs."""
     return (ci.get("bucket") or ci.get("conclusion") or ci.get("state") or ci.get("status") or "").lower()
 
 
 CI_RUNNING = ("pending", "in_progress", "queued", "waiting", "requested", "expected")
-CI_PASSED = {"pass", "success", "neutral", "skipping", "skipped"}
 CI_TRIES = 10  # ponytail: consecutive failed reads before the wait says so; a GitHub blip (401, 502) passes well within
 
 
@@ -490,7 +486,7 @@ def pr_proof(run_dir, pr, body_file, qa_file, upload=None, *, require_screenshot
     record = _pr_record(run_dir, pr)
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text('{}\n')  # failed rechecks must invalidate an older success
-    remote = _published(pr, 'url,headRefOid,body', run)
+    remote = _published(pr, 'url,headRefOid,baseRefOid,body', run)
     head = _head('.')
     if remote['headRefOid'] != head or (str(pr).startswith('https://') and remote['url'] != str(pr).rstrip('/')):
         raise ValueError('PR target or head differs from this delivery')
@@ -509,7 +505,8 @@ def pr_proof(run_dir, pr, body_file, qa_file, upload=None, *, require_screenshot
         if (not isinstance(entries, list) or not entries or not isinstance(receipt, dict) or receipt.get('missing') != []
                 or not all(_images(e['markdown']) & linked for e in entries)):
             raise ValueError('missing published screenshots: attach the reviewed images and verify their upload URLs in the live PR')
-    record.write_text(json.dumps(dict(head=head, tree=str(Path.cwd()), qa=_pr_qa(run_dir), url=remote['url'], body=_body_hash(body))))
+    record.write_text(json.dumps(dict(head=head, base=remote['baseRefOid'], tree=str(Path.cwd()),
+                                      qa=_pr_qa(run_dir), url=remote['url'], body=_body_hash(body))))
     return f"PASS: verified published PR at {head}"
 
 
@@ -525,13 +522,13 @@ def _no_ci(items):
     return any(i['step'] == 'ci' and i['status'] == 'skip' and _kind(i['evidence'], ('n/a',)) for i in items)
 
 
-def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sleep):
+def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sleep, *, once=False):
     """Waits for the pull request's CI, saving results/ci.json on every read. `gh pr checks --watch` ends on the
     first failed request (a passing 401 or 502 from GitHub), so this reads again instead, and gives up only after
     `tries` failed reads in a row."""
     out, failed, err = Path(run_dir) / "results" / "ci.json", 0, ""
     out.parent.mkdir(parents=True, exist_ok=True)
-    _pr_record(run_dir, pr).touch(exist_ok=True)  # a draft may exist before its final QA proof
+    _pr_record(run_dir, pr)  # validate the target without creating a PR proof record
     while True:
         try:
             live = _published(pr, 'url,headRefOid,baseRefOid,statusCheckRollup', run)
@@ -542,11 +539,15 @@ def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sle
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             out.unlink(missing_ok=True)  # never reuse a previous green read
             failed += 1
+            if once:
+                return 1, f'CI snapshot unavailable: {exc}'
             if failed >= tries:
                 return 1, f'CI unreadable after {tries} tries: {exc}'
             sleep(every)
             continue
         out.write_text(json.dumps(snapshot, indent=1) + "\n")
+        if once:
+            return 0, _ci_summary(checks)
         if not checks and failed + 1 < tries and not _no_ci(_items(run_dir)):
             failed += 1
             sleep(every)
@@ -556,6 +557,16 @@ def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sle
         if not running:
             return 0, "CI done: " + (", ".join(f"{c['name']} {_ci_bucket(c)}" for c in checks) or "no checks")
         sleep(every)
+
+
+def _ci_summary(checks):
+    if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
+        return 'CI not recorded'
+    try:
+        details = ', '.join(f"{c.get('name', 'unnamed')} {_ci_bucket(c) or 'unknown'}" for c in checks)
+    except (AttributeError, TypeError):
+        return 'CI not recorded'
+    return 'CI snapshot (advisory): ' + (details or 'no checks reported')
 
 
 # Only standalone action receipts can follow readiness. A user's stated purpose of checking,
@@ -568,12 +579,12 @@ _MERGE_ACTION = re.compile(rf"merge(?: {_PR})?(?: (?:once|when) done)?[.!]?", re
 
 
 def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
-    """SPEC while the spec is drafted, then FIX before WAIT before ASK before NEEDS-USER: the loop's own work first. PASS only when nothing is left."""
+    """Check local work and explicit requirements, then user actions. Hosted CI is advisory."""
     if any((p / "brief.md").exists() for p in Path(run_dir).iterdir()):  # a --parallel batch: its lanes decide
         return _batch_gate(run_dir)
     if _drafting(run_dir):  # --spec: the user and the planner are still working out what to build
         return "SPEC: the plan profile is working out the spec with the user (spec.md, --spec)"
-    fix, wait, ask, user = [], [], [], []
+    fix, ask, user = [], [], []
     items = _items(run_dir)
     told = set(map(_fold, _told(run_dir)))
     if items and not (Path(run_dir) / "spec.md").exists():  # a run from before spec.md: nothing can be asked
@@ -583,6 +594,8 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         fix.append("no checklist: add each step's Done when, the user's instructions and the merge conditions "
                    "with track add, closing each with its evidence")
     for i in items:
+        if i.get("step") == "ci" and _fold(i["text"]) not in told:
+            continue  # legacy workflow-generated wait; an explicit instruction still holds
         if i.get("step") == "instruction" and _launch_text(i["text"]):  # cpipe's run text, tracked as if the user's
             continue
         if ((before_ready or before_merge) and i['status'] == 'open' and i.get('step') in ('instruction', 'publish', 'merge', 'report') and
@@ -615,8 +628,7 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     sources = {k: v for k, v in spec.items() if k[0] in "RC"}
     said = _said(sid or os.environ.get("HERMES_SESSION_ID", ""), run_dir) if told or sources else None
     fix += [UNSAID.format(line) for line in told if said is not None and line not in said]
-    texts = [_fold(i["text"]) for i in items]
-    fix += [UNTRACKED.format(line) for line in told if not any(t.startswith(line) for t in texts)]
+    fix += [UNTRACKED.format(line) for line in _untracked_instructions(told, items)]
     fix += [UNSOURCED.format(ident) for ident in _missing_sources(sources, said)]
     fix += [UNTRACED.format(ident, ident) for ident in spec if ident[0] in TRACED and not _traced(items, ident)]
     if any(k[0] == "R" for k in spec) and not any(k[0] == "L" for k in spec):
@@ -624,8 +636,6 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     d = Path(run_dir) / "results"
     proofs = []
     records = sorted(d.glob('pr-[0-9]*.json'))
-    if not records and (Path(run_dir) / 'pr-body.md').is_file() and (d / 'ci.json').is_file():
-        fix.append('published draft lacks pr-proof: read back the final PR')
     for record in records:
         try:
             proof = _load(record)
@@ -660,52 +670,35 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         fix += [f"{check}: run {n} on the base (results {check}.base-alone.json)" for n in c["rerun-base"]]
         for key, side in [('rerun-group', 'head'), ('rerun-base-group', 'base')]:
             fix += [f"{check}: rerun original group on {side} ({check}.{side}-group.json): {n}" for n in c[key]]
-    snapshot = _load(d / 'ci.json')
-    bound = isinstance(snapshot, dict)
-    ci_checks = snapshot.get('checks') if bound else snapshot  # legacy records are report-only
     action = before_ready or before_merge
-    if action and bound and ci_checks == [] and not _no_ci(items):
-        fix.append('no CI checks: verify project CI applicability and required behavior')
-    if action and not fix and (not proofs or not bound or not isinstance(ci_checks, list)):
-        fix.append('capture CI and pr-proof for the final PR head')
-    diagnostics = _load(d / 'ci-diagnostics.json') or []
-    for ci in ci_checks or []:
-        bucket = _ci_bucket(ci)
-        # A baseline exception identifies the same failed step and diagnostic on both revisions.
-        same = bucket in CI_FAILED and isinstance(snapshot, dict) and isinstance(ci_checks, list) and ci_checks.count(ci) == 1 and any(isinstance(r, dict) and r.get('head') == snapshot['head'] and
-            r.get('base') == snapshot['base'] and r.get('name') == ci.get('name') and
-            r.get('workflow') == ci.get('workflow') and r.get('head_step') and
-            r['head_step'] == r.get('base_step') and r.get('head_error') and
-            r['head_error'] == r.get('base_error') for r in diagnostics)
-        if bucket in CI_FAILED and not same:
-            fix.append(f"CI {ci.get('name')}: {bucket}")
-        elif bucket in CI_RUNNING:
-            wait.append(f"CI {ci.get('name')}")
-        elif bucket not in CI_FAILED | CI_PASSED:
-            fix.append(f"CI {ci.get('name')}: unknown state {bucket or '(empty)'}")
+    if action and not fix and not proofs:
+        fix.append('capture pr-proof for the final PR head and base')
     if fix:
         return "FIX: " + " | ".join(fix)
-    if wait:
-        return "WAIT: " + ", ".join(wait)
     if ask:  # every other item is done: the run waits for the user's answer, never reports around it
         return "ASK: " + " | ".join(ask)
     if user:
         return "NEEDS-USER: " + " | ".join(user)
+    try:
+        snapshot = _load(d / 'ci.json')
+    except (OSError, ValueError):
+        snapshot = None  # a failed advisory read cannot turn the local gate into a failure
+    ci_checks = snapshot.get('checks') if isinstance(snapshot, dict) else snapshot
+    ci_note = _ci_summary(ci_checks)
     for proof in proofs:  # network only when the local gate would otherwise pass
         try:
-            live = _published(proof['url'], 'body,headRefOid,baseRefOid,statusCheckRollup', subprocess.run)
-            if (action or bound) and (not bound or snapshot.get('url') != proof['url'] or
-                    snapshot.get('head') != live['headRefOid'] or snapshot.get('base') != live['baseRefOid'] or ci_checks != _checks(live)):
-                return 'FIX: CI revisions differ; capture current PR checks'
+            live = _published(proof['url'], 'body,headRefOid,baseRefOid', subprocess.run)
+            if (action or proof.get('base')) and proof.get('base') != live['baseRefOid']:
+                return 'FIX: published PR base changed or was not recorded; repeat pr-proof before delivery'
+            if isinstance(snapshot, dict) and isinstance(ci_checks, list) and (
+                    snapshot.get('url') != proof['url'] or snapshot.get('head') != live['headRefOid']
+                    or snapshot.get('base') != live['baseRefOid']):
+                ci_note = 'CI snapshot is for a different PR revision (advisory)'
             if live['headRefOid'] == proof['head'] and _body_hash(live['body']) == proof['body']:
                 continue
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             pass
         return 'FIX: published PR changed or unreadable; repeat pr-proof before delivery'
-    ci_note = ("CI not recorded" if ci_checks is None else "CI has no checks" if not ci_checks
-               else "CI has baseline failures" if any(_ci_bucket(c) in CI_FAILED for c in ci_checks)
-               else "CI complete (includes workflow skips)" if any(_ci_bucket(c) != "pass" and
-                    _ci_bucket(c) != "success" for c in ci_checks) else "CI green")
     if before_ready or before_merge:
         return f"READY: prerequisites met for the authorized action only; verify its remote result, {ci_note}"
     return f"PASS: checklist settled with evidence or an explicit exception, no new failure, {ci_note}"
@@ -1270,7 +1263,12 @@ def _lineage(sid, db=None, forks=True):
     return ids or [sid]
 
 
-UNTRACKED = "instruction not on the checklist: {} (track add instruction <its words from now.md>, then close it)"
+def _untracked_instructions(told, items):
+    texts = [_fold(i['text']) for i in items]
+    return sorted({line for line in map(_fold, told) if not any(t.startswith(line) for t in texts)})
+
+
+UNTRACKED = "instruction not on the checklist: {} (record the user's exact words, then close only with evidence)"
 UNSAID = "instruction not in the user's words: {} (write only what they wrote; your reading goes in the run log)"
 
 
@@ -1656,7 +1654,10 @@ def main(argv):
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise SystemExit(f'FIX: {exc}') from None
     elif cmd == "ci":
-        code, line = ci(args[0], args[1], int(dict(zip(args[2::2], args[3::2])).get("--every", 30)))
+        wait = '--wait' in args[2:] or '--every' in args[2:]  # preserve explicit polling for older callers
+        if '--wait' in args[2:]:
+            args.remove('--wait')
+        code, line = ci(args[0], args[1], int(dict(zip(args[2::2], args[3::2])).get("--every", 30)), once=not wait)
         print(line)
         raise SystemExit(code)
     elif cmd == "report":

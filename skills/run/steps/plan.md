@@ -92,7 +92,7 @@ yourself:
    contract nobody owns) and plan the change at that level, so every caller is covered by one fix
    (`steps/build.md`, Root cause).
 5. **Checks.** From set up's commands, pick the narrowest one that covers the change (one file, a filter), plus
-   the build or typecheck, plus the related-tests command for the changed files (record any required coverage not provided by CI).
+   the build or typecheck, plus the related-tests command for the changed files (record all coverage the task requires).
 6. **Check dependency readiness** only before a command that needs the installed packages. Read code and
    trace callers while setup runs. Use the current install log and job from the brief: exit 0 means ready;
    a nonzero exit means recover that failure now (`steps/verify.md`), not wait for a success marker. If no

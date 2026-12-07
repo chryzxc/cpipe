@@ -20,7 +20,7 @@ def test_published_pr_proof_follows_real_body_images_head_and_qa(tmp_path, monke
     remote = dict(url=url, headRefOid=head, baseRefOid="2"*40, statusCheckRollup=[dict(name="unit", conclusion="SUCCESS")], files=[{'path': 'View.vue'}], body=qa)
     run = lambda *a, **k: SimpleNamespace(stdout=json.dumps(remote), returncode=0, stderr='')
     facts.ci(tmp_path, url, run=run)
-    assert 'pr-proof' in facts.gate(tmp_path)
+    assert facts.gate(tmp_path).startswith('PASS:')  # CI status does not register a publication
     expected = tmp_path / 'body.md'
     note = tmp_path / 'qa.md'
     note.write_text(qa)
@@ -60,7 +60,7 @@ def test_published_pr_proof_follows_real_body_images_head_and_qa(tmp_path, monke
         m.setattr(facts, '_published', lambda pr, fields, _: original(pr, fields, run))
         assert facts.gate(tmp_path).startswith('PASS')
         remote['baseRefOid'] = '3'*40
-        assert 'CI revisions differ' in facts.gate(tmp_path, before_merge=True)
+        assert 'published PR base changed' in facts.gate(tmp_path, before_merge=True)
         remote['baseRefOid'] = '2'*40
         remote['body'] = qa
         assert 'repeat pr-proof' in facts.gate(tmp_path)

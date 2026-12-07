@@ -35,17 +35,13 @@ Only attach screenshots for an actual UI change, not just because a component fi
 
 Before ready, merge or final report, from the delivery worktree run:
 `python3 <skill dir>/bin/cpipe.py pr-proof <run dir> <PR URL> <final-body.md> <public-qa.md> [upload-result.json] [--require-screenshots]`.
-Put the public QA summary, including unverified behavior, verbatim in the final body and read it back after publication. If including images, pass the actual upload result (`images: [{file, markdown}], missing: []`) covering the images you publish. If screenshots are required, always pass `--require-screenshots`; a failed or missing required upload is a blocker, not something to omit silently. CI registers the PR. Recheck each PR after new QA or a push, even if it was opened earlier.
+Put the public QA summary, including unverified behavior, verbatim in the final body and read it back after publication. If including images, pass the actual upload result (`images: [{file, markdown}], missing: []`) covering the images you publish. If screenshots are required, always pass `--require-screenshots`; a failed or missing required upload is a blocker, not something to omit silently. Recheck each PR after new QA or a push, even if it was opened earlier.
 
-After the push, wait for the pull request's CI checks in the background with a completion notification, up to 30
-minutes, and end the turn while it runs:
-`perl <skill dir>/bin/limit.pl 1800 python3 <skill dir>/bin/cpipe.py ci <run dir> <number>`, run in the worktree. It
-saves the checks to `results/ci.json` on every read and reads through GitHub's passing errors (an HTTP 401 or 502),
-so never use `gh pr checks --watch`, which ends on the first one. When it ends with checks still running (the 30
-minutes passed) or unreadable, and a merge was asked for, start it again: a wait never ends the run, and a status
-read in between proves nothing new. A failure the change caused is fixed like any failing check: fix, verify,
-commit, push, wait again. CI snapshots identify the PR URL, base and head. A job name is not a failure diagnosis. Compare the underlying failed step/test and exact diagnostic on both commits. Only when identical, record the observed comparison in `results/ci-diagnostics.json` (array of `{head,base,workflow,name,head_step,base_step,head_error,base_error}`); keep source log links in the run log. If the PR has no checks, verify CI applicability from the project configuration; only if genuinely inapplicable, record a `ci` checklist item as `skip` with `n/a:` evidence. Unknown causes remain open. Skips are not successful execution of required behavior. Checks still running after the wait are ⏳ in the
-report.
+Hosted CI is not a prerequisite for local completion. If useful for the report, take one read-only snapshot:
+`python3 <skill dir>/bin/cpipe.py ci <run dir> <number>`. Report relevant failed, skipped, pending or unavailable
+checks separately; never wait for incidental checks, change unrelated jobs, or count a skipped check as proof.
+An explicitly requested check remains a separate acceptance item with its actual evidence. Required remote
+checks are enforced by the hosting service, not inferred from its status rollup.
 
 ## Early draft (when asked)
 
@@ -70,7 +66,6 @@ the ones that are okay to merge"): mark each one ready once they hold, and leave
 - every check is pass or baseline on the committed tree (`compare` for each check: no new name, no rerun left);
 - every must-not-change item has its proof;
 - no open **act** finding and no failing QA item;
-- the pull request's CI is pass, skipped or baseline (`results/ci.json` and `results/ci-base.json`, Pull request);
 - every condition the user named (`now.md`, Instructions).
 
 A machine-only exception can finish a report, not a required acceptance check for readiness. Obtain equivalent evidence on the same revision. Truly inapplicable checks are `n/a:`. When the action-specific gate
@@ -84,18 +79,15 @@ verify once more on that tree, and compare by name again. A conflict goes to tha
 follow-up (without a build profile, you resolve it), keeping what both sides meant; that verify is its proof,
 with delta review and affected QA if conflict resolution changes behavior. Several deliveries merge one after another, each
 updated on what the previous merge left. That is the whole proof: no extra suites on other trees, harnesses or
-environment patches, and a passing isolated rerun needs its original group checked (`steps/verify.md`). Never
-run the full suite for a merge: CI runs it, and a check the run does not run never holds a merge.
+environment patches, and a passing isolated rerun needs its original group checked (`steps/verify.md`). Run only the local checks required by the task and project. An advisory CI snapshot never replaces them.
 
 Never use a final `PASS` as a prerequisite to record the action that earns it. If a mixed checklist row includes a precondition, verify that clause independently; do not classify the whole row as a bare ready/merge action. Use the checked-draft workflow in `steps/report.md` for a report prerequisite.
 
-Mark the draft ready (`gh pr ready`, only when authorized). That can start the CI checks again, so wait for them on the head commit as
-after a push (Pull request), and merge only when they pass or are baseline, with the method the repository's recent
-merges used (`gh pr merge --squash`, `--merge` or `--rebase`). Then confirm on the remote that it is merged. A
-condition that fails is work, not a stop: fix it, verify, and check again, round after round (`cpipe:run`,
-Limits), then merge. A report that says "not merged" while every condition above holds is a mistake: merge. For
-an instruction to mark it ready, the wait for its CI after `gh pr ready` ends it; a draft left while every
-condition holds is the same mistake.
+Mark the draft ready (`gh pr ready`) only when authorized and the action gate holds. For an authorized merge,
+use the method the repository uses (`gh pr merge --squash`, `--merge` or `--rebase`), then read back its state.
+If GitHub blocks the transition on a required check, report that exact remote requirement separately from
+local readiness. If repository-supported auto-merge is authorized and available, queue it and verify that it
+is queued; never call a queued or refused merge complete. Never bypass branch protection.
 
 Updating a pushed branch: merge the fetched base (`git merge origin/<base>`) into it, as the hosting service's
 update button does; only a branch never pushed is rebased. Never rebase a pushed branch and then merge its old
@@ -117,4 +109,3 @@ method), and report `⚠️ Done except` that approval.
   did, do it (Merge).
 - Never write a pull request or commit message by hand when the user has a skill for it.
 - No secrets, local paths or chat details in the commit message or pull request.
-For a positively verified no-CI project, record `ci` as `skip` with `n/a:` evidence naming the checked workflow and branch requirements. Run required verification locally. A merely empty rollup, delayed checks, or an unreadable service is not proof: retain the normal wait.

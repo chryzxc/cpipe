@@ -162,7 +162,7 @@ def test_a_verified_requirement_still_reports_done(tmp_path):
 
 
 @pytest.mark.parametrize('checks,note', [
-    (None, 'CI not recorded'), ([], 'CI has no checks'), ([{'name': 'unit', 'bucket': 'pass'}], 'CI green'),
+    (None, 'CI not recorded'), ([], 'no checks reported'), ([{'name': 'unit', 'bucket': 'pass'}], 'unit pass'),
 ])
 def test_the_gate_names_what_it_read_about_ci(tmp_path, checks, note):
     ident = prepared(tmp_path)
@@ -223,11 +223,11 @@ def test_gate_cannot_call_unknown_or_baseline_failing_ci_green(tmp_path):
     facts.track(tmp_path, 'set', [ident, 'done', 'Compared live'])
     path = tmp_path / 'results/ci.json'
     path.write_text('[{"name":"unit","bucket":"unrecognized"}]')
-    assert 'unknown state' in facts.gate(tmp_path)
+    assert facts.gate(tmp_path).endswith('unit unrecognized')
     path.write_text('[{"name":"unit","bucket":"fail"}]')
     (tmp_path / 'results/ci-base.json').write_text(path.read_text())
     verdict = facts.gate(tmp_path)
-    assert verdict == 'FIX: CI unit: fail'  # job names alone cannot establish the cause
+    assert verdict.startswith('PASS:') and verdict.endswith('unit fail')  # advisory, not falsely called baseline
 
 
 def test_duplicate_callback_is_not_a_new_watch_turn(tmp_path, monkeypatch):
