@@ -29,6 +29,11 @@ do any step that does not need its result, else end the turn with the wait line 
 step; never read its partial output or start it again. With several deliveries, finish the unfinished one first,
 then start the next one its run log names.
 
+For a Kanban run or batch, load `kanban.md` and recover the saved mode, board, tracking key and exact card before
+any board action. A single-card run resumes its existing specialist sessions, not role cards. Read back any
+pending progress or completion before writing it again. A legacy run keeps its existing role cards and handoffs;
+changing cpipe's default does not migrate them.
+
 **Restart.** `--restart [<step>]` redoes the run from that step (Explore when none is named), on the
 roles this run sets and with new role sessions, whoever did it before. Before a restart at Explore through Build,
 save the worktree's changes from the base as `<run dir>/restart-<n>.patch`, then put the worktree back on the base

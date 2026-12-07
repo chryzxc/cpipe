@@ -47,10 +47,12 @@ each `FIX` is a fix to the file, and the check runs again until it prints `PASS`
 word for word: never a summary of it, a merge note or a reply in your own shape, which the user cannot read the
 same way every time. With several deliveries, one status line per delivery first, then each delivery's file under
 a heading naming its issue. Its `PASS` closes the run for this chat (`cpipe:run`, After the report).
-When Needs attention has work for later, the report goes out with the board offer (Board offer below) instead.
+When Needs attention has work for later, the report goes out with the board offer (Board offer below) instead,
+except in single-card mode: leave follow-ups in the report without offering or creating another card for this run.
 
 For a standalone board-mode run, reconcile its tracking card (`kanban.md`, Tracking card) against the verified
-delivery before replying. Parallel lanes leave the batch tracking card to the parent chat.
+delivery before replying. Report a failed board write separately; don't say the card closed when it did not.
+Parallel lanes leave the batch tracking card to the parent chat.
 
 Short, and still complete: the user reads it in a minute and knows what changed, what was proven and what is
 left for them. What needs the user comes first; what went as planned is a count, not a row. Plain words,
@@ -252,9 +254,9 @@ finding worth doing, an open finding in code this change does not touch, a basel
 delivery) are offered as cards on the user's task board, so they are not lost in the chat. Not offered: what only
 the user can do (a sign-in, a setting, a profile's provider) and limits with nothing to change.
 
-Only when this chat has a clarify tool and the user's board (`hermes kanban`), and is the user's own chat: never in
-a lane (the dispatcher posts its report), or a one-shot or scheduled session (no one answers). Otherwise the
-report is the final reply, as above.
+Only when this chat has a clarify tool and the user's board (`hermes kanban`), and is the user's own chat: never
+in single-card mode, in a lane (the dispatcher posts its report), or in a one-shot or scheduled session (no one
+answers). Otherwise the report is the final reply, as above.
 
 1. **Split.** One card per piece of work that can be done and shipped alone: different files, a different cause
    or a different owner are separate cards, never one card holding two. Several rows about one fix are one card.

@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.61.4
+version: 4.62.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -124,9 +124,9 @@ PR" or "open PRs" for several issues asks for a pull request per issue, never a 
 With `--parallel` at the start of the task, or parallel asked in words (mid-run included), each issue is delivered
 in a sub-agent of this chat instead (a lane), up to four at once, one issue included, and this chat is only their
 status monitor: it starts them and posts their status and reports, and a delivery it was running becomes a lane:
-`skill_view(name='cpipe:run', file_path='parallel.md')`. In parallel board mode, each lane hands its named role
-steps to the parent chat for board dispatch. A sub-agent started from a lane's brief follows the
-same file, In a lane.
+`skill_view(name='cpipe:run', file_path='parallel.md')`. Single-card batches share one tracking card, and the
+lanes launch specialist profiles directly. Only in opt-in role-cards mode do lanes hand off role dispatch to
+the parent chat. A sub-agent started from a lane's brief follows the same file, In a lane.
 
 ## Flow
 
@@ -291,9 +291,9 @@ If the roles file exists, it names a Hermes profile for some of the roles in the
 named profiles as `skill_view(name='cpipe:run', file_path='roles.md')` describes. On the full route, applicable
 Build, QA and Review run in their own sessions, on this chat's profile and model when unnamed. Other roles
 the file does not name are done as the flow says without them. Either way, tell the user once at the start who does
-each step. With a leading `--kanban` flag or a parallel lane brief in board mode, the named profiles get their steps as cards on the user's
-kanban board (`roles.md`, On the board); without a roles file there is nothing to hand over, so say that in the
-roles line and continue. The coordinator still creates or reuses one tracking card for board mode even when
+each step. With a leading `--kanban` flag or a lane brief in board mode, load `kanban.md`: new runs track the
+delivery on one card and launch profiles directly unless `--role-cards` was explicitly selected. Resume the
+saved mode, not today's default. The coordinator creates or reuses one tracking card for board mode even when
 there are no named roles. A `--budget <tier>` at the start of the task, or `budget:` in the file, sets how hard the
 profiles reason (`roles.md`, Budget), and `--inherit` runs each profile on this chat's model for this run
 only (`roles.md`, This chat's model). A plan profile explores and plans in its own session and the builder

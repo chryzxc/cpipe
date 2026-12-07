@@ -36,7 +36,7 @@ team: skip this line.
 **Budget.** How hard the profiles reason, as the reasoning effort of every profile run: `unlimited` is `max`,
 `large` is `xhigh`, `medium` is `high`, `small` is `medium`. A `--budget <tier>` at the start of the task wins
 over `budget:` in the file. Write it in the run log and end the roles line with `· budget <tier>`. With neither,
-pass no effort: each profile reasons at its own setting. On the board, cards take no reasoning setting: say
+pass no effort: each profile reasons at its own setting. In role-cards mode, cards take no reasoning setting: say
 `budget not applied on the board`. The budget never changes this chat's own reasoning or any Hermes setting.
 
 **This chat's model.** With `--inherit` at the start of the task, or the user asking in words for the
@@ -44,7 +44,7 @@ profiles to use this chat's model for this work, every role still runs on its ow
 skills, rules and tools and in a session of its own, as the flow says, only on this chat's model, provider and
 speed (`/fast`; Run, below). It holds for this run alone: the roles file, the profiles and every Hermes setting
 stay as they are, and a later run without it uses each profile's own model again. End the roles line with
-`· on this chat's model`. On the board, a card runs on its profile's own model: say `this chat's model not
+`· on this chat's model`. In role-cards mode, a card runs on its profile's own model: say `this chat's model not
 applied on the board`.
 
 ## How the work is split
@@ -136,7 +136,7 @@ pages to learn the command line.
    `git diff` beside the run log, and compare after: a file they changed or added means the role failed. Undo only
    their edits, back to the saved state, and follow "When a role fails".
 
-2. **Run** it in the worktree, directly, or as a card when the run is on the board (below), with the launcher
+2. **Run** it in the worktree with the direct launcher unless the saved mode is role-cards (below). Use the launcher
    beside this file, in the background with a completion notification (in a `--parallel` lane, waited on instead:
    `parallel.md`, In a lane):
    `sh <skill dir>/bin/step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> [--reasoning <effort>]`
@@ -195,8 +195,9 @@ pages to learn the command line.
 
 ## On the board (`--kanban`)
 
-With `--kanban`, role steps go out as cards on the user's board: load
-`skill_view(name='cpipe:run', file_path='kanban.md')` once and follow it.
+Load `skill_view(name='cpipe:run', file_path='kanban.md')` in board mode. Single-card runs keep using the direct
+launcher above; record phase changes on the one card as described there. Only role-cards mode replaces the
+launcher for named roles with board dispatch. Neither mode changes which evidence or independent roles apply.
 
 ## What comes back is a claim
 

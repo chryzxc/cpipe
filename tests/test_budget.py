@@ -105,8 +105,9 @@ def test_continue_reuses_the_loaded_skill():
     cpipe._start(ctx, "fix the date filter")
     assert ctx.text.startswith("Load the skill cpipe:run") and cpipe.SCOPE in ctx.text
     assert "Lanes" in cpipe._start(ctx, "--parallel fix #1 and #2") and ctx.text.endswith("--parallel fix #1 and #2")
-    assert "Board:" in cpipe._start(ctx, "—kanban --parallel fix #1 and #2")
-    assert "pass --kanban to every lane" in ctx.text
+    assert "one tracking card" in cpipe._start(ctx, "—kanban --parallel fix #1 and #2")
+    assert "do not create role cards" in ctx.text
+    assert "direct profile sessions" in ctx.text
     assert ctx.text.endswith("--kanban --parallel fix #1 and #2")
     cpipe._start(ctx, "--spec add passkeys for clients")  # the spec is talked through, not run unattended
     assert ctx.text.startswith(cpipe.MARKS[0]) and "without stopping: ask me only" not in ctx.text
@@ -411,6 +412,16 @@ def test_each_mode_is_its_own_command():
     banner = ctx.commands["cpipe-kanban-parallel"]("fix #1 and #2")
     assert "Lanes" in banner and "Board:" in banner
     assert ctx.text.endswith("--kanban --parallel fix #1 and #2")
+    banner = ctx.commands["cpipe-kanban"]("--budget small deliver card t-abcd1234 on board sample")
+    assert "one tracking card" in banner and "not applied" not in banner
+    assert "direct profile sessions" in ctx.text
+    assert ctx.text.endswith("--kanban --budget small deliver card t-abcd1234 on board sample")
+    banner = ctx.commands["cpipe-kanban-cards"]("--parallel --budget small deliver two issues")
+    assert "role steps run as cards" in banner and "not applied" in banner
+    assert "role-cards mode" in ctx.text and ctx.text.endswith("--kanban --role-cards --parallel --budget small deliver two issues")
+    cpipe._start(ctx, "--kanban continue finish what remains")
+    assert ctx.text.startswith("Continue the cpipe run")
+    assert "direct profile sessions" not in ctx.text  # a new default must not switch a resumed run
     assert ctx.commands["cpipe-continue"]().startswith("**cpipe** · resuming")
     assert ctx.commands["cpipe-stop"]() == cpipe.NOT_RUNNING
     assert ctx.commands["cpipe-spec"]() == cpipe.USAGE

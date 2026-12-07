@@ -54,8 +54,9 @@ USAGE = f"""**cpipe** delivers a coding task unattended in this chat and reports
 | `/cpipe <task>` | start a run |
 | `/cpipe-spec <task>` | first work out the spec with you (choices to pick from), then it delivers on its own |
 | `/cpipe-parallel <issues>` | several issues, each in a sub-agent of this chat, reporting here |
-| `/cpipe-kanban <task>` | role steps go to your profiles as cards on your Hermes kanban board |
-| `/cpipe-kanban-parallel <issues>` | parallel issue lanes with specialist role steps on your Kanban board |
+| `/cpipe-kanban <task>` | one Kanban tracking card; specialists run in separate profile sessions |
+| `/cpipe-kanban-parallel <issues>` | parallel issue lanes sharing one Kanban tracking card |
+| `/cpipe-kanban-cards [--parallel] <task>` | opt in to separate cards for specialist steps |
 | `/cpipe-inherit <task>` | start a run whose profiles inherit this chat's model, for this run only |
 | `/cpipe-continue [<note>]` | pick up a run that stopped, at its first unfinished step (or just: continue) |
 | `/cpipe-restart [<step>]` | redo the run from that step (default: explore) on its own roles |
@@ -84,7 +85,8 @@ answer is asked as ❓ while the work goes on. Nothing is pushed unless you aske
 
 LANES = "\n- **Lanes:** each issue in a sub-agent of this chat (open it from the chat to watch), up to 4 at once"
 SPEC = "\n- **Spec:** first worked out with your plan profile, here in this chat; then the run builds on its own"
-BOARD = "\n- **Board:** role steps run as cards on your Hermes kanban board"
+BOARD = "\n- **Board:** one tracking card; specialist steps run in separate profile sessions"
+ROLE_CARDS = "\n- **Board:** role steps run as cards on your Hermes kanban board"
 
 RESUMED = """**cpipe** · resuming
 
@@ -113,8 +115,9 @@ and fixed as a follow-up."""
 COMMANDS = {
     "spec": ("--spec", "<task>", "Work out the spec with you first, then deliver it unattended"),
     "parallel": ("--parallel", "<issues>", "Deliver several issues at once, each in a sub-agent of this chat"),
-    "kanban": ("--kanban", "<task>", "Deliver a task with role steps as cards on your kanban board"),
-    "kanban-parallel": ("--kanban --parallel", "<issues>", "Deliver independent issues in parallel with role steps on your Kanban board"),
+    "kanban": ("--kanban", "<task>", "Deliver a task with one Kanban card and separate specialist sessions"),
+    "kanban-parallel": ("--kanban --parallel", "<issues>", "Deliver independent issues in parallel with one batch tracking card"),
+    "kanban-cards": ("--kanban --role-cards", "[--parallel] <task>", "Opt in to dispatching specialist steps as separate Kanban cards"),
     "inherit": ("--inherit", "<task>", "Start a run whose profiles inherit this chat's model, for this run only"),
     "continue": ("--continue", "[<note>]", "Pick up this chat's stopped cpipe run at its first unfinished step"),
     "restart": ("--restart", "[<step>]", "Redo this chat's cpipe run from a step (default: explore)"),
@@ -817,10 +820,10 @@ def _list(rules, path):
 
 
 def _flags(task):
-    """Leading --parallel, --kanban, --spec, --inherit and --budget <tier>, in any order; returns (flags, budget,
+    """Leading mode flags and --budget <tier>, in any order; returns (flags, budget,
     rest, error)."""
     flags, budget, words = set(), None, task.split()
-    while words and words[0] in ("--parallel", "--kanban", "--spec", "--inherit", "--budget"):
+    while words and words[0] in ("--parallel", "--kanban", "--role-cards", "--spec", "--inherit", "--budget"):
         flag = words.pop(0)
         if flag != "--budget":
             flags.add(flag)
@@ -864,7 +867,7 @@ def _short(text, n=100):
 
 
 # Text input often turns a typed "--" into a dash: "—restart" is still the flag.
-DASHED = re.compile(r"(?<!\S)[—–](?=(parallel|kanban|spec|inherit|budget|continue|restart|rules)\b)")
+DASHED = re.compile(r"(?<!\S)[—–](?=(parallel|kanban|role-cards|spec|inherit|budget|continue|restart|rules)\b)")
 
 
 def _start(ctx, raw):
@@ -880,6 +883,9 @@ def _start(ctx, raw):
         return _budget(rest.strip().lower())
     flags, budget, brief, error = _flags(task)
     kanban = "--kanban" in flags
+    role_cards = "--role-cards" in flags
+    if role_cards and not kanban:
+        error = "--role-cards requires --kanban."
     if error:
         return error + "\n\n" + USAGE
     if not brief:
@@ -892,8 +898,13 @@ def _start(ctx, raw):
         sid = get_session_env("HERMES_SESSION_ID") or ""
         text = (CONTINUE.format(skill=SKILL, root=_root(), version=_version(), verdict=_verdict(sid)) if resume
                 else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
-        if not resume and kanban and "--parallel" in flags:
-            text += "Parallel board mode: pass --kanban to every lane as described in parallel.md.\n\n"
+        if not resume and kanban:
+            if role_cards:
+                text += "Use role-cards mode in kanban.md. Keep it for the whole run and pass it to any lanes.\n\n"
+            else:
+                text += ("Use single-card mode in kanban.md: reuse the explicitly supplied card or create one tracking "
+                         "card, do not create role cards, and use direct profile sessions for specialist work. "
+                         "Keep that mode on resume and in every new parallel lane.\n\n")
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
             if not resume and first.lower() != "feedback" and "--parallel" not in flags and sid:
@@ -905,10 +916,10 @@ def _start(ctx, raw):
             if resume:
                 return RESUMED.format(note=f'\nYour note: "{_short(rest)}"' if rest else "")
             return STARTED.format(task=_short(brief), flow=FLOW, team=_team("--inherit" in flags),
-                                  budget=_budget_line(budget or _saved_budget(), kanban), learned=_learned(),
+                                  budget=_budget_line(budget or _saved_budget(), role_cards), learned=_learned(),
                                   rules=_rules_line(),
                                   extra=(_lanes_line() if "--parallel" in flags else "") + (SPEC if "--spec" in flags else "")
-                                  + (BOARD if kanban else ""))
+                                  + (ROLE_CARDS if role_cards else BOARD if kanban else ""))
         reason = "the chat did not accept the message"
     except Exception as exc:
         reason = str(exc) or type(exc).__name__

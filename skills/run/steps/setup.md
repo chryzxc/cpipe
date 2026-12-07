@@ -5,6 +5,8 @@ background, so whoever explores (`steps/plan.md`) starts at once and the build n
 
 ## 1. Set up
 
+For a board-mode run on an explicitly named card, load `kanban.md` and resolve the exact card before step 1.
+
 1. **Repository and base.** `git rev-parse --show-toplevel`, `git remote -v`, `git status --short --branch`, the
    default branch. A lane's brief names its repository: use that one. Otherwise, if the task names a repository,
    path or base branch, use it; if several repositories match, pick the one the conversation used. When this chat
@@ -54,8 +56,8 @@ background, so whoever explores (`steps/plan.md`) starts at once and the build n
    in a worktree an earlier run delivered (its `cpipe/` run dir is there) carries that run's instructions and
    spec lines into `now.md` too, word for word: they are still the user's, and its goal is still the goal. Then
    register the run (`cpipe:run`, Facts: `active <run dir>`) and add this step's Done when to `track.json`.
-   In board mode, create or reuse the tracking card (`kanban.md`) before role work; a lane uses the batch's
-   tracking card and does not create another. Before role work, run `python3 <skill dir>/bin/cpipe.py cost <run dir> <worktree> --start` to capture
+   In board mode, save the mode and bind the tracking card (`kanban.md`) before role work. Resolve an expressly
+   supplied card before choosing the repo; a lane never creates a tracking card. Before role work, run `python3 <skill dir>/bin/cpipe.py cost <run dir> <worktree> --start` to capture
    usage baselines. It reads counters and writes one private `usage-start.json` in the run dir; never commit it.
    If capture fails, record partial coverage and keep working; measurement is not a delivery gate.
 6. **Tidy up.** Remove this repository's finished cpipe worktrees so they do not fill the disk. A repository can

@@ -139,7 +139,7 @@ A well-defined, low-risk change uses one builder brief for exploration, planning
 - [Hermes Agent](https://hermes-agent.nousresearch.com) with plugin support (developed against 0.22).
 - `git`. The [GitHub CLI](https://cli.github.com) (`gh`) for pull requests and for tidying up merged worktrees.
 - The project's own toolchain (its package manager, test runner and build), as its CI uses it.
-- Optional: Hermes profiles for the roles, and a running kanban dispatcher for `/cpipe-kanban`.
+- Optional: Hermes profiles for the roles, and a Kanban board for `/cpipe-kanban`. Only `/cpipe-kanban-cards` needs the board dispatcher for specialist work.
 
 cpipe has no Python dependencies and needs no configuration.
 
@@ -165,8 +165,9 @@ In any Hermes chat, inside or near the repository:
 |---|---|
 | `/cpipe <task>` | Delivers the task unattended and reports back in the same chat |
 | `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to four at once, each reporting back here |
-| `/cpipe-kanban <task>` | The same, with the role steps handed to your profiles as cards on your kanban board |
-| `/cpipe-kanban-parallel <issues>` | Independent deliveries in parallel, with specialist steps dispatched through Kanban |
+| `/cpipe-kanban <task>` | One Kanban tracking card; specialist steps run in separate profile sessions |
+| `/cpipe-kanban-parallel <issues>` | Independent deliveries in parallel, sharing one batch tracking card |
+| `/cpipe-kanban-cards [--parallel] <task>` | Opt in to separate Kanban cards for specialist steps |
 | `/cpipe-inherit <task>` | The same, with every profile inheriting this chat's model and provider for this run only |
 | `/cpipe-spec <task>` | Your plan profile works out the spec with you first, its questions shown as choices to pick; then the run delivers it unattended |
 | `/cpipe-budget [<tier>\|off]` | Shows the default budget, or saves or clears it in `cpipe.yaml` |
@@ -720,14 +721,19 @@ profile on the model and provider of the chat that started the run, for that run
 profile, with its skills, rules and tools, and its own session; only the model changes, passed to each profile
 run as `-m` and `--provider`, with the chat's speed (`/fast`) as `HERMES_SERVICE_TIER` (a Hermes that does not
 read it runs the profile at its own speed). The roles file, the profiles and Hermes' settings stay as they are,
-so the next run uses each profile's own model again. Kanban cards run on their profile's own model.
+so the next run uses each profile's own model again. Only the opt-in role cards ignore `--inherit` and use their own profile's model.
 
 ### On the kanban board
 
-With `/cpipe-kanban <task>` or `/cpipe-kanban-parallel <issues>`, cpipe reuses the supplied tracking card or
-creates one for the delivery, and each handed-over step becomes a card assigned to its profile and run by the board's
-dispatcher, so the work shows on the board. A card that ends blocked, times out, or is not picked up within 10
-minutes counts as a failed role. It leaves unrelated cards alone.
+`/cpipe-kanban <task>` tracks a delivery on one card. Supply an existing card ID (and board if needed) to reuse
+it, or let cpipe create one. The card's activity shows phase changes and verified results. The configured
+profiles still work in their own sessions; rework and independent review don't create new cards. The coordinator
+resumes from the saved run and closes the card only after verifying the delivery. It doesn't take over a live
+worker or replace an existing card it can't adopt.
+
+`/cpipe-kanban-parallel <issues>` follows the same rule for a batch: its lanes share one tracking card.
+Use `/cpipe-kanban-cards [--parallel] <task>` to dispatch specialists as separate cards instead. Active runs keep
+their saved mode, including runs started before single-card tracking became the default.
 
 ### In parallel
 
@@ -943,7 +949,7 @@ cpipe/
     ├── lifecycle.md      detailed waits, steering, notifications and turn-limit recovery, loaded when needed
     ├── facts.md          helper syntax and evidence rules, loaded when needed
     ├── roles.md          handing steps to profiles
-    ├── kanban.md         --kanban: role steps as cards on the board
+    ├── kanban.md         --kanban: one tracking card; optional role cards
     ├── spec.md           the spec: your words and plan, ❓ questions, --spec, proof per line
     ├── continue.md       continue and restart of a run
     ├── learning.md       where learnings live, how they are read, written and retired
