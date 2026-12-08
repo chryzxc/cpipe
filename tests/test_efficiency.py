@@ -85,6 +85,39 @@ def test_launcher_rejects_a_missing_run_dir(tmp_path):
     assert result.returncode == 2 and 'run dir not found' in result.stderr
 
 
+def test_launcher_does_not_overwrite_or_relaunch_an_existing_round(tmp_path):
+    run = tmp_path / 'run'; run.mkdir()
+    brief = run / 'brief-plan-1.md'
+    brief.write_text('Read the callers.')
+    args = (str(run), str(tmp_path), 'plan', '1', '10', '10', 'hermes', 'chat')
+    assert launch(tmp_path, *args).returncode == 0
+    log = run / 'logs/plan-1.txt'
+    original = log.read_text()
+    brief.write_text('Same round with unrelated replacement.')
+    result = launch(tmp_path, *args)
+    assert result.returncode == 2 and 'round already recorded' in result.stderr
+    assert log.read_text() == original
+    assert 'Read the callers.' in (run / 'logs/query-plan-1.md').read_text()
+
+
+def test_board_work_uses_separate_profile_launches_under_the_same_tracker(tmp_path):
+    for lane, role, round_, profile in [(1, 'build', 1, 'builder'), (1, 'build', 2, 'builder'),
+                                        (2, 'review', 1, 'reviewer')]:
+        run = tmp_path / f'lane-{lane}'
+        run.mkdir(exist_ok=True)
+        (run / 'now.md').write_text('## Execution mode\nBoard: default\nTracking card: t_1234abcd\n')
+        (run / f'brief-{role}-{round_}.md').write_text('Check the scoped example.')
+        args = ['--resume', 'earlier-build'] if round_ == 2 else []
+        result = launch(tmp_path, str(run), str(tmp_path), role, str(round_), '10', '10', '-p', profile, *args)
+        assert result.returncode == 0, result.stdout + result.stderr
+        query = (run / 'logs' / f'query-{role}-{round_}.md').read_text()
+        assert 'Tracking card: default/t_1234abcd' in query
+        assert 'Do not create or mutate any board card' in query
+        log = (run / 'logs' / f'{role}-{round_}.txt').read_text()
+        assert f'arg: {profile}\n' in log and 'arg: chat\n' in log and 'arg: kanban\n' not in log
+        assert ('arg: earlier-build\n' in log) == bool(args)
+
+
 @pytest.mark.parametrize('role', ['plan-review', 'custom_review'])
 def test_launcher_does_not_restrict_a_users_role_names(tmp_path, role):
     run = tmp_path / 'run'; run.mkdir()
@@ -200,6 +233,39 @@ def test_the_watcher_stops_after_give_up_identical_nudges(tmp_path, monkeypatch)
     assert len(sent) == plugin.GIVE_UP
     assert 'no change in the gate or the checklist' in sent[plugin.STUCK_AT - 1]
     assert 'no change in the gate' not in sent[0]
+
+
+def test_watcher_does_not_treat_rewording_or_retry_logs_as_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin, '_run_dir', lambda _: tmp_path)
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: R1 remains open')
+    monkeypatch.setattr(plugin, '_subagent', lambda _: False)
+    sent = []
+    monkeypatch.setattr(plugin, '_queue', lambda *args: sent.append(args[-1]) or True)
+    for n in range(plugin.GIVE_UP + 2):
+        (tmp_path / 'track.json').write_text(json.dumps([{'id': 'R1', 'status': 'open',
+            'text': f'Same item, wording {n}', 'evidence': f'Still failing, phrasing {n}', 'misses': {str(n): 'same'}}]))
+        plugin._watch(None, session_id='s', turn_id=str(n), user_message='go', assistant_response='Still pending.')
+    assert len(sent) == plugin.GIVE_UP
+
+
+def test_read_only_route_needs_grounded_checklist_but_no_build(tmp_path):
+    (tmp_path / 'now.md').write_text('## Execution mode\nRoute: inspect · locate the active configuration reader\n')
+    assert facts.gate(tmp_path).startswith('FIX:')
+    item = facts.track(tmp_path, 'add', ['inspect', 'Find active configuration reader'])
+    facts.track(tmp_path, 'set', [item, 'done', 'src/config.py:22 reads the project config before defaults'])
+    assert facts.gate(tmp_path).startswith('PASS:')
+    assert facts.gate(tmp_path, before_ready=True).startswith('FIX:')
+    assert '## Run graph' not in facts.report(tmp_path)
+    facts.track(tmp_path, 'add', ['build', 'Change the config reader'])
+    assert facts.gate(tmp_path).startswith('FIX:')
+
+
+def test_bounded_edit_still_needs_check_results(tmp_path):
+    (tmp_path / 'now.md').write_text('## Execution mode\nRoute: bounded · one local edit\n')
+    item = facts.track(tmp_path, 'add', ['build', 'Verify the corrected spelling'])
+    (tmp_path / 'spec.md').write_text('# Spec\n')
+    facts.track(tmp_path, 'set', [item, 'done', 'diff reviewed'])
+    assert 'no check results' in facts.gate(tmp_path)
 
 
 def test_implemented_is_not_verified(tmp_path):

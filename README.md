@@ -139,7 +139,7 @@ A well-defined, low-risk change uses one builder brief for exploration, planning
 - [Hermes Agent](https://hermes-agent.nousresearch.com) with plugin support (developed against 0.22).
 - `git`. The [GitHub CLI](https://cli.github.com) (`gh`) for pull requests and for tidying up merged worktrees.
 - The project's own toolchain (its package manager, test runner and build), as its CI uses it.
-- Optional: Hermes profiles for the roles, and a Kanban board for `/cpipe-kanban`. Only `/cpipe-kanban-cards` needs the board dispatcher for specialist work.
+- Optional: Hermes profiles for the roles, and a Kanban board for `/cpipe-kanban`. Specialist sessions do not need the Kanban dispatcher.
 
 cpipe has no Python dependencies and needs no configuration.
 
@@ -165,9 +165,7 @@ In any Hermes chat, inside or near the repository:
 |---|---|
 | `/cpipe <task>` | Delivers the task unattended and reports back in the same chat |
 | `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to four at once, each reporting back here |
-| `/cpipe-kanban <task>` | One Kanban tracking card; specialist steps run in separate profile sessions |
-| `/cpipe-kanban-parallel <issues>` | Independent deliveries in parallel, sharing one batch tracking card |
-| `/cpipe-kanban-cards [--parallel] <task>` | Opt in to separate Kanban cards for specialist steps |
+| `/cpipe-kanban [--parallel] <task>` | One Kanban tracking card for the entire run, with separate specialist sessions under it |
 | `/cpipe-inherit <task>` | The same, with every profile inheriting this chat's model and provider for this run only |
 | `/cpipe-spec <task>` | Your plan profile works out the spec with you first, its questions shown as choices to pick; then the run delivers it unattended |
 | `/cpipe-budget [<tier>\|off]` | Shows the default budget, or saves or clears it in `cpipe.yaml` |
@@ -289,6 +287,11 @@ step.
 
 ### Loop engineering
 
+A run is meant to be fast. Past 10 role launches or 90 minutes, `rounds` prints `OVER BUDGET`: the
+coordinator stops handing rounds back and forth, finishes the smallest change the request needs itself, runs
+the checks and sends one delta review. Plans name the runtime capabilities they rely on (a database feature,
+a service) with where the project provides them, so a design is not built on something the setup lacks.
+
 The run loops until the goal is met: fix, verify, check the goal, and go round again. Only what the user alone
 may do, or what the machine cannot run, ends it early. A bound limits one approach, not the run: reaching it
 changes the approach, and an attempt that failed is never repeated. What the user alone may do is a closed list
@@ -397,8 +400,8 @@ Automated acceptance promises name their exact tests. A missing, skipped or fail
   its log when it ends, so the notification carries the reply and no reply goes to reading it.
 - **Waiting ends the turn.** While only a profile or a check is running, the chat ends its turn with one status
   line naming the latest time it ends, and the completion notification starts the next one; it never polls,
-  sleeps or lists processes. A wait past 10 minutes gets a progress tick: every 10 minutes one line on what
-  changed (the diff's size, the last test run), read from the run's own files.
+  sleeps or lists processes. Native job output or board phase changes show progress; no model wake is scheduled
+  just to relay a timer update.
 - **Deltas and resumed sessions.** The delta review and every follow-up see only the diff since the last one, and a
   QA re-run covers only the items that failed. Each role has one session per worktree: fix rounds, corrections,
   conflicts, the delta review, the next delivery and a later `/cpipe` in the same worktree resume it instead of
@@ -712,7 +715,7 @@ The budget sets how hard your profiles reason, as the reasoning effort of every 
 Save a default with `/cpipe-budget <tier>` (it writes `budget: <tier>` in `cpipe.yaml`) and clear it with
 `/cpipe-budget off`. Without a budget, each profile
 reasons at its own setting. The budget only applies to the profile runs cpipe starts: your chat keeps its own
-reasoning setting, no Hermes setting changes, and kanban cards take no reasoning setting.
+reasoning setting and no Hermes setting changes.
 
 ### Inherit the chat's model
 
@@ -721,19 +724,16 @@ profile on the model and provider of the chat that started the run, for that run
 profile, with its skills, rules and tools, and its own session; only the model changes, passed to each profile
 run as `-m` and `--provider`, with the chat's speed (`/fast`) as `HERMES_SERVICE_TIER` (a Hermes that does not
 read it runs the profile at its own speed). The roles file, the profiles and Hermes' settings stay as they are,
-so the next run uses each profile's own model again. Only the opt-in role cards ignore `--inherit` and use their own profile's model.
+so the next run uses each profile's own model again.
 
 ### On the kanban board
 
-`/cpipe-kanban <task>` tracks a delivery on one card. Supply an existing card ID (and board if needed) to reuse
-it, or let cpipe create one. The card's activity shows phase changes and verified results. The configured
-profiles still work in their own sessions; rework and independent review don't create new cards. The coordinator
-resumes from the saved run and closes the card only after verifying the delivery. It doesn't take over a live
-worker or replace an existing card it can't adopt.
-
-`/cpipe-kanban-parallel <issues>` follows the same rule for a batch: its lanes share one tracking card.
-Use `/cpipe-kanban-cards [--parallel] <task>` to dispatch specialists as separate cards instead. Active runs keep
-their saved mode, including runs started before single-card tracking became the default.
+`/cpipe-kanban <task>` is the only Kanban command. Pass an existing card ID (and board if needed) to reuse it,
+or cpipe creates one tracker. The configured specialists run in separate profile sessions under that card;
+the coordinator posts phase changes and verified results there. Each role, review and retry shares the same
+tracker. `/cpipe-kanban --parallel <issues>` also uses that one tracker across all lanes. The coordinator
+resumes the exact card and closes it only when the requested delivery is verified. It does not take over a
+live worker or replace an existing card it cannot adopt.
 
 ### In parallel
 
@@ -945,11 +945,13 @@ cpipe/
 ├── __init__.py           registers cpipe:run, /cpipe, the mid-run reminder and the pinned rules
 ├── AGENTS.md             rules for changing cpipe
 └── skills/run/
-    ├── SKILL.md          the flow, unattended rules, run log, limits, guard rails
+    ├── SKILL.md          small entry point, authority, scope-based routing
+    ├── lightweight.md    read-only inspection and bounded edits
+    ├── delivery.md       full flow, run log, limits and guard rails
     ├── lifecycle.md      detailed waits, steering, notifications and turn-limit recovery, loaded when needed
     ├── facts.md          helper syntax and evidence rules, loaded when needed
     ├── roles.md          handing steps to profiles
-    ├── kanban.md         --kanban: one tracking card; optional role cards
+    ├── kanban.md         one tracking card, separate specialist sessions
     ├── spec.md           the spec: your words and plan, ❓ questions, --spec, proof per line
     ├── continue.md       continue and restart of a run
     ├── learning.md       where learnings live, how they are read, written and retired
@@ -960,7 +962,6 @@ cpipe/
     ├── bin/step.sh       runs one role session from its brief, under the time limit
     ├── bin/check.sh      captures a check's log and returns its real exit status
     ├── bin/limit.pl      the time limit and low priority of every background job
-    ├── bin/tick.sh       the progress tick of a long wait
     ├── run-graph.html    page template that draws the run graph
     ├── guides/ui.md      how a screen looks, when you have no UI design skill
     ├── steps/            one file per step, loaded when the run reaches it
@@ -1018,7 +1019,7 @@ Any. It uses the project's own install, test, lint, typecheck and build commands
 instructions and CI workflow.
 
 **Do I need profiles?**
-No. Without `cpipe.yaml`, the full route uses fresh sessions on the chat's model; contained styling stays in the
+No. Without `cpipe.yaml`, the full route uses fresh sessions on the chat's model; bounded edits stay in the
 chat. A profile lets a different model or setup take a role. A review profile separates the reviewer from the builder. A
 plan profile lets planning run on a different model from building.
 

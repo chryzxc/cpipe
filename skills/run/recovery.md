@@ -2,6 +2,9 @@
 
 ## Limits
 
+These recovery rules never apply to an explicitly provider-refused action. Keep the affected criterion open;
+do not retry, rephrase or reroute the action. Work on unrelated permitted criteria (`roles.md`, When a role fails).
+
 Count failed attempts against the **same observable example**, not the number of briefs for the whole task.
 After each distinct failed fix, `track <run dir> miss <item-id> <attempt-id> "<observed result>"`. Repeated notifications for the same attempt use the same ID. Reference the item ID in the follow-up. After two misses, trace the real entry point and test a different explanation before editing again. Do not relaunch an unchanged brief. Independent examples and scope added by the user do not count as retries. A read-only investigation may finish with an inconclusive result and no code; never manufacture a fix to complete the flow.
 
@@ -11,11 +14,24 @@ cannot run ends a loop early. The limits below keep one approach from grinding, 
 reaching one means change the approach and loop again, not report. Each round changes something; an attempt
 that already failed is never repeated.
 
+**Speed budget.** A run is meant to be fast. When `rounds` prints `OVER BUDGET` (more than 10 role launches,
+or 90 minutes from the first launch to the latest), handing work back and forth has stopped paying: brief no
+new build, plan, QA or full review round. Cut to the smallest change the user's words need (findings that do
+not trace to them go to the report), make it in this chat, run the required local checks, and send one delta
+review of the final diff to the reviewer who already reviewed it. That review's findings are fixed in this chat
+and their checks rerun; only a finding that traces to the user's words or a regression of this change reopens
+anything. Independent review and the honesty rules still hold; the budget removes rounds, never a required
+gate or a check.
+
 - A failing check: three fix attempts, each from a Cause line (`steps/build.md`, Root cause) with a different idea;
   then write the Cause again from scratch and change the approach (another design, the builder on another profile,
   the fix in this chat) and loop again.
-- QA: a fix round for its failures and a re-run of the items that failed, as many rounds as it takes, each with a
-  different idea after the third.
+- QA: a fix round for failed criteria and a rerun only of affected checks. Before any additional QA, build,
+  plan or review handoff, reconcile the last result, original criterion, frozen revision and actual evidence
+  (`roles.md`, Retry line). A fresh round number, restated prompt or changed role profile is not progress.
+  Continue with the smallest materially different verification route, fix or diagnostic. An independent gate
+  remains open until its exact uncovered proof arrives; never replace it with self-review, a skipped check,
+  or a new attempt at a provider-refused action.
 - Review: one full review and a delta for fixes. If a later edit changes behavior (including a conflict or cleanup),
   resume the same reviewer on just that delta and repeat affected QA. Mechanical edits need neither. This targeted
   check is the exception to the normal round caps below; never reopen unrelated findings.

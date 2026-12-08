@@ -12,11 +12,9 @@ authentication, permissions, payments, data deletion or migrations, the `securit
 parallel, with the security brief below: it does not repeat the full review. Findings both report are high
 confidence. Never hand a review to a subagent.
 
-A review always happens. If a profile fails or runs out of time, run it once more. Without a review profile it runs
-on this chat's own profile and model in a session of its own (`roles.md`). If every session fails, start a fresh
-review yourself: read only the brief below and the diff, not your earlier reasoning, and note in the run log that
-the review was not independent, with each attempt's error (`roles.md`, When a role fails). Never leave a review for
-the user.
+Review is required. For technical failures use `roles.md`, When a role fails, preserving independence. An
+explicit provider safety refusal is not a technical failure. Leave the affected criterion unverified; do not
+retry or reroute it, and continue reviews and checks independent of the refused action.
 
 Give the reviewer only what it needs, not your reasoning:
 
@@ -67,8 +65,8 @@ Review against:
   (contracts, data and state, roles and environments, failure paths, concurrency, resources, performance,
   user-facing states, anything else).
   Then report each risk the plan did not cover, or covered without a real check.
-- Security: access control for each role and for another user's records (forged ids, fields or query
-  parameters), injection, secrets, unsafe input handling.
+- Security: trace server-side role and record ownership checks, input validation and secret handling. Review
+  which controls protect against untrusted values and cite the implementation or existing regression evidence.
 - Concurrency and resources: for each shared write, what two at once do (lost updates, duplicates, a
   check-then-write gap); for each connection, transaction, file, listener, timer or subscription the diff opens,
   where it closes on success and on error; anything that grows without a bound (caches, maps, queues, retries).
@@ -97,15 +95,14 @@ The security reviewer gets the same brief up to `Plan:`, then only these items, 
 the same things twice:
 
 ```
-Review against:
-- Access: for each role, the owner and a stranger, signed out, and another tenant: what each can read, change
-  or delete before and after (`git show <base>:<path>` for before), through every entrance in the plan's flow
-  map, with forged ids, fields and query parameters. Each difference the goal does not ask for, and each guard
-  the diff adds whose conditions differ from the side that held it before.
+Review the diff and existing evidence; do not probe a running system. Check:
+- Access: compare the expected allow/deny behavior for each role, record owner, other users, signed-out users
+  and other tenants (`git show <base>:<path>` for before). Trace every changed entry point to its server-side
+  authorization and scope checks. Report unintended changes or inconsistent guard conditions.
 - Input and output: injection (queries, commands, paths, templates, HTML), unsafe parsing, open redirects, data
   of another user or tenant in a response, log or error message.
 - Secrets and trust: credentials or tokens in code, logs or the client; checks only the client enforces.
-- Concurrent writes: a check-then-write gap or a repeated request that gets past a guard.
+- Concurrent writes: check whether guards remain valid during concurrent or repeated operations.
 ```
 
 ## 2. Sort the findings

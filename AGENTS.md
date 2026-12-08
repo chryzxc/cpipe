@@ -3,7 +3,7 @@
 cpipe is a general-purpose Hermes plugin made of skills. Other people run it with their own profiles, tools,
 models and repositories.
 
-- **Skills drive the flow.** The model runs every step from `skills/run`: the flow in `SKILL.md`, each step in
+- **Skills drive the flow.** The model runs every step from `skills/run`: the entry and routing in `SKILL.md`, the full flow in `delivery.md`, each step in
   `steps/`. `__init__.py` only registers that one skill, the `/cpipe` command, the mid-run reminder and the run's
   rules pinned in the system prompt (it renders text and decides nothing). `bin/cpipe.py` only reads files and
   prints facts and verdicts. Do not add code that decides the next step, calls a model, or stops a run; change the

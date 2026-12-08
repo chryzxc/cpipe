@@ -106,7 +106,7 @@ def test_continue_reuses_the_loaded_skill():
     assert ctx.text.startswith("Load the skill cpipe:run") and cpipe.SCOPE in ctx.text
     assert "Lanes" in cpipe._start(ctx, "--parallel fix #1 and #2") and ctx.text.endswith("--parallel fix #1 and #2")
     assert "one tracking card" in cpipe._start(ctx, "—kanban --parallel fix #1 and #2")
-    assert "do not create role cards" in ctx.text
+    assert "do not create role cards" in ctx.text.lower()
     assert "direct profile sessions" in ctx.text
     assert ctx.text.endswith("--kanban --parallel fix #1 and #2")
     cpipe._start(ctx, "--spec add passkeys for clients")  # the spec is talked through, not run unattended
@@ -226,7 +226,7 @@ def test_wait_guard_requires_the_recorded_waking_process(tmp_path, monkeypatch):
     assert len(notices) == 1 and "saved exit status" in notices[0]
 
 
-def test_only_the_delegated_lane_with_a_request_can_yield(tmp_path, monkeypatch):
+def test_lane_cannot_yield_to_create_a_role_card_even_with_a_legacy_request(tmp_path, monkeypatch):
     run = tmp_path / "run"
     run.mkdir()
     lane = tmp_path / "cpipe" / "lanes" / "batch" / "1"
@@ -242,7 +242,7 @@ def test_only_the_delegated_lane_with_a_request_can_yield(tmp_path, monkeypatch)
     assert cpipe._unfinished("lane", reply)["action"] == "continue"
     (lane / "board-request.md").write_text("Create the plan card")
     assert cpipe._unfinished("other", reply)["action"] == "continue"
-    assert cpipe._unfinished("lane", reply) is None
+    assert cpipe._unfinished("lane", reply)["action"] == "continue"
 
 
 
@@ -409,16 +409,18 @@ def test_each_mode_is_its_own_command():
     assert {f"cpipe-{name}" for name in cpipe.COMMANDS} | {"cpipe"} == set(ctx.commands)
     assert "Spec" in ctx.commands["cpipe-spec"]("fix it") and ctx.text.endswith("--spec fix it")
     assert "Lanes" in ctx.commands["cpipe-parallel"]("fix #1 and #2")
-    banner = ctx.commands["cpipe-kanban-parallel"]("fix #1 and #2")
+    assert {name for name in ctx.commands if name.startswith("cpipe-kanban")} == {"cpipe-kanban"}
+    banner = ctx.commands["cpipe-kanban"]("--parallel fix #1 and #2")
     assert "Lanes" in banner and "Board:" in banner
     assert ctx.text.endswith("--kanban --parallel fix #1 and #2")
     banner = ctx.commands["cpipe-kanban"]("--budget small deliver card t-abcd1234 on board sample")
     assert "one tracking card" in banner and "not applied" not in banner
     assert "direct profile sessions" in ctx.text
     assert ctx.text.endswith("--kanban --budget small deliver card t-abcd1234 on board sample")
-    banner = ctx.commands["cpipe-kanban-cards"]("--parallel --budget small deliver two issues")
-    assert "role steps run as cards" in banner and "not applied" in banner
-    assert "role-cards mode" in ctx.text and ctx.text.endswith("--kanban --role-cards --parallel --budget small deliver two issues")
+    previous = ctx.text
+    retired = ctx.commands["cpipe-kanban"]("--role-cards deliver two issues")
+    assert "one tracking card" in retired and "no longer supported" in retired
+    assert ctx.text == previous  # a removed flag must never launch a worker or start a run
     cpipe._start(ctx, "--kanban continue finish what remains")
     assert ctx.text.startswith("Continue the cpipe run")
     assert "direct profile sessions" not in ctx.text  # a new default must not switch a resumed run

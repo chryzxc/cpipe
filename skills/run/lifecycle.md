@@ -89,15 +89,10 @@ process tool. Whatever you wait on ends on its own: every install, build, test a
 yourself, runs under `limit.pl` (`steps/setup.md`, Time limit), so a hang still ends it, its notification still
 comes and it never slows the user's machine.
 
-**Progress while waiting.** A wait that can last past 10 minutes (a profile, the build) gets a tick beside it:
-`sh <skill dir>/bin/tick.sh <run dir> <worktree>` in the background with a completion notification
-(`steps/setup.md`, Progress tick). It sleeps 10 minutes, then prints what changed: the diff's size and the newest
-logs with their last line. When it wakes the run and the work still runs, post one line from its output alone,
-read nothing else, and start the next tick in the same reply:
-`⏳ <n>/11 <Step> · <m> min in · <what changed> · done by <clock time>`, the change such as
-`4 files changed (+180 −12), 71 tests pass` or `the suite's log silent for 9 min`. One tick runs
-at a time, whatever it watches. Once nothing long runs, stop it with your process tool in the same reply as your
-next tool call; a tick that arrives with nothing running gets no line and no next tick.
+**Progress while waiting.** Use native job output, the tracking card’s meaningful phase changes, or the
+host’s progress display. Do not start a timer, cron or model turn to relay an elapsed-time update. A legacy
+tick notification arriving after an upgrade is not a new completion and never schedules another tick. Keep the
+one wake tied to the actual result, terminal failure or deadline, even if the host cannot display progress.
 
 **Turn limits.** A turn has a cap on replies that call tools, so a long run can end its turn mid-step. Spend
 replies, not calls: put independent tool calls (reads, ready checks to start) together in one reply. A batch may
@@ -107,7 +102,7 @@ facts and bookkeeping run in the foreground, without a background job and its co
 runs in the background with a completion notification: when a turn ends early, the
 next notification starts a new turn and the run picks up there. A turn that ends with nothing running has no
 notification to resume it, so start the next long piece of work before a stretch of short steps. Do not start a
-timer or look for a tool to make one; the progress tick is the only one. When the cap ends the turn (a message
+timer or look for a tool to make one. When the cap ends the turn (a message
 asks for a final summary without tools), the final reply is this pause message and nothing else:
 
 ```

@@ -43,7 +43,7 @@ MARKS = (START[:30], CONTINUE[:30])  # how the chat's run messages start
 # Budget tier -> reasoning effort of every profile run (passed as `hermes chat --reasoning`).
 BUDGETS = {"unlimited": "max", "large": "xhigh", "medium": "high", "small": "medium"}
 
-FLOW = "plan → tests → build → verify → QA + review → commit"
+FLOW = "Confirm scope → inspect or implement → verify → report"
 
 USAGE = f"""**cpipe** delivers a coding task unattended in this chat and reports back here.
 
@@ -54,9 +54,7 @@ USAGE = f"""**cpipe** delivers a coding task unattended in this chat and reports
 | `/cpipe <task>` | start a run |
 | `/cpipe-spec <task>` | first work out the spec with you (choices to pick from), then it delivers on its own |
 | `/cpipe-parallel <issues>` | several issues, each in a sub-agent of this chat, reporting here |
-| `/cpipe-kanban <task>` | one Kanban tracking card; specialists run in separate profile sessions |
-| `/cpipe-kanban-parallel <issues>` | parallel issue lanes sharing one Kanban tracking card |
-| `/cpipe-kanban-cards [--parallel] <task>` | opt in to separate cards for specialist steps |
+| `/cpipe-kanban [--parallel] <task>` | one Kanban tracking card for the entire run; specialists work in separate profile sessions under it |
 | `/cpipe-inherit <task>` | start a run whose profiles inherit this chat's model, for this run only |
 | `/cpipe-continue [<note>]` | pick up a run that stopped, at its first unfinished step (or just: continue) |
 | `/cpipe-restart [<step>]` | redo the run from that step (default: explore) on its own roles |
@@ -72,6 +70,8 @@ STARTED = """**cpipe** · {task}
 
 {flow}
 
+Available profiles (only applicable roles are used):
+
 {team}
 
 - **Budget:** {budget}
@@ -85,8 +85,8 @@ answer is asked as ❓ while the work goes on. Nothing is pushed unless you aske
 
 LANES = "\n- **Lanes:** each issue in a sub-agent of this chat (open it from the chat to watch), up to 4 at once"
 SPEC = "\n- **Spec:** first worked out with your plan profile, here in this chat; then the run builds on its own"
-BOARD = "\n- **Board:** one tracking card; specialist steps run in separate profile sessions"
-ROLE_CARDS = "\n- **Board:** role steps run as cards on your Hermes kanban board"
+BOARD = "\n- **Board:** one tracking card; any specialist work runs in separate profile sessions"
+
 
 RESUMED = """**cpipe** · resuming
 
@@ -115,9 +115,7 @@ and fixed as a follow-up."""
 COMMANDS = {
     "spec": ("--spec", "<task>", "Work out the spec with you first, then deliver it unattended"),
     "parallel": ("--parallel", "<issues>", "Deliver several issues at once, each in a sub-agent of this chat"),
-    "kanban": ("--kanban", "<task>", "Deliver a task with one Kanban card and separate specialist sessions"),
-    "kanban-parallel": ("--kanban --parallel", "<issues>", "Deliver independent issues in parallel with one batch tracking card"),
-    "kanban-cards": ("--kanban --role-cards", "[--parallel] <task>", "Opt in to dispatching specialist steps as separate Kanban cards"),
+    "kanban": ("--kanban", "[--parallel] <task>", "Track the entire delivery on one Kanban card with separate specialist sessions"),
     "inherit": ("--inherit", "<task>", "Start a run whose profiles inherit this chat's model, for this run only"),
     "continue": ("--continue", "[<note>]", "Pick up this chat's stopped cpipe run at its first unfinished step"),
     "restart": ("--restart", "[<step>]", "Redo this chat's cpipe run from a step (default: explore)"),
@@ -434,13 +432,7 @@ def _unfinished(session_id="", final_response="", **_):
         reply = _text(final_response).lstrip()
         if _provider_pause(run):
             return None
-        if reply.startswith("Board handoff ready") and _subagent(session_id):
-            for request in (_root() / "cpipe" / "lanes").glob("*/*/board-request.md"):
-                lane = request.parent
-                if ((lane / "session").is_file() and (lane / "session").read_text().strip() == session_id
-                        and (lane / "run").is_file() and (lane / "run").read_text().strip() == str(run)
-                        and request.read_text().strip()):
-                    return None  # the completed delegation wakes the parent to handle the request
+
         if reply.startswith("⏳"):
             ids = _wake_ids(run, reply)
             if ids:
@@ -494,7 +486,7 @@ def _nudge(reply, verdict):
 
 
 def _progress(run, verdict, seen):
-    """Propose a recovery count; only a queued continuation spends it. Reply wording is not progress."""
+    """Only a gate transition or newly settled work refreshes the unchanged-wake allowance."""
     import hashlib
     try:
         previous = seen.read_text().split()
@@ -504,11 +496,13 @@ def _progress(run, verdict, seen):
     except (OSError, ValueError):
         last, count, prior_track = "", 0, ""
     try:
-        track = json.dumps(json.loads((run / "track.json").read_text()), sort_keys=True) if run else ""
+        items = json.loads((run / "track.json").read_text()) if run else []
+        track = json.dumps(sorted((item["id"], item["status"]) for item in items
+                                  if item.get("status") in ("done", "user", "not-verified", "skip")))
         track_hash = hashlib.sha1(track.encode()).hexdigest()
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         track_hash = prior_track or hashlib.sha1(b"").hexdigest()
-    mark = hashlib.sha1(f"{verdict}\n{track_hash}".encode()).hexdigest()
+    mark = hashlib.sha1(f"{verdict.split(':', 1)[0]}\n{track_hash}".encode()).hexdigest()
     n = count + 1 if last == mark else 1
     return n, f"{mark} {n} {track_hash}"
 
@@ -677,9 +671,7 @@ def _saved_budget():
     return found.group(1) if found and found.group(1) in BUDGETS else None
 
 
-def _budget_line(tier, kanban):
-    if kanban:
-        return "not applied on the board (cards take no reasoning setting)"
+def _budget_line(tier):
     if not tier:
         return "each profile's own setting · `/cpipe-budget <tier>` sets one"
     return f"{tier} · every profile reasons at {BUDGETS[tier]}"
@@ -688,7 +680,7 @@ def _budget_line(tier, kanban):
 def _budget(arg):
     tiers = ", ".join(BUDGETS)
     if not arg:
-        return f"**cpipe budget** · {_budget_line(_saved_budget(), False)}\n\nSet it: `/cpipe-budget <{tiers}|off>`"
+        return f"**cpipe budget** · {_budget_line(_saved_budget())}\n\nSet it: `/cpipe-budget <{tiers}|off>`"
     path = _config()
     try:
         text = path.read_text()
@@ -703,7 +695,7 @@ def _budget(arg):
         path.write_text(text)
     except OSError as exc:
         return f"cpipe could not write {path}: {exc}"
-    return (f"**cpipe budget** · {_budget_line(arg if arg != 'off' else None, False)}\n\n"
+    return (f"**cpipe budget** · {_budget_line(arg if arg != 'off' else None)}\n\n"
             "Saved in cpipe.yaml for every run.")
 
 
@@ -825,6 +817,8 @@ def _flags(task):
     flags, budget, words = set(), None, task.split()
     while words and words[0] in ("--parallel", "--kanban", "--role-cards", "--spec", "--inherit", "--budget"):
         flag = words.pop(0)
+        if flag == "--role-cards":
+            return flags, budget, "", "--role-cards is no longer supported. /cpipe-kanban uses one tracking card."
         if flag != "--budget":
             flags.add(flag)
         elif words and words[0] in BUDGETS:
@@ -883,9 +877,6 @@ def _start(ctx, raw):
         return _budget(rest.strip().lower())
     flags, budget, brief, error = _flags(task)
     kanban = "--kanban" in flags
-    role_cards = "--role-cards" in flags
-    if role_cards and not kanban:
-        error = "--role-cards requires --kanban."
     if error:
         return error + "\n\n" + USAGE
     if not brief:
@@ -899,12 +890,9 @@ def _start(ctx, raw):
         text = (CONTINUE.format(skill=SKILL, root=_root(), version=_version(), verdict=_verdict(sid)) if resume
                 else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
         if not resume and kanban:
-            if role_cards:
-                text += "Use role-cards mode in kanban.md. Keep it for the whole run and pass it to any lanes.\n\n"
-            else:
-                text += ("Use single-card mode in kanban.md: reuse the explicitly supplied card or create one tracking "
-                         "card, do not create role cards, and use direct profile sessions for specialist work. "
-                         "Keep that mode on resume and in every new parallel lane.\n\n")
+            text += ("Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
+                     "run, including parallel lanes. Do not create role cards; spawn specialists through direct profile sessions "
+                     "under that card. Only the coordinator updates the card.\n\n")
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
             if not resume and first.lower() != "feedback" and "--parallel" not in flags and sid:
@@ -916,10 +904,10 @@ def _start(ctx, raw):
             if resume:
                 return RESUMED.format(note=f'\nYour note: "{_short(rest)}"' if rest else "")
             return STARTED.format(task=_short(brief), flow=FLOW, team=_team("--inherit" in flags),
-                                  budget=_budget_line(budget or _saved_budget(), role_cards), learned=_learned(),
+                                  budget=_budget_line(budget or _saved_budget()), learned=_learned(),
                                   rules=_rules_line(),
                                   extra=(_lanes_line() if "--parallel" in flags else "") + (SPEC if "--spec" in flags else "")
-                                  + (ROLE_CARDS if role_cards else BOARD if kanban else ""))
+                                  + (BOARD if kanban else ""))
         reason = "the chat did not accept the message"
     except Exception as exc:
         reason = str(exc) or type(exc).__name__

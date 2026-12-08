@@ -1,10 +1,10 @@
 # cpipe: roles
 
 On the full route, applicable Build, QA and Review run in separate sessions: on the profile the roles file names,
-else on this chat's own profile and model (Run, below). On the contained styling route, the configured builder
+else on this chat's own profile and model (Run, below). On the bounded route (`lightweight.md`), the configured builder
 (or this chat if none) owns the combined brief, including rendered QA and Clean. The chat still owns Verify and
 Report. Apply the routing and escalation criteria in `SKILL.md` before briefing any role.
-For the low-risk full-route exception in `SKILL.md`, brief the builder once instead of starting a plan session; the independent roles keep their normal assignments.
+For the low-risk full-route exception in `delivery.md`, brief the builder once instead of starting a plan session; the independent roles keep their normal assignments.
 Plan, design, security and explore get a session only when the roles file names a profile for them.
 
 ## The roles file
@@ -36,16 +36,15 @@ team: skip this line.
 **Budget.** How hard the profiles reason, as the reasoning effort of every profile run: `unlimited` is `max`,
 `large` is `xhigh`, `medium` is `high`, `small` is `medium`. A `--budget <tier>` at the start of the task wins
 over `budget:` in the file. Write it in the run log and end the roles line with `· budget <tier>`. With neither,
-pass no effort: each profile reasons at its own setting. In role-cards mode, cards take no reasoning setting: say
-`budget not applied on the board`. The budget never changes this chat's own reasoning or any Hermes setting.
+pass no effort: each profile reasons at its own setting. The budget never changes this chat's own reasoning
+or any Hermes setting.
 
 **This chat's model.** With `--inherit` at the start of the task, or the user asking in words for the
 profiles to use this chat's model for this work, every role still runs on its own profile, with that profile's
 skills, rules and tools and in a session of its own, as the flow says, only on this chat's model, provider and
 speed (`/fast`; Run, below). It holds for this run alone: the roles file, the profiles and every Hermes setting
 stay as they are, and a later run without it uses each profile's own model again. End the roles line with
-`· on this chat's model`. In role-cards mode, a card runs on its profile's own model: say `this chat's model not
-applied on the board`.
+`· on this chat's model`.
 
 ## How the work is split
 
@@ -92,6 +91,12 @@ pages to learn the command line.
    everything the role needs now: a profile cannot receive anything later, so start it only once its inputs are
    ready, and never tell it to wait for a result or that something will be provided.
 
+   Add one `Retry: <checklist IDs separated by spaces> | <frozen revision or diff identity> | <specific check or evidence>`
+   line for the work the role will cover, including the initial handoff. Use stable checklist IDs and name the
+   differentiating command, fixture, failing example, or result, not an attempt counter or a rephrasing. For
+   multiple distinct checks, add one line per check. Before another direct or card launch, reconcile the last
+   result and use `recovery.md`: the same scope, revision and evidence does not earn another handoff.
+
    Then the role's part:
    - **plan:** the request, the worktree, the base commit, the check commands from set up, the path
      `<run dir>/plan.md` to write the plan to, and the design note's path when there is one. Ask it to follow
@@ -136,7 +141,7 @@ pages to learn the command line.
    `git diff` beside the run log, and compare after: a file they changed or added means the role failed. Undo only
    their edits, back to the saved state, and follow "When a role fails".
 
-2. **Run** it in the worktree with the direct launcher unless the saved mode is role-cards (below). Use the launcher
+2. **Run** it in the worktree with the direct launcher. Use the launcher
    beside this file, in the background with a completion notification (in a `--parallel` lane, waited on instead:
    `parallel.md`, In a lane):
    `sh <skill dir>/bin/step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> [--reasoning <effort>]`
@@ -195,9 +200,10 @@ pages to learn the command line.
 
 ## On the board (`--kanban`)
 
-Load `skill_view(name='cpipe:run', file_path='kanban.md')` in board mode. Single-card runs keep using the direct
-launcher above; record phase changes on the one card as described there. Only role-cards mode replaces the
-launcher for named roles with board dispatch. Neither mode changes which evidence or independent roles apply.
+Load `skill_view(name='cpipe:run', file_path='kanban.md')` for board-tracked work. Spawn specialists using the
+same direct launcher. The brief gets the tracker binding from `now.md`; the coordinator verifies ownership and
+posts updates to that exact card. The specialist never creates, claims, or updates cards. Board tracking does
+not change required evidence or independent reviews.
 
 ## What comes back is a claim
 
@@ -216,6 +222,15 @@ The checks decide, not a reply, and with a build profile you check without readi
   decide with the user's instructions.
 
 ## When a role fails
+
+First separate an explicit provider safety refusal from a timeout or launch error, even if the role command
+exited successfully. A local tool approval prompt, a denied or timed-out approval, or a command the host blocked
+is not a provider refusal: it is a technical failure. Resume the same session with a delta brief that uses the
+project's own commands instead of the blocked one (no inline scripts), or do that step in this chat.
+For a provider refusal, record the refused action and affected criterion as unverified. Never resend it with a
+shorter brief, resume it in a different session, or hand it to another profile, model or tool. Continue only
+work independent of the refusal. If only the refusal and its dependent steps remain, use the saved pause in
+`continue.md`. The launch and fallback rules below apply to technical failures only.
 
 First distinguish delivery from execution. A session id in the log proves a session started, not that the task
 completed: its outcome may be unknown. Resume it with a delta brief, never send the whole task into a second

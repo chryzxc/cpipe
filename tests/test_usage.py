@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -183,6 +184,66 @@ def test_unknown_log_membership_is_not_silently_omitted(usage):
     (run / 'logs' / 'build-1.txt').write_text('session_id: worker\nexit 0\n')
     assert 'identity' in facts.cost(run, tree).lower()
     db.close()
+
+
+def test_normal_check_logs_do_not_downgrade_usage_coverage(usage):
+    _, tree, run, store, session, row, _ = usage
+    with store() as db:
+        session(db, 'chat'); row(db, 'chat')
+        (run / 'logs' / 'verify.txt').write_text('3 tests passed\n')
+        (run / 'logs' / 'baseline-build.txt').write_text('build complete\n')
+        (run / 'logs' / 'qa-1.txt').write_text('3 tests passed\nexit 0\n')
+        facts.cost(run, tree, start=True)
+        assert 'Coverage: measured deltas' in facts.cost(run, tree)
+
+
+def test_distinct_default_stores_do_not_overwrite_each_other(usage, monkeypatch):
+    root, tree, run, store, session, row, _ = usage
+    main = store(); session(main, 'chat'); row(main, 'chat')
+    other = store('alternate'); session(other, 'other-chat'); row(other, 'other-chat'); other.close()
+    (root / 'profiles' / 'alternate').rename(root / 'profiles' / 'default')
+    facts.cost(run, tree, start=True)
+    with sqlite3.connect(root / 'profiles' / 'default' / 'state.db') as other:
+        monkeypatch.setenv('HERMES_HOME', str(root / 'profiles' / 'default'))
+        monkeypatch.setenv('HERMES_SESSION_ID', 'other-chat')
+        facts.cost(run, tree, start=True)
+        main.execute('UPDATE session_model_usage SET input_tokens=111'); main.commit()
+        other.execute('UPDATE session_model_usage SET input_tokens=120'); other.commit()
+        assert cells(facts.cost(run, tree), '**Total**')[0][4] == '31'
+
+
+def test_final_receipt_freezes_attribution_and_followup_starts_new_window(usage):
+    _, tree, run, store, session, row, _ = usage
+    with store() as db:
+        session(db, 'chat'); row(db, 'chat')
+        facts.cost(run, tree, start=True)
+        db.execute('UPDATE session_model_usage SET input_tokens=110'); db.commit()
+        receipt = facts.cost(run, tree, final=True)
+        assert cells(receipt, '**Total**')[0][4] == '10'
+        db.execute('UPDATE session_model_usage SET input_tokens=130'); db.commit()
+        assert facts.cost(run, tree) == facts.cost(run, tree, final=True) == receipt
+        facts.cost(run, tree, start=True, reopen=True)
+        db.execute('UPDATE session_model_usage SET input_tokens=138'); db.commit()
+        assert cells(facts.cost(run, tree), '**Total**')[0][4] == '8'
+        assert len(list(run.glob('usage-final-*.json'))) == 1
+
+
+def test_checked_inspection_report_retains_frozen_receipt(usage):
+    _, tree, run, store, session, row, _ = usage
+    with store() as db:
+        session(db, 'chat'); row(db, 'chat')
+        (run / 'now.md').write_text('## Execution mode\nRoute: inspect · read source only\n')
+        ident = facts.track(run, 'add', ['inspect', 'Locate the config owner'])
+        facts.track(run, 'set', [ident, 'done', 'config.py:9 at revision abc123'])
+        facts.cost(run, tree, start=True)
+        db.execute('UPDATE session_model_usage SET input_tokens=140'); db.commit()
+        frozen = facts.cost(run, tree, final=True)
+        report = re.sub(r'<[^<>\n]+>', 'filled', facts.report(run))
+        (run / 'report.md').write_text(report.replace('40 |', '41 |'))
+        assert 'frozen usage receipt' in facts.check_report(run, close=False)
+        assert frozen in report
+        (run / 'report.md').write_text(report)
+        assert facts.check_report(run, close=False).startswith('PASS:')
 
 
 def test_cost_cli_and_worktree_guard(usage):

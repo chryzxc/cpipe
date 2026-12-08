@@ -96,7 +96,7 @@ Risk: <blast radius> · Rollback: <how> · Confidence: <what it rests on; the we
 
 ## Cost
 Time: <minutes> min
-<the table `cost` prints, each Who with its steps>
+<the frozen usage receipt>
 
 Details: <one line>
 ```
@@ -195,13 +195,15 @@ only one sensible way.
 one, else the flow chart.
 
 **Cost**: `Time:` the minutes from the run log's first to last row, then the entire output of
-`cost <run dir> <worktree>` (`cpipe:run`, Facts), including its interval and coverage notes. Give each Who
-its steps in front of the profile (`build @builder`, `review @reviewer`). Keep the exact non-cached input,
+`cost <run dir> <worktree> --final` (`facts.md`), including its interval and coverage notes. Freeze only after
+work and required verification are complete, not when writing a draft or progress report. Keep the receipt
+verbatim. Later `cost` reads that same receipt; a follow-up opens a new window. Keep the exact non-cached input,
 cache-read, cache-write, output and call columns. Main and auxiliary task rows are separate; the total includes
 both, without adding session counters on top of the model ledger.
 
-Capture happens in setup, before role work. Older runs without capture print **legacy/lifetime selection,
-not exact run usage**. Missing baselines, uncertain inherited counters, unavailable stores and counter resets
+Capture happens in setup, before role work. Older runs without capture have no exact run totals: a plain
+preview may show legacy/lifetime selection, but the final receipt labels the gap and omits those totals.
+Missing baselines, uncertain inherited counters, unavailable stores and counter resets
 stay **partial**; never replace a gap with zero or remove its warning. Session-counter fallback cannot separate
 model history or auxiliary tasks and says so. A later baseline excludes earlier work in that session. These
 are recorded usage counters, not a provider bill, quota debit or proof of savings. Leave unavailable usage

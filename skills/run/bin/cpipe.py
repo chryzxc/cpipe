@@ -14,10 +14,10 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py report <run dir> [--draft] [--check]
   python3 cpipe.py active <run dir> [--done]
   python3 cpipe.py chat
-  python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--card] [--bare]
+  python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
   python3 cpipe.py rounds <run dir>
   python3 cpipe.py lanes <batch dir> [--at-once <n>] [--report <lane>]
-  python3 cpipe.py cost <run dir> <worktree> [--start]
+  python3 cpipe.py cost <run dir> <worktree> [--start [--reopen] | --final]
   python3 cpipe.py port <source commit or from..to> <base> [--repo <source repository>]
 """
 
@@ -578,11 +578,25 @@ _READY_ACTION = re.compile(rf"(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: 
 _MERGE_ACTION = re.compile(rf"merge(?: {_PR})?(?: (?:once|when) done)?[.!]?", re.I)
 
 
-def _check_issues(d, run_dir, items):
+def _execution_mode(run_dir):
+    try:
+        text = (Path(run_dir) / 'now.md').read_text()
+    except OSError:
+        return ''
+    section = re.search(r'(?ms)^## Execution mode\s*\n(.*?)(?=^## |\Z)', text)
+    return section[1] if section else ''
+
+
+def _route(run_dir):
+    routes = re.findall(r'^Route: (inspect|bounded|full) · \S.*$', _execution_mode(run_dir), re.M)
+    return routes[0] if len(routes) == 1 else 'full'
+
+
+def _check_issues(d, run_dir, items, *, require_checks=True):
     """Local runner and required test evidence used by both the gate and recovery."""
     fix = []
     checks = sorted({p.name.rsplit(".", 2)[0] for p in [*d.glob("*.base.json"), *d.glob("*.head.json")]})
-    if not checks:
+    if not checks and require_checks:
         fix.append("no check results: save each check's results on the base and the delivery with results "
                    "(results/<check>.base.json, results/<check>.head.json)")
     promised = {}
@@ -617,8 +631,14 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         return "SPEC: the plan profile is working out the spec with the user (spec.md, --spec)"
     fix, ask, user = [], [], []
     items = _items(run_dir)
+    inspection = _route(run_dir) == 'inspect'
+    if inspection and (before_ready or before_merge or any(
+            item['step'] not in ('inspect', 'instruction', 'report') for item in items)):
+        return 'FIX: inspection cannot satisfy edit, publication or independent delivery gates; reconcile the route first'
+    if inspection and not any(i['step'] == 'inspect' for i in items):
+        fix.append('no inspection evidence: track the requested observations with their source and revision')
     told = set(map(_fold, _told(run_dir)))
-    if items and not (Path(run_dir) / "spec.md").exists():  # a run from before spec.md: nothing can be asked
+    if items and not inspection and not (Path(run_dir) / "spec.md").exists():  # a run from before spec.md
         fix.append("no spec.md: write it from the user's words (spec.md, Format), so a conflict between their "
                    "lines can be asked instead of looped on")
     if not items:  # a run from before track.json, or one that lost it: nothing is proven yet
@@ -667,6 +687,8 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     d = Path(run_dir) / "results"
     proofs = []
     records = sorted(d.glob('pr-[0-9]*.json'))
+    if inspection and records:
+        return 'FIX: a publication receipt is not an inspection; reconcile the route first'
     for record in records:
         try:
             proof = _load(record)
@@ -676,7 +698,7 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
             pass
         fix.append(f'{record.stem}: run pr-proof on the final published body, screenshots and QA')
-    fix += _check_issues(d, run_dir, items)
+    fix += _check_issues(d, run_dir, items, require_checks=not inspection)
     action = before_ready or before_merge
     if action and not fix and not proofs:
         fix.append('capture pr-proof for the final PR head and base')
@@ -741,7 +763,16 @@ def report(run_dir, sid=None, *, draft=False):
         for i in _traced(items, ident):
             mark = "✅" if i["status"] == "done" else "⚠️"
             checks.append(f"{mark} {i['text']} · {i['evidence'] or 'open'}")
-    checks += [f"⚠️ {i['id']} {i['text']} · {i['evidence']}" for i in items if i["id"] in unverified]
+    checks += [f"⚠️ {i['id']} {i['text']} · {i['evidence']}" for i in items if i['id'] in unverified]
+    usage = (None if draft else _report_usage(run_dir)) or '<the frozen usage receipt>'
+    if _route(run_dir) != 'full' and not draft:
+        if _route(run_dir) == 'inspect':
+            checks += [f"{i['text']} · {i['evidence']}" for i in items
+                       if i['step'] == 'inspect' and i['status'] == 'done']
+        return '\n'.join([status, '', '<Summary>', '', '## Proof', *checks,
+                          '<Tests, QA, Review and Steps lines>', '',
+                          'Risk: <limits of the evidence>', '## Cost', usage,
+                          'Details: <revision and relevant reference>'])
     attention = [f"| {i['text']} | {i['evidence']} | <recommended> |" for i in items
                  if i["status"] in ("user", "skip", "not-verified")]
     parts = [status, "", "<Summary>", "", "## Test it", "App: <URL or command, worktree>",
@@ -757,7 +788,7 @@ def report(run_dir, sid=None, *, draft=False):
     parts += ["## Proof", *checks, "<Tests, QA, Review and Steps lines>", "", "## Where to look", "| Where | Why |", "",
               "Risk: <blast radius> · Rollback: <how> · Confidence: <what it rests on; the weak spot>", "",
               "## Approach", "| Choice | Why | Instead of |", "", "## Run graph", "<the flow chart>", "",
-              "## Cost", "Time: <minutes> min", "<the table `cost` prints, each Who with its steps>", "",
+              "## Cost", "Time: <minutes> min", usage, "",
               "Details: <one line>"]
     return "\n".join(parts)
 
@@ -781,10 +812,13 @@ def check_report(run_dir, *, sid=None, close=True, draft=False):
     if draft:
         status = ('Draft: not delivered · ',)
     problems = [] if text.lstrip().startswith(status) else [f"the first line is not the status line `{status[0]}…`"]
-    problems += [f"missing `{part.strip()}`" for part in REPORT_PARTS
+    parts = ('## Proof', 'Risk: ', '## Cost', 'Details: ') if _route(run_dir) != 'full' and not draft else REPORT_PARTS
+    problems += [f"missing `{part.strip()}`" for part in parts
                  if not re.search(rf"^{re.escape(part)}", text, re.M)]
     proof = skeleton.split("## Proof\n", 1)[1].split("<Tests, QA, Review and Steps lines>", 1)[0].splitlines()
     problems += [f"Proof line changed or missing: {line}" for line in proof if line not in text]
+    if not draft and (usage := _report_usage(run_dir)) and usage not in text:
+        problems.append('keep the frozen usage receipt verbatim')
     problems += [f"unwritten cell {cell}" for cell in sorted(set(re.findall(r"<[^<>\n]+>", skeleton))) if cell in text]
     if problems:
         return "FIX: " + "; ".join(problems)
@@ -811,7 +845,7 @@ COUNTERS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_t
 
 def _usage_members(run_dir, coordinators=()):
     home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    profile = home.name if home.parent.name == "profiles" else "default"
+    profile = _usage_store_key(home / "state.db", hermes_root())
     sid = os.environ.get("HERMES_SESSION_ID", "")
     chats = Path(run_dir) / "chats"
     ids = chats.read_text().split() if chats.is_file() else []
@@ -823,10 +857,18 @@ def _usage_members(run_dir, coordinators=()):
     members = set(enrolled)
     warnings, fresh = [], set()
     for log in (Path(run_dir) / "logs").glob("*.txt"):
+        # step.sh saves the query next to the launch log. Legacy built-in role names need a trailer.
+        launched = log.with_name(f"query-{log.stem}.md").is_file()
+        if not launched and not re.fullmatch(r"(?:plan|build|qa|review|security|design|explore)(?:-\d+)?\.txt", log.name):
+            continue
         try:
-            text = log.read_text(errors="replace")
-            profiles = re.findall(r"^cpipe_profile: ([\w-]+)\s*$", text, re.M)
+            with log.open("rb") as file:
+                file.seek(max(0, log.stat().st_size - 16384))
+                text = file.read().decode(errors="replace")
+            profiles = re.findall(r"^cpipe_profile: (profiles/default|[\w.-]+)\s*$", text, re.M)
             sessions = re.findall(r"^session_id: (\S+)\s*$", text, re.M)
+            if not launched and not (profiles or sessions or re.search(r"^cpipe_resume: ", text, re.M)):
+                continue
             if profiles and profiles[-1] != "unknown" and sessions:
                 pair = (profiles[-1], sessions[-1])
                 members.add(pair)
@@ -839,12 +881,23 @@ def _usage_members(run_dir, coordinators=()):
     return members, enrolled, warnings, fresh
 
 
+def _usage_store_key(path, root):
+    if path.resolve() == (root / "state.db").resolve():
+        return "default"
+    # Some installations have both physical stores. Neither may replace the other.
+    return "profiles/default" if path.parent.name == "default" else path.parent.name
+
+
 def _usage_read(tree, members):
     """Read-only, transaction-consistent counters per store; candidates are not run membership."""
     root = hermes_root()
     stores, warnings = {}, []
-    for path in [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]:
-        profile = "default" if path == root / "state.db" else path.parent.name
+    paths = [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]
+    unique = {}
+    for path in paths:
+        if path.is_file():
+            unique.setdefault(path.resolve(), _usage_store_key(path, root))
+    for path, profile in unique.items():
         stamp = time.time()
         try:
             db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
@@ -856,7 +909,8 @@ def _usage_read(tree, members):
                 missing = [name for name in COUNTERS if name not in columns]
                 names = ("id", "cwd", "started_at", "model", "parent_session_id", *COUNTERS)
                 fields = ", ".join(name if name in columns else "NULL AS " + name for name in names)
-                ids = [ident for who, ident in members if who == profile]
+                ids = [ident for who, ident in members if who == profile or
+                       (profile == "profiles/default" and who == "default")]
                 where = "cwd = ? OR substr(cwd, 1, ?) = ?"
                 args = [tree, len(tree) + 1, tree + "/"]
                 if ids:
@@ -891,7 +945,7 @@ def _usage_read(tree, members):
 
 def _usage_snapshot(path, tree):
     data = json.loads(path.read_text())
-    if data["version"] != 2 or data["worktree"] != tree:
+    if data["version"] not in (2, 3) or data["worktree"] != tree:
         raise ValueError("capture belongs to a different worktree or schema")
     if not isinstance(data["stores"], dict) or not isinstance(data["coordinators"], list):
         raise ValueError("invalid capture")
@@ -921,8 +975,53 @@ def _usage_snapshot(path, tree):
     return data
 
 
-def cost(run_dir, worktree, start=False):
-    """Read usage, or explicitly capture counters. Never starts models or changes their settings."""
+def _write_usage(path, data, *, replace=True):
+    import tempfile
+    fd, temp = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(data, out, sort_keys=True)
+            out.write("\n")
+        if replace:
+            os.replace(temp, path)
+        else:
+            try:
+                os.link(temp, path)  # first final capture wins, without publishing a partial file
+            except FileExistsError:
+                pass
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def _usage_receipt(snapshot, data):
+    return snapshot.with_name(f"usage-final-{data['captured'] if data else 'legacy'}.json")
+
+
+def _read_usage_receipt(receipt, tree):
+    saved = json.loads(receipt.read_text())
+    if saved['worktree'] != tree or not isinstance(saved['text'], str) or not saved['text']:
+        raise ValueError('invalid receipt')
+    return saved['text']
+
+
+def _report_usage(run_dir):
+    """Read a final receipt only; previews and report checks never freeze counters."""
+    snapshot = Path(run_dir) / 'usage-start.json'
+    try:
+        if snapshot.is_file():
+            tree = json.loads(snapshot.read_text())['worktree']
+            data = _usage_snapshot(snapshot, tree)
+        else:
+            data = None
+            tree = json.loads(_usage_receipt(snapshot, data).read_text())['worktree']
+        return _read_usage_receipt(_usage_receipt(snapshot, data), tree)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None  # telemetry is not a quality gate; docs require disclosing coverage gaps
+
+
+def cost(run_dir, worktree, start=False, *, final=False, reopen=False):
+    """Capture a baseline, preview the ledger, or freeze usage for this delivery window."""
     tree = str(Path(worktree).resolve())
     snapshot = Path(run_dir) / "usage-start.json"
     data = None
@@ -931,16 +1030,39 @@ def cost(run_dir, worktree, start=False):
             data = _usage_snapshot(snapshot, tree)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return "Partial coverage: capture is unreadable or belongs to a different worktree/schema; preserved unchanged"
-    if not start and data is None:
-        return _legacy_cost(run_dir, worktree) + "\nCoverage: legacy/lifetime selection, not exact run usage; capture with cost --start for future work"
+    receipt = _usage_receipt(snapshot, data)
+    if reopen and (not start or final):
+        raise ValueError("--reopen requires --start without --final")
+    if start and final:
+        raise ValueError("--start and --final are mutually exclusive")
+    if start and receipt.exists():
+        if not reopen:
+            return "Usage already frozen for this delivery; use cost --start --reopen for a new window."
+        data = None  # leave the prior delivery's dated receipt untouched
+    if start:
+        return _cost_live(run_dir, tree, snapshot, data, start=True)
+    if not receipt.exists():
+        text = (_cost_live(run_dir, tree, snapshot, data) if data is not None else
+                "Coverage: partial; no start capture, no run totals available. Not a provider bill or quota debit.")
+        if not final:
+            if data is None:
+                return _legacy_cost(run_dir, worktree) + "\nCoverage: legacy/lifetime selection, not exact run usage; capture with cost --start for future work"
+            return text
+        _write_usage(receipt, {"worktree": tree, "text": text}, replace=False)
+    try:
+        return _read_usage_receipt(receipt, tree)
+    except (OSError, ValueError, KeyError, TypeError):
+        return "Partial coverage: final usage receipt is unreadable or belongs to a different worktree; preserved unchanged"
+
+
+def _cost_live(run_dir, tree, snapshot, data, *, start=False):
     members, coordinators, warnings, fresh = _usage_members(run_dir, data["coordinators"] if data else ())
     current, errors = _usage_read(tree, members)
     warnings += errors
     if start:
-        import tempfile
         before = json.dumps(data, sort_keys=True) if data else ""
         if data is None:
-            data = {"version": 2, "worktree": tree, "captured": min((s["captured"] for s in current.values()), default=time.time()), "stores": {},
+            data = {"version": 3, "worktree": tree, "captured": min((s["captured"] for s in current.values()), default=time.time()), "stores": {},
                     "coordinators": [], "errors": []}
         data["coordinators"] = sorted([list(pair) for pair in set(map(tuple, data["coordinators"])) | coordinators])
         for profile, store in current.items():
@@ -954,21 +1076,28 @@ def cost(run_dir, worktree, start=False):
                     baseline["sessions"][ident] = captured
         data["errors"] = sorted(set(data["errors"] + warnings))
         if before != json.dumps(data, sort_keys=True):
-            fd, temp = tempfile.mkstemp(prefix=".usage-start-", dir=Path(run_dir))
-            try:
-                with os.fdopen(fd, "w") as out:
-                    json.dump(data, out, sort_keys=True)
-                    out.write("\n")
-                os.replace(temp, snapshot)
-            finally:
-                if os.path.exists(temp):
-                    os.unlink(temp)
+            _write_usage(snapshot, data)
         return "Usage capture saved; existing baselines preserved. Capture before work, including resumed roles." + (
             " Partial coverage: " + "; ".join(data["errors"]) if data["errors"] else "")
     assert data is not None
     warnings += data["errors"]
     rows = {}
+    nested = current.get("profiles/default", {}).get("sessions", {})
+    seen = set()
     for profile, ident in sorted(members):
+        owner = (profile, ident)
+        if profile == "default" and ident in nested:
+            if ident not in current.get("default", {}).get("sessions", {}):
+                profile = "profiles/default"
+            elif ("profiles/default", ident) not in coordinators and owner not in coordinators:
+                warnings.append("default: identity appears in two distinct stores")
+                continue
+        if (profile, ident) in seen:
+            continue
+        seen.add((profile, ident))
+        if owner[0] == "default" and data["version"] == 2 and "profiles/default" in current:
+            warnings.append("default: older baseline cannot distinguish the two stores")
+            continue
         store = current.get(profile)
         session = store["sessions"].get(ident) if store else None
         if session is None:
@@ -980,7 +1109,7 @@ def cost(run_dir, worktree, start=False):
             if session["parent"]:
                 warnings.append(profile + ": inherited counters uncertain; missing baseline")
                 continue
-            if not captured_store or session["started"] < captured_store["captured"] or (profile, ident) not in fresh:
+            if not captured_store or session["started"] < captured_store["captured"] or owner not in fresh:
                 warnings.append(profile + ": missing baseline")
                 continue
             baseline = {"source": session["source"], "rows": {}, "captured": captured_store["captured"]}
@@ -999,7 +1128,7 @@ def cost(run_dir, worktree, start=False):
         if any(n < 0 for values in deltas.values() for n in values):
             warnings.append(profile + ": counter reset")
             continue
-        who = "this chat" if (profile, ident) in coordinators else "@" + profile
+        who = "this chat" if owner in coordinators or (profile, ident) in coordinators else "@" + profile.removeprefix("profiles/")
         for key, values in deltas.items():
             group = (who, *json.loads(key))
             counts = rows.setdefault(group, [0] * len(COUNTERS))
@@ -1310,7 +1439,37 @@ def chat(profile=None):
     return " ".join(flags)
 
 
-def brief(run_dir, worktree, role, round_, resume=False, card=False, bare=False):
+def _retry_keys(text):
+    keys = set()
+    for line in text.splitlines():
+        if not line.startswith('Retry: '):
+            continue
+        fields = line[7:].split('|', 2)
+        if len(fields) != 3 or not all(field.strip() for field in fields):
+            raise ValueError('Retry needs checklist IDs | frozen revision or diff identity | different evidence or check')
+        ids, revision, proof = (_fold(field).casefold() for field in fields)
+        keys.update((ident, revision, proof) for ident in ids.split())
+    return keys
+
+
+def _check_retry(run, role, round_, task):
+    keys = _retry_keys(task)
+    for archived in (*run.glob(f'card-{role}-*.md'), *(run / 'logs').glob(f'query-{role}-*.md')):
+        number = archived.stem.rsplit('-', 1)[-1]
+        if not number.isdecimal() or int(number) >= int(round_):
+            continue
+        try:
+            old = _retry_keys(archived.read_text())
+        except (OSError, ValueError):
+            continue  # old or incomplete launch data is not evidence of duplication
+        if not keys and old:
+            raise ValueError('missing Retry for an existing role handoff; identify the open criterion, revision and new evidence')
+        if duplicate := keys & old:
+            raise ValueError('unchanged retry for ' + ', '.join(sorted({key[0] for key in duplicate})) +
+                             '; reconcile the prior result or use a materially different check')
+
+
+def brief(run_dir, worktree, role, round_, resume=False, bare=False):
     """A role's query: header.md's lines, filled in, then <run dir>/brief-<role>-<round>.md as the run wrote it.
     bare is retained for compatibility; all profiles receive the same role criteria."""
     skill = Path(__file__).resolve().parent.parent
@@ -1321,8 +1480,9 @@ def brief(run_dir, worktree, role, round_, resume=False, card=False, bare=False)
         told = None
     if bad := unsaid(run_dir):  # a role takes these as settled, so a reading here decides the work
         raise SystemExit(" | ".join(UNSAID.format(line) for line in bad))
-    stance = parts["Floor"] + parts[role] if role in parts else ""
-    head = parts["Lean"] if resume else parts["Card" if card else "Direct"] + stance + parts["Rules"] + parts["Lean"]
+    criteria = "bounded" if role == "build" and _route(run_dir) == "bounded" else role
+    stance = parts["Floor"] + parts[criteria] if criteria in parts else ""
+    head = parts["Lean"] if resume else parts["Direct"] + stance + parts["Rules"] + parts["Lean"]
     focus = dict(line.split(': ', 1) for line in parts['Focus'].strip().splitlines())
     for key, value in (("<focus>", focus.get(role, 'Return evidence for the example in this brief.')), ("<worktree>", worktree), ("<run dir>", run_dir), ("<role>", role),
                        ("<skill dir>", str(skill)), ("<instructions>", told and told.group(1).strip() or "none")):
@@ -1331,7 +1491,17 @@ def brief(run_dir, worktree, role, round_, resume=False, card=False, bare=False)
     if not path.exists():  # a run that started before briefs had their round in the name
         path = path.with_name(f"brief-{role}.md")
     task = path.read_text()
+    try:
+        _check_retry(Path(run_dir), role, round_, task)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     guidance = []
+    mode = _execution_mode(run_dir)
+    boards = re.findall(r'^Board:[ \t]+([a-zA-Z0-9_-]+)[ \t]*$', mode, re.M)
+    cards = re.findall(r'^Tracking card:[ \t]+(t[_-][a-zA-Z0-9_-]+)[ \t]*$', mode, re.M)
+    if len(boards) == len(cards) == 1:
+        guidance.append(f'Tracking card: {boards[0]}/{cards[0]} · Only the coordinator updates it. '
+                        'Do not create or mutate any board card; return your evidence to the coordinator.')
     if resume:
         for item in _items(run_dir):
             misses = item.get('misses', {})
@@ -1342,6 +1512,8 @@ def brief(run_dir, worktree, role, round_, resume=False, card=False, bare=False)
 
 REPLANS = 2  # SKILL.md, Looping: a third re-plan is a loop, not a new approach
 ROUND_CAPS = {"build": 3, "review": 2, "security": 3}  # SKILL.md, Rounds: build since the last plan or review, the rest per run
+SPEED_LAUNCHES = 10  # recovery.md, Speed budget: role launches in a whole run
+SPEED_MINUTES = 90  # recovery.md, Speed budget: from the first role launch to the latest
 
 
 def rounds(run_dir):
@@ -1366,6 +1538,13 @@ def rounds(run_dir):
             if (builds if role == "build" else count[role]) >= cap]
     builds_all = sum(r == "build" for *_, r in runs)
     line += f" Plans {len(plans)}, builds {builds_all} in all."
+    if runs:
+        minutes = int(runs[-1][0] - runs[0][0]) // 60
+        line += f" Launches {len(runs)} over {minutes} min."
+        if len(runs) > SPEED_LAUNCHES or minutes >= SPEED_MINUTES:
+            line += (f" OVER BUDGET ({SPEED_LAUNCHES} launches or {SPEED_MINUTES} min): brief no new build, plan, "
+                     "QA or full review round; finish the smallest change the user's words need in this chat, run "
+                     "its checks, then send one delta review (recovery.md, Speed budget).")
     if len(plans) > REPLANS:  # SKILL.md, Looping: re-plans that keep the strategy are the loop itself
         line += (f" LOOPING: {len(plans) - 1} re-plans and {builds_all} builds have not closed it; change the "
                  "strategy, not its details (SKILL.md, Looping).")
@@ -1452,6 +1631,8 @@ def _lane_rounds(lane):
         return ""
     found = re.search(r" Plans (\d+), builds (\d+) in all\.", line)
     loop = " · ⚠️ looping: change the strategy (SKILL.md, Looping)" if "LOOPING" in line else ""
+    if "OVER BUDGET" in line:
+        loop += " · ⚠️ over budget: finish in the lane chat (recovery.md, Speed budget)"
     return f" · plans {found[1]}, builds {found[2]}{loop}" if found else ""
 
 
@@ -1483,7 +1664,7 @@ def delegation_note():
 def _batch_gate(batch):
     """gate() of a --parallel batch (parallel.md): lanes to start are FIX, running lanes WAIT, all reported PASS."""
     out = lanes(batch, record=False).splitlines()
-    act = [line for line in out if re.match(r"(START|RESUME|BOARD) \d+$", line)]
+    act = [line for line in out if re.match(r"(START|RESUME) \d+$", line)]
     if act:
         return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)"
     if out[-1] == "DONE":
@@ -1492,11 +1673,11 @@ def _batch_gate(batch):
 
 
 def lanes(batch, at_once=4, report_of=None, record=True):
-    """Each lane of a --parallel batch with its state, then what to do: START, RESUME, BOARD, WAIT or DONE. A START or
+    """Each lane of a --parallel batch with its state, then what to do: START, RESUME, WAIT or DONE. A START or
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
     record=False only reads (the batch's gate)."""
     batch = Path(batch)
-    rows, todo, board, running, queued, now = [], [], [], 0, [], time.time()
+    rows, todo, running, queued, now = [], [], 0, [], time.time()
     requested_report = ""
     for lane in sorted((p for p in batch.iterdir() if (p / "brief.md").exists()), key=lambda p: (len(p.name), p.name)):
         issue = (lane / "brief.md").read_text().splitlines()[0].lstrip("# ").strip()
@@ -1523,12 +1704,8 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             state = "starting"
             running += 1
         elif _read(lane / "board-request.md"):
-            if _read(lane / "board-receipt.md"):
-                state = "board receipt ready"
-                todo.append(f"RESUME {lane.name}")
-            else:
-                state = "waiting for parent board action"
-                board.append(f"BOARD {lane.name}")
+            state = "legacy handoff · reconcile any existing receipt, no new card"
+            todo.append(f"RESUME {lane.name}")
         elif (ask := _asking(lane, sid)) and (
                 not (lane / "inbox.md").exists() or (lane / "inbox.md").stat().st_mtime < (ended or started)):
             state = "❓ waiting on your answer, here · " + ask
@@ -1539,7 +1716,7 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             wait = int(ended + 2 * QUICK - now) if ended and ran is not None and ran < QUICK else 0
             todo.append(f"RESUME {lane.name}" + (f" after {wait}" if wait > 0 else ""))
         rows.append(f"{lane.name} {issue} · {state}")
-    free = max(at_once - running - len(todo) - len(board), 0)
+    free = max(at_once - running - len(todo), 0)
     todo += [f"START {name}" for name in queued[:free]]
     for verdict in todo:
         name = verdict.split()[1]
@@ -1547,9 +1724,9 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             (batch / name / "started").write_text(f"{now:.0f}\n")
             (batch / name / "session").unlink(missing_ok=True)
     note = delegation_note() if any(" after " not in t for t in todo) else ""
-    if not todo and not board:
+    if not todo:
         todo = ["WAIT"] if running or queued or any("❓" in r for r in rows) else ["DONE"]
-    out = ([note] if note else []) + rows + board + todo
+    out = ([note] if note else []) + rows + todo
     if requested_report:
         out += ["", f"Report of {report_of}:", requested_report]
     return "\n".join(out)
@@ -1674,11 +1851,13 @@ def main(argv):
     elif cmd == "chat":
         print(chat(args[0] if args else None))
     elif cmd == "brief":
-        print(brief(*args[:4], "--resume" in args, "--card" in args, "--bare" in args), end="")
+        if "--card" in args[4:]:
+            raise SystemExit("Role cards are no longer supported; use a direct specialist session under the tracking card.")
+        print(brief(*args[:4], resume="--resume" in args[4:], bare="--bare" in args[4:]), end="")
     elif cmd == "rounds":
         print(rounds(args[0]))
     elif cmd == "cost":
-        print(cost(args[0], args[1], "--start" in args))
+        print(cost(args[0], args[1], "--start" in args, final="--final" in args, reopen="--reopen" in args))
     elif cmd == "port":
         opt = dict(zip(args[2::2], args[3::2]))
         print(port(args[0], args[1], opt.get("--repo")))

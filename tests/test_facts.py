@@ -528,7 +528,7 @@ def test_lanes_start_resume_and_report(tmp_path, monkeypatch):
     assert facts.lanes(batch).splitlines()[-1] == "DONE"
 
 
-def test_board_handoff_waits_for_parent_and_resumes_without_crash_delay(tmp_path, monkeypatch):
+def test_legacy_board_handoff_resumes_without_requesting_a_role_card(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     now = time.time()
     sessions(tmp_path, ("s1", "chat", now - 40, now - 5, None, now - 5, True))
@@ -540,9 +540,9 @@ def test_board_handoff_waits_for_parent_and_resumes_without_crash_delay(tmp_path
     (lane / "session").write_text("s1")
     (lane / "board-request.md").write_text("Create the plan card")
 
-    assert facts.lanes(batch).splitlines()[-1] == "BOARD 1"
+    assert facts.lanes(batch, record=False).splitlines()[-1] == "RESUME 1"
     assert (lane / "session").read_text() == "s1"
-    assert facts.gate(batch).startswith("FIX: BOARD 1")
+    assert facts.gate(batch).startswith("FIX: RESUME 1")
 
     (lane / "board-receipt.md").write_text("plan card recorded")
     assert facts.lanes(batch).splitlines()[-1] == "RESUME 1"
@@ -598,16 +598,26 @@ def test_brief_puts_the_header_in_front(tmp_path):
     first = facts.brief(str(tmp_path), "/wt", "review", 1)
     assert first.startswith("Direct request") and "Work only in /wt." in first and "<" + "instructions>" not in first
     assert "- merge it if no regressions" in first and "## Step" not in first
-    assert f"{tmp_path}/review-reply.md" in first and first.endswith("this whole session.\n\nReview this change.\n")
+    assert f"{tmp_path}/review-reply.md" in first and first.endswith("\n\nReview this change.\n")
     again = facts.brief(str(tmp_path), "/wt", "review", 1, resume=True)
     assert again.startswith("The goal and what must hold are in") and "Work only in" not in again
-    assert facts.brief(str(tmp_path), "/wt", "review", 1, card=True).startswith("Card from a delivery run.")
+
     assert "You review code" in first  # every profile receives its role criteria
     bare = facts.brief(str(tmp_path), "/wt", "review", 1, bare=True)
     assert bare.index("required outcomes") < bare.index("You review code") < bare.index("Work only in")
     assert "You review code" not in facts.brief(str(tmp_path), "/wt", "review", 1, resume=True, bare=True)
     (tmp_path / "brief-other-1.md").write_text("x")
     assert "You review code" not in facts.brief(str(tmp_path), "/wt", "other", 1, bare=True)  # no stance for it
+
+
+@pytest.mark.parametrize('resume,role,round_', [(False,'build',1), (False,'review',1), (True,'build',2)])
+def test_specialist_brief_is_linked_to_the_tracker_without_board_authority(tmp_path, resume, role, round_):
+    (tmp_path / 'now.md').write_text('## Execution mode\nBoard: test-board\nTracking card: t-abcd1234\n')
+    (tmp_path / f'brief-{role}-{round_}.md').write_text('Do the requested step.')
+    query = facts.brief(tmp_path, '/work', role, round_, resume=resume)
+    assert 'Tracking card: test-board/t-abcd1234' in query
+    assert 'Only the coordinator updates it' in query
+    assert 'Do not create or mutate any board card' in query
 
 
 def test_a_spec_question_waits_only_when_nothing_else_is_left(tmp_path, monkeypatch):
@@ -787,6 +797,44 @@ def test_rounds_count_since_the_latest_plan(tmp_path):
     assert "LOOPING: 3 re-plans and 6 builds" in facts.rounds(tmp_path)
     (tmp_path / "new" / "logs").mkdir(parents=True)
     assert facts.rounds(tmp_path / "new").startswith("Rounds since the start: build 0")
+
+
+def test_rounds_flag_a_run_that_spent_its_speed_budget(tmp_path):
+    """A run that spent 34 launches over four hours should have been told to stop briefing much earlier."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+
+    def launch(name, at):
+        q = logs / f"query-{name}.md"
+        q.write_text("x")
+        os.utime(q, (at, at))
+
+    for n in range(1, 6):
+        launch(f"build-{n}", 1000 + n)
+    assert "OVER BUDGET" not in facts.rounds(tmp_path)
+    for n in range(1, 4):
+        launch(f"review-{n}", 1100 + n)
+    for n in range(1, 4):
+        launch(f"qa-{n}", 1200 + n)
+    line = facts.rounds(tmp_path)
+    assert "Launches 11 over 3 min." in line and "OVER BUDGET" in line
+    assert "in this chat" in line and "one delta review" in line
+    for name in ("build-1", "build-2", "build-3", "build-4", "build-5", "review-1", "review-2", "review-3",
+                 "qa-1", "qa-2"):
+        (logs / f"query-{name}.md").unlink()
+    launch("plan-1", 1000)
+    launch("build-1", 1000 + facts.SPEED_MINUTES * 60 + 1)
+    assert "OVER BUDGET" in facts.rounds(tmp_path)
+
+
+def test_plan_and_failure_rules_keep_runs_fast():
+    ROOT = Path(__file__).parents[1]
+    plan = (ROOT / "skills/run/steps/plan.md").read_text()
+    assert "Runtime needs" in plan and "unconfirmed" in plan
+    roles = (ROOT / "skills/run/roles.md").read_text()
+    assert "approval prompt" in roles and "not a provider refusal" in roles
+    recovery = (ROOT / "skills/run/recovery.md").read_text()
+    assert "OVER BUDGET" in recovery and "Speed budget" in recovery
 
 
 def test_review_round_count_does_not_tell_coordinator_to_drop_missing_coverage(tmp_path):

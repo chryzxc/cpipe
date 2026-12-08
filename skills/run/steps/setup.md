@@ -56,9 +56,10 @@ For a board-mode run on an explicitly named card, load `kanban.md` and resolve t
    in a worktree an earlier run delivered (its `cpipe/` run dir is there) carries that run's instructions and
    spec lines into `now.md` too, word for word: they are still the user's, and its goal is still the goal. Then
    register the run (`cpipe:run`, Facts: `active <run dir>`) and add this step's Done when to `track.json`.
-   In board mode, save the mode and bind the tracking card (`kanban.md`) before role work. Resolve an expressly
+   In board mode, save the board and tracking-card binding (`kanban.md`) before role work. Resolve an expressly
    supplied card before choosing the repo; a lane never creates a tracking card. Before role work, run `python3 <skill dir>/bin/cpipe.py cost <run dir> <worktree> --start` to capture
-   usage baselines. It reads counters and writes one private `usage-start.json` in the run dir; never commit it.
+   usage baselines. For a new follow-up to a frozen report use `--start --reopen` before work; for a resume keep
+   the existing capture. It writes a private `usage-start.json` in the run dir; never commit it.
    If capture fails, record partial coverage and keep working; measurement is not a delivery gate.
 6. **Tidy up.** Remove this repository's finished cpipe worktrees so they do not fill the disk. A repository can
    have dozens of worktrees and branches, so never list them into the chat; this prints only the candidates:
@@ -84,10 +85,8 @@ For a board-mode run on an explicitly named card, load `kanban.md` and resolve t
    `pyproject.toml`, the CI workflow files (they show how CI installs and tests, and how long it gives each job:
    `timeout-minutes`), the development section of its instructions. Note the build or typecheck, the lint, and
    how the test runner takes one file, a filter or the files related to a change. Read only those files.
-8. **Background work.** Choose the route now, before launching roles or heavy checks (`SKILL.md`, Choose the
-   route before handing off). On contained styling, prepare the app and the focused checks; do not launch an
-   unrelated baseline build. Use a base worktree for any comparison that is needed, and add the full route's
-   checks if the scope grows. On the full route, start one background command with a completion notification
+8. **Background work.** This is full delivery setup, not an entry requirement. For an inspection or bounded
+   edit, use `lightweight.md`. For full delivery, start one background command with a completion notification
    that runs the following heavy steps sequentially, each under the time limit (below) with its output and exit code
    in its own file
    (`sh <skill dir>/bin/check.sh -h <seconds> <run dir>/logs/<name>.txt <command>`):
@@ -134,12 +133,6 @@ A command with shell syntax of its own goes in as `sh -c '<command>'`. Limits: a
 check its CI time limit, else 20 minutes; a check in verify twice its time on the base, at least 5 minutes; a
 profile its run budget plus 5 minutes. The limit is the one thing allowed around a project's command
 (`steps/verify.md`, The project's commands only).
-
-## Progress tick
-
-A long wait shows what is going on every 10 minutes (`cpipe:run`, Progress while waiting), from the run's own
-files only: `sh <skill dir>/bin/tick.sh <run dir> <worktree>` sleeps 10 minutes, then prints the clock, the diff's
-size, the number of new files and the newest logs with their last line.
 
 ## Rules
 

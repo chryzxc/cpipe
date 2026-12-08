@@ -1,7 +1,8 @@
 # cpipe: continue and restart
 
 Part of `cpipe:run`, loaded on a continue, a restart or a chat restarted mid-run. The wait line,
-Facts and the run log are in `SKILL.md`.
+Read the saved route in `now.md`; use `lightweight.md` or `delivery.md` only as needed. A resume does not
+open a new usage window.
 
 ## Continue
 
@@ -25,14 +26,13 @@ the user's answer to it: run that command again here, so the approval asks again
 hand it to a role step, which cannot ask. A restart ends this chat's
 turn, but not the profiles and checks it started: before starting one again, check its process (the pid in `now.md`)
 and its log or reply file, and wait for it or use its result. A "continue" while what the run waits on still runs:
-do any step that does not need its result, else end the turn with the wait line (`SKILL.md`, Waiting ends the turn) and ` · <m> min in` after the
+do any step that does not need its result, else end the turn with the wait line (`lifecycle.md`, Waiting ends the turn) and ` · <m> min in` after the
 step; never read its partial output or start it again. With several deliveries, finish the unfinished one first,
 then start the next one its run log names.
 
-For a Kanban run or batch, load `kanban.md` and recover the saved mode, board, tracking key and exact card before
-any board action. A single-card run resumes its existing specialist sessions, not role cards. Read back any
-pending progress or completion before writing it again. A legacy run keeps its existing role cards and handoffs;
-changing cpipe's default does not migrate them.
+For a Kanban run or batch, load `kanban.md` and recover the board, tracking key and exact card before any
+board action. Resume existing specialist sessions. Read back pending progress or completion before writing it
+again. Reconcile old role cards as previously started evidence, not as permission to launch more.
 
 **Restart.** `--restart [<step>]` redoes the run from that step (Explore when none is named), on the
 roles this run sets and with new role sessions, whoever did it before. Before a restart at Explore through Build,

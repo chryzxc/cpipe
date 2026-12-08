@@ -4,7 +4,7 @@
 
 Questions with an exact answer are answered by `bin/cpipe.py` beside this file, never by judgment. Run it as
 `python3 <skill dir>/bin/cpipe.py <command> …` from the worktree (`<skill dir>`: this file's folder, which the start
-message names; `bin/` also holds the time limit, the progress tick and the role launcher); it reads files
+message names; `bin/` also holds the time limit and the role launcher); it reads files
 and prints data and a verdict, and you act on what it prints:
 
 - `results <run dir>/results/<check>.<tree>.json <junit|jest|tsc|eslint|lines> <files> --log <check.sh log>`: a check's results from
@@ -42,9 +42,10 @@ and prints data and a verdict, and you act on what it prints:
 - `report <run dir>`: the report's skeleton with its facts filled in; `report <run dir> --check`: `PASS` when
   `<run dir>/report.md` keeps those facts and has every section and cell written, else `FIX` with what is wrong
   (`steps/report.md`, Report).
-- `cost <run dir> <worktree> --start`: capture private usage baselines before role work; later calls add only
-  missing baselines. `cost <run dir> <worktree>` reads measured deltas per profile, model, provider and task,
-  with coverage warnings. Without capture it labels legacy lifetime counters (`steps/report.md`, Cost).
+- `cost <run dir> <worktree> --start`: capture private usage baselines before work; repeated calls preserve
+  existing baselines. `cost <run dir> <worktree>` previews live deltas until `--final` freezes the receipt;
+  then both commands read the same totals. `--start --reopen` opens a new follow-up window without overwriting
+  the previous receipt. Missing capture or uncertain attribution stays partial (`steps/report.md`, Cost).
 - `active <run dir>` once the run log exists (`report <run dir> --check` closes it when it passes, and
   `active <run dir> --done` when the user ends the run, with the chats it was compacted from): registers this chat's
   run, so the run's rules, the user's instructions and the open items stay pinned in this chat's system

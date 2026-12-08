@@ -156,6 +156,11 @@ not list.
   trade-off. A step away from the standard way names the reason it cannot apply here; a workaround is never the
   plan (`steps/build.md`, Standard approach). The report's Approach table is built from this
   and the assumptions.
+- **Runtime needs:** each capability the design relies on beyond plain code (a database feature such as
+  transactions or a specific index, a queue, a service, a version, an environment variable), with the source
+  that confirms the project's local and deployed setups provide it (a path in its config, docs or compose
+  file). A need that is unconfirmed is replaced now by a design that does without it; never build on one and
+  discover it at release. `none` when the change is plain code.
 - **Acceptance:** numbered `A1`, `A2`…, each one rule in the form `When <trigger, state or input>, <who or
   what> <observable result>`, including the design note's states and, for a mockup, its listed values at each
   width as rules QA can measure. Each edge the premortem keeps (an empty or
@@ -222,6 +227,7 @@ Before building, check the plan item by item and fix every no. It is your own ch
 - Every idea in Approach names its source (a path in this codebase, or the installed version's docs or types),
   and no step is on the not-standard list of `steps/build.md`, Standard approach.
 - For each automated acceptance example, bind the checklist item to the normalized test name as soon as it exists (`track <run dir> bind <id> <check> "<exact test ID>"`). Keep manual QA as an observation, not a pretend automated test.
+- Runtime needs is `none` or every need cites where the project's setups provide it.
 - Every acceptance rule has the `When … <result>` form and is covered by a test that starts at an entrance.
 - Every L line has an acceptance rule per field and context it matches (each field in the output, the time in
   the zone the existing feature uses), and its test runs with data in a zone other than UTC and the machine's.

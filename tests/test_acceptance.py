@@ -68,13 +68,59 @@ def test_retry_guidance_is_per_unresolved_example(tmp_path):
     assert '2 distinct attempts' not in facts.brief(tmp_path,'/work','build',3,resume=True)
 
 
+def test_bounded_builder_brief_requires_focused_proof_without_unrelated_build(tmp_path):
+    (tmp_path / 'now.md').write_text('## Execution mode\nRoute: bounded · isolated copy change\n')
+    (tmp_path / 'brief-build-1.md').write_text('Correct the copy and render the component.')
+    query = facts.brief(tmp_path, '/work', 'build', 1)
+    assert 'Run the required focused checks' in query
+    assert 'Run the build and the' not in query
+    assert 'owning code' in query and 'Do not skip or weaken tests' in query
+
+
+@pytest.mark.parametrize('card', [False, True])
+def test_repeated_handoff_rejects_unchanged_evidence_but_allows_a_new_check(tmp_path, card):
+    closed(tmp_path)
+    ident = facts.track(tmp_path, 'add', ['qa', 'Verify the real journey'])
+    first = f'Retry: {ident} | abc123 | check mobile viewport\nFirst wording.'
+    (tmp_path / 'brief-qa-1.md').write_text(first)
+    if card:
+        prior = tmp_path / 'card-qa-1.md'
+    else:
+        (tmp_path / 'logs').mkdir()
+        prior = tmp_path / 'logs' / 'query-qa-1.md'
+    prior.write_text(facts.brief(tmp_path, '/work', 'qa', 1))
+    next_brief = tmp_path / 'brief-qa-2.md'
+    next_brief.write_text(f'Retry: {ident} | abc123 |  CHECK mobile viewport\nDifferent prose.')
+    with pytest.raises(SystemExit, match='unchanged retry'):
+        facts.brief(tmp_path, '/work', 'qa', 2, resume=True)
+    next_brief.write_text(f'Retry: {ident} | abc123 | check keyboard interaction\nDifferent check.')
+    assert 'check keyboard interaction' in facts.brief(tmp_path, '/work', 'qa', 2, resume=True)
+
+
 @pytest.mark.parametrize('role,criterion', [('plan','closest wrong result'), ('build','owning code'), ('qa','real entry point'), ('review','wrong implementation')])
 def test_role_contract_survives_profile_and_resume(tmp_path, role, criterion):
     example = 'Middle-of-draft mention: next character stays before the suffix.'
     (tmp_path/f'brief-{role}-1.md').write_text(example)
-    for flags in ({'bare':True}, {}, {'card':True}, {'resume':True}):
+    for flags in ({'bare':True}, {}, {'resume':True}):
         query = facts.brief(tmp_path,'.',role,1,**flags)
         assert criterion in query and example in query
+
+
+@pytest.mark.parametrize('role', ['build', 'qa', 'review', 'security'])
+@pytest.mark.parametrize('flags', [{}, {'resume': True}])
+def test_role_brief_keeps_defensive_scope_and_refusal_boundary(tmp_path, role, flags):
+    task = 'Check that publishing a draft requires an editor role.'
+    (tmp_path / f'brief-{role}-1.md').write_text(task)
+    query = facts.brief(tmp_path, '/fixture', role, 1, **flags)
+    assert query.endswith('\n\n' + task)
+    scope = ' '.join(query[:-len(task)].split())
+    assert 'local test fixtures and synthetic data' in scope
+    assert 'production systems' in scope
+    assert 'do not retry, rephrase or reroute the refused action' in scope
+    assert 'affected criterion as unverified' in scope
+    assert 'as an attacker' not in scope
+    if role == 'security':
+        assert 'server-side enforcement' in scope
 
 
 def test_a_new_attempt_cannot_adopt_the_previous_raw_output(tmp_path):

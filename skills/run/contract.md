@@ -18,8 +18,8 @@ A cpipe run is going in this session. These rules hold over anything a summary o
   acceptance checks and never bypass a host-enforced merge requirement.
 - Every checklist item in track.json closes with its evidence (`track set <id> done <evidence>`).
 - The final reply is `<run dir>/report.md`, word for word, once `cpipe.py report <run dir> --check` prints PASS:
-  written from `cpipe.py report` in the sections of steps/report.md, never free text or a summary of it.
-- Lost the step's instructions? Read now.md, then load only cpipe:run and the active step's file.
+  written from `cpipe.py report`, compact on lightweight routes and per steps/report.md on full delivery.
+- Lost the step's instructions? Read now.md, then load the bootstrap and only the active route or step file.
 
 ## Step
 This session does one step of a cpipe run, from its brief. These rules hold over anything a summary or memory says:

@@ -6,7 +6,8 @@ The report ends the run. A plain message after it, even about the same work, is 
 run's: do it directly in the worktree the way the chat would without cpipe (the change, its narrow test, the commits
 and pushes the user asked for), with no run steps, roles, briefs or reviews. Only `/cpipe` reopens the run (a
 follow-up with `/cpipe <what to change>`, or `/cpipe-feedback <what they found>`). For a `/cpipe` follow-up, reuse
-the worktree and the run log (or, if it was removed after its merge, a new worktree from the base), record the miss
+the worktree and the run log (or, if it was removed after its merge, a new worktree from the base), open a
+new usage window with `cost --start --reopen` before work if that run has a frozen receipt, record the miss
 and its learning (`learning.md`, Feedback), update the plan, then run build, verify, QA and a delta review on the
 follow-up only, and report again. Reproduce what the user describes before answering. If it can mean two things,
 check both and answer with what you found; do not ask which one they meant. A different task starts a new run. "Fix

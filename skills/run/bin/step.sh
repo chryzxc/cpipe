@@ -54,9 +54,13 @@ for arg in "$@"; do
   previous=$arg
 done
 case $role in build) turns=150 ;; plan) turns=120 ;; *) turns=60 ;; esac
-log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs"
-python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$q" 2>"$log" ||
-  { echo "exit 2 (no query: see the line above)" >>"$log"; preview "$log"; exit 2; }
+log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs" || exit 2
+[ ! -e "$log" ] && [ ! -e "$q" ] || usage "round already recorded: $role-$n; reconcile the existing launch"
+candidate=$(mktemp "$r/logs/.query-$role-$n.XXXXXX") || exit 2
+trap 'rm -f "$candidate"' 0
+python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$candidate" || exit 2
+ln "$candidate" "$q" || usage "round already recorded or unavailable: $role-$n; reconcile the existing launch"
+rm -f "$candidate"
 HERMES_SERVICE_TIER=${tier:-$HERMES_SERVICE_TIER} CPIPE_RUN="$r" CPIPE_STEP="$role" perl "$(dirname "$0")/limit.pl" "$limit" hermes "$@" -Q \
   --query-file "$q" --in "$w" $run --max-turns "$turns" >"$log" 2>&1
 status=$?
