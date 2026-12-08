@@ -827,6 +827,60 @@ def test_rounds_flag_a_run_that_spent_its_speed_budget(tmp_path):
     assert "OVER BUDGET" in facts.rounds(tmp_path)
 
 
+PLAN_SECTIONS = ["Goal", "Kind", "Base", "Scope", "Non-goals", "Flow map", "Behavior change", "Approach",
+                 "Runtime needs", "Writers", "Enforcement", "Known gaps", "Acceptance", "Must not change", "Risks",
+                 "Tests", "Checks", "Steps", "Assumptions", "Deliverable"]
+
+
+def _plan(**over):
+    body = {s: "none" for s in PLAN_SECTIONS}
+    body.update({"Scope": "src/app.py; src/new_guard.py (new)",
+                 "Acceptance": "A1 When a stranger reads, the route returns 404.\nA2 When the owner reads, 200.",
+                 "Steps": "S1  src/app.py  read\n    Do: change x\n    Verify: pytest -k read -> pass\n"
+                          "    Covers: A1, A2"})
+    body.update(over)
+    return "\n".join(f"## {name}\n{text}\n" for name, text in body.items() if text is not None)
+
+
+def test_plan_check_passes_a_complete_plan_and_names_each_gap(tmp_path):
+    """A plan that skipped who else writes the data, or how a guarantee holds, looped for hours in review."""
+    work = tmp_path / "work"
+    (work / "src").mkdir(parents=True)
+    (work / "src/app.py").write_text("x")
+    run = tmp_path / "run"
+    run.mkdir()
+    assert facts.plan_check(run, work).startswith("FIX: no plan.md")
+    (run / "plan.md").write_text(_plan())
+    assert facts.plan_check(run, work) == "PASS: plan structure"
+    (run / "plan.md").write_text(_plan(Writers=None, **{"Known gaps": None}))
+    line = facts.plan_check(run, work)
+    assert line.startswith("FIX:") and "Writers" in line and "Known gaps" in line and "Enforcement" not in line
+    (run / "plan.md").write_text(_plan(Enforcement="Wrap both writes in a MongoDB transaction."))
+    assert "transaction" in facts.plan_check(run, work) and "Runtime needs" in facts.plan_check(run, work)
+    (run / "plan.md").write_text(_plan(Enforcement="Wrap both writes in a transaction.",
+                                       **{"Runtime needs": "transactions: replica set in docker-compose.yml:4"}))
+    assert facts.plan_check(run, work) == "PASS: plan structure"
+    (run / "plan.md").write_text(_plan(Steps="S1  src/app.py  read\n    Do: change x\n    Covers: A1"))
+    line = facts.plan_check(run, work)
+    assert "S1 has no Verify" in line and "A2 is in no step's Covers" in line
+    (run / "plan.md").write_text(_plan(Scope="src/app.py; src/missing.py"))
+    assert "src/missing.py" in facts.plan_check(run, work)
+    (run / "plan.md").write_text(_plan(Assumptions="x" * 14_001))
+    assert "14,000" in facts.plan_check(run, work)
+
+
+def test_planning_rules_settle_design_before_the_build():
+    ROOT = Path(__file__).parents[1]
+    plan = (ROOT / "skills/run/steps/plan.md").read_text()
+    for section in ("**Writers:**", "**Enforcement:**", "**Known gaps:**", "plan-check"):
+        assert section in plan
+    assert "single record" in plan and "before the first build" in plan
+    roles = (ROOT / "skills/run/roles.md").read_text()
+    assert "Writers" in roles and "Enforcement" in roles
+    review = (ROOT / "skills/run/steps/review.md").read_text()
+    assert "Known gaps" in review
+
+
 def test_plan_and_failure_rules_keep_runs_fast():
     ROOT = Path(__file__).parents[1]
     plan = (ROOT / "skills/run/steps/plan.md").read_text()

@@ -16,6 +16,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py chat
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
   python3 cpipe.py rounds <run dir>
+  python3 cpipe.py plan-check <run dir> [<worktree>]
   python3 cpipe.py lanes <batch dir> [--at-once <n>] [--report <lane>]
   python3 cpipe.py cost <run dir> <worktree> [--start [--reopen] | --final]
   python3 cpipe.py port <source commit or from..to> <base> [--repo <source repository>]
@@ -1555,6 +1556,69 @@ def rounds(run_dir):
     return line
 
 
+PLAN_SECTIONS = ("Goal", "Kind", "Base", "Scope", "Non-goals", "Flow map", "Behavior change", "Approach",
+                 "Runtime needs", "Writers", "Enforcement", "Known gaps", "Acceptance", "Must not change", "Risks",
+                 "Tests", "Checks", "Steps", "Assumptions", "Deliverable")  # steps/plan.md, 5. Plan
+PLAN_MAX = 14_000
+COORDINATION = re.compile(r"\b(transactions?|withTransaction|startSession|locks?|mutex|lease|queue)\b", re.I)
+
+
+def _plan_sections(text):
+    """{section name: its text} for each steps/plan.md section, written as a heading or a bold lead."""
+    names = "|".join(re.escape(n) for n in PLAN_SECTIONS)
+    starts = [(m.start(), m.end(), m[1].lower()) for m in re.finditer(
+        rf"^(?:#{{1,4}}[ \t]*|[ \t]*[-*]?[ \t]*\*\*)({names})\b:?(?:\*\*)?:?", text, re.M | re.I)]
+    found = {}
+    for i, (_, end, name) in enumerate(starts):
+        stop = starts[i + 1][0] if i + 1 < len(starts) else len(text)
+        found.setdefault(name, text[end:stop].strip())
+    return found
+
+
+def _ids(text, letter):
+    ids = set()
+    for a, b in re.findall(rf"\b{letter}(\d+)\s*[–-]\s*{letter}?(\d+)\b", text):
+        ids.update(range(int(a), int(b) + 1))
+    ids.update(int(n) for n in re.findall(rf"\b{letter}(\d+)\b", text))
+    return ids
+
+
+def plan_check(run_dir, worktree=None):
+    """The plan's structure against steps/plan.md: missing sections, coordination with no confirmed runtime need,
+    steps without Verify, acceptance rules no step covers, Scope paths that do not exist, size. Facts, not the
+    plan's quality: the plan gate and the plan review judge that."""
+    path = Path(run_dir) / "plan.md"
+    if not path.is_file():
+        return f"FIX: no plan.md in {run_dir}"
+    text = path.read_text(errors="replace")
+    sections = _plan_sections(text)
+    fixes = []
+    missing = [n for n in PLAN_SECTIONS if not sections.get(n.lower())]
+    if missing:
+        fixes.append("missing or empty: " + ", ".join(missing) + " (write `none` when it does not apply)")
+    enforce, needs = sections.get("enforcement", ""), sections.get("runtime needs", "")
+    if (used := COORDINATION.search(enforce)) and (not needs or re.match(r"none\b", needs, re.I)):
+        fixes.append(f"Enforcement relies on {used[0]} but Runtime needs confirms nothing: cite where the "
+                     "project's setups provide it, or enforce on a single record instead")
+    steps = sections.get("steps", "")
+    for name, block in re.findall(r"^[ \t]*(S\d+)\b(.*?)(?=^[ \t]*S\d+\b|\Z)", steps, re.M | re.S):
+        if "Verify:" not in block:
+            fixes.append(f"{name} has no Verify")
+    covered = set()
+    for line in re.findall(r"Covers:(.*)", steps):
+        covered |= _ids(line, "A")
+    rules = {int(n) for n in re.findall(r"^[ \t>*-]*`?A(\d+)\b", sections.get("acceptance", ""), re.M)}
+    fixes += [f"A{n} is in no step's Covers" for n in sorted(rules - covered)]
+    if worktree:
+        scope = sections.get("scope", "")
+        for m in re.finditer(r"[\w@.-]+(?:/[\w@.-]+)+\.\w+", scope):
+            if not re.match(r"\s*\(new\)", scope[m.end():]) and not (Path(worktree) / m[0]).exists():
+                fixes.append(f"Scope path not found and not marked (new): {m[0]}")
+    if len(text) > PLAN_MAX:
+        fixes.append(f"plan.md is {len(text):,} characters, over {PLAN_MAX:,}")
+    return "FIX: " + "; ".join(fixes) if fixes else "PASS: plan structure"
+
+
 QUICK = 300  # a lane that ended this soon after it started is resumed only this long after its end
 STARTING = 900  # a lane started this recently that has registered no session yet is still starting
 STALE = 1800  # a lane session silent this long is gone: Hermes stopped without ending it
@@ -1856,6 +1920,11 @@ def main(argv):
         print(brief(*args[:4], resume="--resume" in args[4:], bare="--bare" in args[4:]), end="")
     elif cmd == "rounds":
         print(rounds(args[0]))
+    elif cmd == "plan-check":
+        line = plan_check(args[0], args[1] if len(args) > 1 else None)
+        print(line)
+        if line.startswith("FIX"):
+            raise SystemExit(1)
     elif cmd == "cost":
         print(cost(args[0], args[1], "--start" in args, final="--final" in args, reopen="--reopen" in args))
     elif cmd == "port":

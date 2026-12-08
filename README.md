@@ -292,6 +292,12 @@ coordinator stops handing rounds back and forth, finishes the smallest change th
 the checks and sends one delta review. Plans name the runtime capabilities they rely on (a database feature,
 a service) with where the project provides them, so a design is not built on something the setup lacks.
 
+Loops start in planning, so the plan settles the design before any code. It lists every writer of the data
+it guards, says how each guarantee holds when two requests race (preferring one record that owns it over
+keeping two in step), and names the known gaps it leaves alone, which reviewers get as out of scope.
+`cpipe.py plan-check` checks the structure before the build. For risky plans (permissions, tenancy, concurrent
+writes, stored data), the reviewer reads the plan first and the planner revises it once.
+
 The run loops until the goal is met: fix, verify, check the goal, and go round again. Only what the user alone
 may do, or what the machine cannot run, ends it early. A bound limits one approach, not the run: reaching it
 changes the approach, and an attempt that failed is never repeated. What the user alone may do is a closed list
@@ -329,7 +335,7 @@ The chat's context is the scarcest resource in a long run, so cpipe decides what
   lines), so the builder follows instead of designing. The chat never reads the project's code: it works
   from the replies, `git status`, the diff stats, the completion gate's searches, the result lines of the checks and
   the sections of the plan it needs, found by heading.
-- **A short plan.** The plan is facts in a fixed format, at most 12,000 characters, with code cited by path and
+- **A short plan.** The plan is facts in a fixed format, at most 14,000 characters, with code cited by path and
   line rather than quoted, because the builder resends it with every reply.
 - **Output to files.** Long command output goes to a file beside the run log; the chat reads the result lines
   or the tail.

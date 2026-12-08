@@ -30,6 +30,7 @@ Repository: <worktree path>   Diff: git diff <base>...HEAD (`--stat` first, then
 Checks run: <each check with its state from the run log>
 Plan: <run dir>/plan.md (its flow map, behavior table with the After column, must-not-change list and
 premortem; read them after your own table and premortem below)
+Known gaps: <the plan's Known gaps, word for word: out of scope; mention one only if this diff makes it worse>
 
 Review against:
 - Correctness: does it meet each acceptance criterion? Logic errors, edge cases, error paths: an error
@@ -91,7 +92,7 @@ For each finding, in at most 5 lines: file and line, the problem, why it matters
 changing. Give findings, not a verdict: no hold, block or release decision. The delivery run decides.
 ```
 
-The security reviewer gets the same brief up to `Plan:`, then only these items, so the two reviews never read
+The security reviewer gets the same brief up to `Known gaps:`, then only these items, so the two reviews never read
 the same things twice:
 
 ```
@@ -119,6 +120,7 @@ evidence. Without a build profile, read each finding against the code yourself.
 | **noted** | Minor or stylistic | List it in the report. |
 | **dismissed** | Wrong: the code already handles it | Write the evidence (file, line, test) in the run log. |
 
+A finding that matches one of the plan's Known gaps is **consider** unless this diff made it worse.
 Stick to the scope: the task the user gave, not the files the plan listed and not everything near it. A finding
 that shows the change does not yet do what the task says is **act**, wherever its fix lands: a guard the actor it
 stops can get past, a path or caller the task names that the fix misses. Add the files and paths it needs to the

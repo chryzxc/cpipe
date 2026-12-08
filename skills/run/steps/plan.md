@@ -133,7 +133,7 @@ A plan profile writes the plan, and the builder (or you, without a build profile
 the code contradicts. With a build profile and no plan profile, the builder writes the plan and builds from it in
 the same brief. Write the plan to `plan.md` beside the run log (the run log names it). It is the builder's
 instructions and is resent with every build reply, so it holds facts in this format and nothing else: at most
-12,000 characters (`wc -c`), existing code cited by path and line and never quoted, no sections the format does
+14,000 characters (`wc -c`), existing code cited by path and line and never quoted, no sections the format does
 not list.
 
 - **Goal:** one sentence, in the user's words.
@@ -145,7 +145,9 @@ not list.
   the user's instructions asks for it; name which. Every other row keeps today's result. A rule the change puts
   where it did not live before (a server check for what only the client enforced) copies today's conditions from
   the side that held it, so only the rows the request names change. Where the request's picture of today
-  differs from the code, the code wins and the difference is an assumption.
+  differs from the code, the code wins and the difference is an assumption. A change to how existing data is
+  read, written or returned that the goal does not need (a different query style, a projection, dropped
+  schema defaults, a new reread) is a row too, or it is not made.
 - **Approach:** the standard way to do this, from the first source that has one: how this codebase already does
   it (path), else the documented way of the framework or library at the installed version (its docs, types or
   source in the dependency folder: cite which), else the language's or platform's standard. A change that plugs
@@ -161,6 +163,21 @@ not list.
   that confirms the project's local and deployed setups provide it (a path in its config, docs or compose
   file). A need that is unconfirmed is replaced now by a design that does without it; never build on one and
   discover it at release. `none` when the change is plain code.
+- **Writers:** for each record or collection the change guards or validates, every path in the repository
+  that creates, updates or deletes it (search the whole repository for its model, table and route, not only
+  the feature's files), each with path and line and marked `in scope` or `known gap`. A guard that one writer
+  skips is not a guard: a writer the goal needs guarded is in Scope now, never found by review later. `none`
+  when the change guards no stored data.
+- **Enforcement:** for each guarantee the change adds (a check, a relationship, a uniqueness, a limit), where it
+  holds when two requests race: the predicate inside the write's own filter (a conditional update), a unique
+  index, or a single record that owns the relationship so one atomic write keeps it. Prefer a design where a
+  single record owns the guarantee over one that keeps two records in step; coordination across records (a
+  transaction, a lock, a queue) only when no single-record design meets the user's words and Runtime needs
+  confirms it. A check read before a separate write is named as such, with the actor who could win the race.
+  `none` when the change adds no guarantee.
+- **Known gaps:** problems found while exploring that this change leaves as they are, each with path and line
+  and why it is out of scope (it is older than this change, or the goal does not name it). The reviewers get
+  this list; a finding that matches one goes to the report, not into another round. `none` when there are none.
 - **Acceptance:** numbered `A1`, `A2`…, each one rule in the form `When <trigger, state or input>, <who or
   what> <observable result>`, including the design note's states and, for a mockup, its listed values at each
   width as rules QA can measure. Each edge the premortem keeps (an empty or
@@ -208,7 +225,9 @@ not list.
 
 ### Plan gate
 
-Before building, check the plan item by item and fix every no. It is your own check, never a stop:
+Before building, run `cpipe.py plan-check <run dir> <worktree>` and fix every FIX it prints (missing sections,
+coordination with no confirmed runtime need, steps without Verify, acceptance rules no step covers, Scope paths
+that do not exist, size). Then check the plan item by item and fix every no. It is your own check, never a stop:
 
 - Every step's path exists (`git ls-files <path>`) or is marked `(new)`, and every function or class it names is
   found in that file (`grep -n`).
@@ -228,19 +247,25 @@ Before building, check the plan item by item and fix every no. It is your own ch
   and no step is on the not-standard list of `steps/build.md`, Standard approach.
 - For each automated acceptance example, bind the checklist item to the normalized test name as soon as it exists (`track <run dir> bind <id> <check> "<exact test ID>"`). Keep manual QA as an observation, not a pretend automated test.
 - Runtime needs is `none` or every need cites where the project's setups provide it.
+- Every writer in Writers marked `in scope` is in a step; every guarantee in Enforcement names its mechanism;
+  every Known gap names why it is out of scope.
 - Every acceptance rule has the `When … <result>` form and is covered by a test that starts at an entrance.
 - Every L line has an acceptance rule per field and context it matches (each field in the output, the time in
   the zone the existing feature uses), and its test runs with data in a zone other than UTC and the machine's.
-- The plan is at most 12,000 characters and has only the sections above. Over it, cut prose, quoted code and
+- The plan is at most 14,000 characters and has only the sections above. Over it, cut prose, quoted code and
   repeats, and merge steps that change one function, until it fits.
 
-**Second opinion.** With a plan profile and a review profile, a plan of 6 steps or more, or one that touches
-authentication, permissions, payments, deletion, migrations or the shape of stored data, gets one read by the
-review profile before the build (`roles.md` in `cpipe:run`, Plan review). It is never a stop: its findings go
-into the build brief, and the builder corrects the plan where one holds, as for anything the code contradicts.
+**Second opinion.** With a review profile, a plan of 6 steps or more, or one that touches authentication,
+permissions, tenancy, payments, deletion, migrations, concurrent writes or the shape of stored data, gets one
+read by the review profile before the first build (`roles.md` in `cpipe:run`, Plan review). A design flaw found
+here costs one plan edit; found in code review it costs build and review rounds. Sort its findings as
+`steps/review.md` does (a finding is not a requirement; an older problem is a known gap). Whoever wrote the plan
+revises `plan.md` once for every **act** finding, adds the rest to Known gaps, and reruns `plan-check`. It is one
+pass, never a stop and never a second plan review.
 
-Post the plan's goal and step count in one line together with your next tool call and start building; do not
-wait for approval.
+When a profile wrote the plan, run `plan-check` yourself before the first build brief; a FIX resumes the plan
+session with only the FIX lines, never starts the build. Post the plan's goal and step count in one line
+together with your next tool call and start building; do not wait for approval.
 If the user steers mid-run, revise `plan.md`, note why in the run log and continue. If the user cancels, remove the
 worktree and branch you created (nothing is committed on them) and the base worktree.
 

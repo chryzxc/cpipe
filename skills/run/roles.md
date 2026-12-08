@@ -101,7 +101,7 @@ pages to learn the command line.
    - **plan:** the request, the worktree, the base commit, the check commands from set up, the path
      `<run dir>/plan.md` to write the plan to, and the design note's path when there is one. Ask it to follow
      `steps/plan.md` steps 2, 4 and 5 (explore, decide, plan; set up's checks and baseline are given, so it skips
-     them), the plan gate included, with the plan at most 12,000 characters. It changes no project code: the only
+     them), the plan gate included, with the plan at most 14,000 characters. It changes no project code: the only
      file it writes in the worktree is a bug's reproducing test. Ask for this reply: the kind; the plan's step
      count and its assumptions; the RED output when it reproduced a bug; anything left.
    - **build**, a delivery's first brief: the request, the worktree, the base commit, the check commands from set
@@ -130,9 +130,12 @@ pages to learn the command line.
    - **review:** the reviewer brief from `steps/review.md`; **security:** its security brief, not the full one.
    - **plan review** (`steps/plan.md`, Second opinion): the review profile in a session of its own, so the code
      review later still reads the diff fresh. The brief gives the request, the worktree and `plan.md`'s path,
-     and asks, without editing anything, for what the plan misses: an entrance, consumer or guard; an edge or
-     sequence from the premortem lenses with no rule; a rule whose test does not start at an entrance; a step
-     that cannot work as written. Each as one line with file and line, at most 10. Budget 600.
+     and asks, without editing anything, for what the plan misses: a writer of guarded data that Writers does
+     not list; a guarantee in Enforcement that a race, a retry or another writer gets past; a runtime need the
+     project's setups do not provide; stored shapes (legacy, missing or null fields) the behavior table skips;
+     an entrance, consumer or guard; an edge or sequence from the premortem lenses with no rule; a rule whose
+     test does not start at an entrance; a step that cannot work as written. Each as one line with file and
+     line, at most 10. Budget 600.
    - **explore** (no plan or build profile): the request and the worktree. Ask for a read-only map: the
      instructions that apply, the files to change, the flow map as `steps/plan.md` step 2 describes, helpers to
      reuse. Paths and line numbers, no edits.
