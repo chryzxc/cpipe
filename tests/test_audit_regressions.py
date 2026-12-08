@@ -93,3 +93,55 @@ def test_truncated_role_reply_preserves_resume_identity_and_footer(tmp_path):
     log.write_text('header\n' + 'A' * 6000 + '\nsession_id: abc-123\n' + 'B' * 6000 + '\ncpipe_profile: reviewer\ncpipe_resume: new\nexit 0\n')
     result = facts.preview(log)
     assert len(result) <= 4096 and b'session_id: abc-123' in result and result.endswith(b'cpipe_resume: new\nexit 0\n')
+
+
+def test_role_preview_is_the_reply_without_tool_panes(tmp_path):
+    """A build log was 28.6K with 294 tool-pane lines and a 3.8K reply; the chat read the whole log three times."""
+    log = tmp_path / 'build-3.txt'
+    panes = ''.join(f'\u2502 +    line {i} of a diff pane\r\n' for i in range(400))
+    log.write_text("\x1b[33m\u26a0 Config issues detected in config.yaml:\x1b[0m\n  \x1b[33m\u26a0 fallback_model is missing\n"
+                   "  Run 'hermes doctor' for fix suggestions.\n\n\u21bb Resumed session s-1 (1 user message)\n"
+                   + panes + 'Result: partial rework.\n- REV-001: passed\n\nsession_id: s-1\n'
+                   'cpipe_profile: forge\ncpipe_resume: s-1\nexit 0\n')
+    for text in (facts.preview(log).decode(), facts.reply(log)):
+        assert 'Result: partial rework.' in text and 'REV-001' in text and 'session_id: s-1' in text
+        assert 'diff pane' not in text and 'Config issues' not in text and 'Resumed session' not in text
+    assert facts.preview(log).decode().endswith('exit 0\n')
+
+
+def test_compacted_session_is_named_for_a_fresh_next_round(tmp_path, monkeypatch):
+    """A resumed build session compacted nine times in 118 calls and reread the same files after each one."""
+    import sqlite3
+    home = tmp_path / 'hermes'
+    (home / 'profiles/forge').mkdir(parents=True)
+    db = sqlite3.connect(home / 'profiles/forge/state.db')
+    db.execute('create table messages (session_id text, role text, content text)')
+    db.executemany('insert into messages values (?, ?, ?)', [
+        ('s-1', 'user', 'brief'), ('s-1', 'user', '[CONTEXT COMPACTION \u2014 REFERENCE ONLY] x'),
+        ('s-1', 'user', '[CONTEXT COMPACTION \u2014 REFERENCE ONLY] y'), ('s-2', 'user', 'brief')])
+    db.commit()
+    db.close()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    log = tmp_path / 'build-3.txt'
+    log.write_text('Result: ok\nsession_id: s-1\nexit 0\n')
+    line = facts.compacted('forge', log)
+    assert 'compacted 2 times' in line and 'new session' in line
+    log.write_text('Result: ok\nsession_id: s-2\nexit 0\n')
+    assert facts.compacted('forge', log) == ''
+    monkeypatch.setenv('HERMES_HOME', str(home / 'profiles/forge'))
+    log.write_text('Result: ok\nsession_id: s-1\nexit 0\n')
+    assert 'compacted 2 times' in facts.compacted('forge', log)
+    assert facts.compacted('nobody', log) == ''
+
+
+def test_sessions_do_not_reload_what_they_hold():
+    root = Path(__file__).parents[1] / 'skills/run'
+    header = (root / 'header.md').read_text()
+    lean = header.split('## Lean', 1)[1]
+    assert 'still in your context' in lean
+    roles = (root / 'roles.md').read_text()
+    assert 'cpipe.py reply' in roles and 'compacted' in roles
+    review = (root / 'steps/review.md').read_text()
+    assert 'never point the reviewer at this file' in review
+    skill = (root / 'SKILL.md').read_text()
+    assert 'other skill' in skill

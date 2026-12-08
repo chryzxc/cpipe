@@ -17,6 +17,8 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
   python3 cpipe.py rounds <run dir>
   python3 cpipe.py plan-check <run dir> [<worktree>]
+  python3 cpipe.py reply <role log>
+  python3 cpipe.py compacted <profile> <role log>
   python3 cpipe.py lanes <batch dir> [--at-once <n>] [--report <lane>]
   python3 cpipe.py cost <run dir> <worktree> [--start [--reopen] | --final]
   python3 cpipe.py port <source commit or from..to> <base> [--repo <source repository>]
@@ -1829,9 +1831,58 @@ def port(source, base, repo=None, root="."):
     return "\n".join(lines)
 
 
+ROLE_LOG = re.compile(r'(?:build|plan|qa|review|security|explore|design)-\d+\.txt')
+PANE = re.compile(r'^\s*[\u2500-\u257f\u2504\u250a]|^\s*\u26a0|^\s*Run .hermes doctor.|^\u21bb Resumed session ')
+
+
+def reply(path):
+    """A role log without the session's tool panes (diffs, file reads) and start-up notices: the reply the
+    role wrote and the launcher's footer. The whole log stays on disk as the evidence."""
+    text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', Path(path).read_text(errors='replace').replace('\r\n', '\n'))
+    lines = [line for line in text.splitlines(keepends=True) if not PANE.match(line)]
+    return re.sub(r'\n{3,}', '\n\n', ''.join(lines)).lstrip('\n')
+
+
+def compacted(profile, log):
+    """A line naming the role session in <log> when its profile's history shows it compacted: a session that long
+    rereads what it dropped, so the next round for the role starts in a new session (roles.md)."""
+    found = re.findall(r'(?m)^session_id: ([\w.-]{1,128})\s*$', _read(Path(log)))
+    if not found or not re.fullmatch(r'[\w.-]+', profile or ''):
+        return ''
+    home = Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes')
+    root = home.parent.parent if home.parent.name == 'profiles' else home
+    db_path = root / 'state.db' if profile == 'default' else root / 'profiles' / profile / 'state.db'
+    if not db_path.is_file():
+        return ''
+    try:
+        db = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
+        try:
+            count = db.execute("SELECT count(*) FROM messages WHERE session_id = ? AND role = 'user' AND "
+                               "content LIKE '[CONTEXT COMPACTION%'", (found[-1],)).fetchone()[0]
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return ''
+    if not count:
+        return ''
+    return (f'Session {found[-1]} compacted {count} times: give its next round to a new session from a handoff '
+            "(the role part, the reply's done and left, the files changed), not --resume (roles.md, One session).")
+
+
 def preview(path):
-    """Bound a notification, not the evidence. Preserve both the diagnostic and the runner footer."""
+    """Bound a notification, not the evidence. Preserve both the diagnostic and the runner footer. A role log
+    previews its reply (`reply`), without the tool panes."""
     limit = 4096
+    if ROLE_LOG.fullmatch(Path(path).name):
+        data = reply(path).encode()
+        if len(data) <= limit:
+            return data
+        notice = f'\n… full log: {path}\n'.encode()
+        session = re.findall(rb'(?m)^session_id: [\w.-]{1,128}$', data)
+        if session and session[-1] not in data[-(limit // 2):]:
+            notice += session[-1] + b'\n'
+        room = limit - len(notice)
+        return (data[:room // 3] + notice + data[-(room - room // 3):]).decode('utf-8', 'ignore').encode()
     with Path(path).open('rb') as stream:
         size = os.fstat(stream.fileno()).st_size
         stream.seek(max(0, size - limit))
@@ -1920,6 +1971,11 @@ def main(argv):
         print(brief(*args[:4], resume="--resume" in args[4:], bare="--bare" in args[4:]), end="")
     elif cmd == "rounds":
         print(rounds(args[0]))
+    elif cmd == "reply":
+        print(reply(args[0]), end="")
+    elif cmd == "compacted":
+        if line := compacted(args[0], args[1]):
+            print(line)
     elif cmd == "plan-check":
         line = plan_check(args[0], args[1] if len(args) > 1 else None)
         print(line)

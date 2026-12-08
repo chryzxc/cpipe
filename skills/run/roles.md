@@ -59,7 +59,9 @@ reads the code again. So the code is explored once, each role keeps one session,
   only when neither is set: a second reader repeats the reading. Steps 2, 4 and 5 are the planner's or the
   builder's, apart from set up's checks and baseline (`steps/setup.md`).
 - **A thin chat.** With a build profile, read source or test files only to decide or check the route. Leave bug
-  reproduction and inspecting findings to the role. Read the replies, `git status --short`, `git diff --stat`
+  reproduction and inspecting findings to the role. Read the replies (the launcher prints each one without its
+  tool panes; `python3 <skill dir>/bin/cpipe.py reply <log>` prints it again, and the raw log is evidence you do
+  not read), the `<role>-reply.md` a reply names, `git status --short`, `git diff --stat`
   and `--name-only`, the output of the
   completion gate's searches, the result lines of the checks, and the sections of `plan.md` a check, a brief or
   the report needs: find them by heading (`grep -n '^\(#\|- \*\*\)' plan.md`) and read those line ranges, never
@@ -191,8 +193,9 @@ pages to learn the command line.
    A resumed session keeps the run budget it started with (the script leaves the flag off), so the limit (the
    follow-up's budget plus 300) is what holds it to its own budget.
    A new session reads the code again from nothing, tens of replies; start one only when the resume fails, the next
-   delivery is in another repository, or the session ended at its turns or budget with work left: a session that
-   long is past its best, so the next one starts fresh from a handoff (the role part, then what its reply says it
+   delivery is in another repository, the launcher printed that the session compacted, or the session ended at
+   its turns or budget with work left: a session that long is past its best (each compaction drops the files it
+   read, which it then reads again, and carries a long summary into every later reply), so the next one starts fresh from a handoff (the role part, then what its reply says it
    finished and what is left, and the files it changed). Note why in the run log. A follow-up brief holds only
    what is new: the launcher puts the header's working rules (Lean in `header.md`) in front of it again, as the
    session's copy can be older or lost to a compaction, and the session already has the rest and the step files,

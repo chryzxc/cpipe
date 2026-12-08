@@ -72,7 +72,7 @@ The user's instructions for this work, word for word; they settle the questions 
 <instructions>
 Report findings with their evidence and the fix you suggest, never a verdict such as hold, blocked or not
 ready for release: the delivery run decides.
-Use your own skills for this kind of work where you have them.
+Use your own skills for this kind of work where you have them, each loaded once per session.
 Keep it lean: the project's own dev server, test runner and tools first; evidence is the command and its
 result; no hash manifests, integrity receipts or copies of the tree. At your time budget, stop and reply
 with what you have and what is left.
@@ -97,6 +97,8 @@ Report the affected criterion as unverified and continue only with independent, 
 Code existing is `implemented`, not `done`; a behavior you could not run is `not-verified` with the machine's
 limitation, never passed. These are findings for the delivery run to record, not permission to edit its state.
 Read only the relevant lines once. Batch independent calls; wait for edits before running their checks.
+A skill or file you loaded earlier in this session is still in your context: load it again only after a
+compaction removed it.
 Test and build output goes through `sh <skill dir>/bin/check.sh <seconds> <run dir>/logs/<check>.txt <command>`;
 it prints the tail and preserves the command's exit status. Use `-h` before seconds for a heavy job.
 Run no test suite and no build your step does not ask for: the brief gives the checks' results on this tree.

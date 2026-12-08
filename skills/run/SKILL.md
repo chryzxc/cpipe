@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.64.0
+version: 4.65.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -60,7 +60,9 @@ route/step file; resume `continue.md` for a stopped chat or explicit continue. P
 unless evidence warrants escalation. For a follow-up after delivery read `follow-up.md`.
 
 Load `roles.md` only before using a specialist; `steps/<name>.md` only for the full-delivery step you are doing;
-`facts.md` on the first unknown helper. Load `lifecycle.md` for a wait, approval issue, steering or turn limit.
+`facts.md` on the first unknown helper. A cpipe file already in your context is not loaded again. These files
+are the run's procedure: load another skill only when a step names it or the run needs something no cpipe file
+covers (writing a pull request body), once per run, never for a step a profile does. Load `lifecycle.md` for a wait, approval issue, steering or turn limit.
 Use a bounded completion event for real background work. Work on independent items while waiting; no polling,
 progress timers, or duplicate launch. On failure or rework load `recovery.md`; a new attempt needs a different
 check, finding, revision or repair, not another restatement. Explicit stop closes this run and its own jobs.

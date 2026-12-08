@@ -16,7 +16,9 @@ Review is required. For technical failures use `roles.md`, When a role fails, pr
 explicit provider safety refusal is not a technical failure. Leave the affected criterion unverified; do not
 retry or reroute it, and continue reviews and checks independent of the refused action.
 
-Give the reviewer only what it needs, not your reasoning:
+Give the reviewer only what it needs, not your reasoning. The brief below is the reviewer's whole procedure:
+never point the reviewer at this file (it is this chat's, and a reviewer that loads it reads the run's
+procedure instead of the code):
 
 ```
 Review this change. You did not write it. Read the code; do not edit anything. The checks below already ran

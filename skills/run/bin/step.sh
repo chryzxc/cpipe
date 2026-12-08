@@ -1,8 +1,8 @@
 . "$(dirname "$0")/preview.sh" || exit 2
 # sh step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> [--resume <id>] [--reasoning <effort>]
 # Runs one role session from <run dir>/brief-<role>-<round>.md behind header.md (`cpipe.py brief`) under the time limit,
-# its output in logs/<role>-<round>.txt, then prints the log's end (the reply and the session id) and the
-# run's round counts (`cpipe.py rounds`).
+# its output in logs/<role>-<round>.txt, then prints the reply without tool panes and the session id, whether
+# that session compacted (`cpipe.py compacted`) and the run's round counts (`cpipe.py rounds`).
 # <who>: hermes -p <profile> chat, or the output of `cpipe.py chat`.
 usage() {  # a malformed launch fails here, before any session starts or log is written, and costs no model turn
   echo "step.sh: $1" >&2
@@ -67,6 +67,7 @@ status=$?
 printf 'cpipe_profile: %s\n' "$profile" >>"$log"
 printf 'cpipe_resume: %s\n' "$resume" >>"$log"
 echo "exit $status" >>"$log"; preview "$log"
+python3 "$(dirname "$0")/cpipe.py" compacted "$profile" "$log"
 python3 "$(dirname "$0")/cpipe.py" rounds "$r"
 diagnostic=$?
 [ "$status" -ne 0 ] && exit "$status"
