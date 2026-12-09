@@ -129,7 +129,8 @@ pages to learn the command line.
    - **qa:** the acceptance criteria (`plan.md`), the design note and its mockup, how to start the app, and
      verify's broader suite result for this tree (start QA once verify has it). Ask it to follow `steps/qa.md`
      without editing the repository and reply with each item's result and evidence, a passed item in one line.
-   - **review:** the reviewer brief from `steps/review.md`; **security:** its security brief, not the full one.
+   - **review** and **security:** the fields from `steps/review.md`, Brief the reviewer; the launcher adds each one's
+     procedure from `briefs/` to a new session.
    - **plan review** (`steps/plan.md`, Second opinion): the review profile in a session of its own, so the code
      review later still reads the diff fresh. The brief gives the request, the worktree and `plan.md`'s path,
      and asks, without editing anything, for what the plan misses: a writer of guarded data that Writers does

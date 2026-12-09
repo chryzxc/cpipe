@@ -348,7 +348,7 @@ The chat's context is the scarcest resource in a long run, so cpipe decides what
   `now.md` and reloads only the run skill and the current step, never every skill it loaded before.
 - **One header.** The launcher puts the same header of working rules in front of every role brief (`header.md`),
   and only those rules in front of a follow-up, so no brief can drop or reword them.
-- **Lean briefs.** A role's brief holds facts (goal, acceptance, diff, check states), not reasoning, and points
+- **Lean briefs.** The reviewer and security procedures live in `skills/run/briefs/` and reach a new session through the launcher, so the coordinator never loads them. A role's brief holds facts (goal, acceptance, diff, check states), not reasoning, and points
   to `plan.md` by its path instead of copying it or the run log. A fix round lists the findings themselves, not
   the reviewers' reports. A profile replies in at most 20 lines; findings, failures and corrections that do not
   fit go in a file, each in at most 5 lines, without what passed or what it did not do.

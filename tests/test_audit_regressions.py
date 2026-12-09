@@ -142,6 +142,21 @@ def test_sessions_do_not_reload_what_they_hold():
     roles = (root / 'roles.md').read_text()
     assert 'cpipe.py reply' in roles and 'compacted' in roles
     review = (root / 'steps/review.md').read_text()
-    assert 'never point the reviewer at this file' in review
+    assert 'never point a reviewer at this file' in review
     skill = (root / 'SKILL.md').read_text()
     assert 'other skill' in skill
+
+
+def test_reviewer_procedure_reaches_new_sessions_without_the_coordinator_loading_it(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).parents[1] / 'skills/run/bin'))
+    import cpipe as helper
+    skill = Path(__file__).parents[1] / 'skills/run'
+    assert 'Review against:' not in (skill / 'steps/review.md').read_text()
+    (tmp_path / 'brief-review-1.md').write_text('Goal: fix it\n')
+    (tmp_path / 'brief-security-1.md').write_text('Goal: fix it\n')
+    fresh = helper.brief(str(tmp_path), str(tmp_path), 'review', 1)
+    assert 'Goal: fix it' in fresh and 'Review against:' in fresh and 'Symptom patches' in fresh
+    assert 'Review against:' not in helper.brief(str(tmp_path), str(tmp_path), 'review', 1, resume=True)
+    security = helper.brief(str(tmp_path), str(tmp_path), 'security', 1)
+    assert 'Access:' in security and 'Review against:' not in security

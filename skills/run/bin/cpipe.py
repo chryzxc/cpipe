@@ -1511,6 +1511,9 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
             if len(misses) >= 2 and re.search(rf"(?<![\w-]){re.escape(item['id'])}(?![\w-])", task):
                 guidance.append(f"{item['id']}: {len(misses)} distinct attempts; last observation: "
                                 f"{list(misses.values())[-1]}. Trace the failing entry point; test a different explanation.")
+    procedure = skill / "briefs" / f"{role}.md"  # the role's fixed procedure: the coordinator writes only the fields
+    if not resume and procedure.is_file():
+        head = head.rstrip("\n") + "\n\n" + procedure.read_text().rstrip("\n") + "\n"
     return head + "\n" + "\n".join([*guidance, task])
 
 REPLANS = 2  # SKILL.md, Looping: a third re-plan is a loop, not a new approach
