@@ -148,9 +148,10 @@ def test_sessions_do_not_reload_what_they_hold():
 
 
 def test_reviewer_procedure_reaches_new_sessions_without_the_coordinator_loading_it(tmp_path):
-    import sys
-    sys.path.insert(0, str(Path(__file__).parents[1] / 'skills/run/bin'))
-    import cpipe as helper
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('cpipe_helper_brief', Path(__file__).parents[1] / 'skills/run/bin/cpipe.py')
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
     skill = Path(__file__).parents[1] / 'skills/run'
     assert 'Review against:' not in (skill / 'steps/review.md').read_text()
     (tmp_path / 'brief-review-1.md').write_text('Goal: fix it\n')
