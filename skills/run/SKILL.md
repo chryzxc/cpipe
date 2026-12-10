@@ -42,9 +42,11 @@ code index, never by walking the tree.** First run `sh <skill dir>/bin/index.sh 
 trace in, and again on the run's worktree once it exists): it installs and sets up the index when missing,
 never stops the run, and prints one `index:` line, which goes first under `## Trace`. Query it
 (`codegraph explore "<behavior>"`, `callers`, `impact <symbol>`, each with `-p <checkout>`) and read only the
-lines it names; only when the line says `none` do searches stand in. Also check what earlier runs here already
-traced: `grep -A8 '^## Trace' <git common dir>/worktrees/*/cpipe/spec.md` for the files or area in question,
-confirmed against today's code before use. The task is **big** when any of these is observed:
+lines it names; only when the line says `none` do searches stand in. Also reuse what is already known, in the
+same batch: earlier runs' traces (`grep -A8 '^## Trace' <git common dir>/worktrees/*/cpipe/spec.md`) and one
+`session_search` for the repository and area (past root causes, decisions, the user's corrections). Put what
+still holds under `## Trace` with its source, so the roles get it too, and confirm it against today's code
+before relying on it. The task is **big** when any of these is observed:
 
 - several independent issues or outcomes, each needing its own proof;
 - a requirement the request, code and product leave open, which changes what gets built;
