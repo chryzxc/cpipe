@@ -36,14 +36,13 @@ when work starts, changes phase or waits. Use `lifecycle.md` only for actual wai
    isn't suitable; never touch unrelated changes. When necessary, read only Repository/base and Worktree in
    `steps/setup.md`. Don't sweep old worktrees, spin up a second install, or start a full baseline build by default.
 2. Trace the actual owner, affected callers and preservation case. Record the scope, unchanged behavior, and
-   acceptance examples in a short `spec.md`; trace applicable R/C/D/L rows to the checklist. Escalate for a
-   shared behavior change, uncertain reach, significant UI, data, auth, API, or any applicable independent gate.
-   Examples that can qualify after inspection: correcting local copy, fixing one localized calculation without
-   a shared contract change, or aligning one component to a rendered existing pattern without changing logic,
-   shared styles/tokens or accessibility behavior. File count and the user's adjective “small” are not evidence.
-3. Use one owner for explore, plan, edit, applicable focused QA and cleanup: the configured build profile, if
-   named and applicable (`roles.md` just for the handoff), otherwise this chat. If using a builder, scope its
-   brief to this file's procedure, the acceptance and relevant project checks, not the full step stack. Start with
+   acceptance examples in a short `spec.md`; trace applicable R/C/D/L rows to the checklist. Escalate only on
+   the full-delivery row in `SKILL.md`. An auth, permission or data change stays here with an allowed and a
+   denied example, each proved; a shared function stays here once every caller is traced and its preservation
+   case checked; a UI change stays here with a rendered check.
+3. This chat is the one owner for explore, plan, edit, focused QA and cleanup, as an ordinary prompt would do
+   it: no specialist session, sub-agent or role card unless the user asked for one. Read only what the change
+   touches. Start with
    the failing example for changed behavior and prove the same example passes. On a visual change, render the
    real component at relevant desktop and mobile sizes and exercise adjacent/interactive states; capture any
    requested evidence. If not verified, keep it explicit; never substitute a build for a rendered check.
@@ -53,8 +52,8 @@ when work starts, changes phase or waits. Use `lifecycle.md` only for actual wai
    never invent it. Required project checks, verification and any requested durable local save still apply. If a
    required check or independent role needs more work, keep the evidence and escalate; do not call it advisory.
 5. Use the same gate, scoped commit rules, and required publication receipts as full delivery. Load
-   `steps/publish.md` only for the actual action; never infer permission to push or open a PR. Load full delivery
-   for release, ready or merge. Freeze usage after the final evidence (`cost --final`). Fill the compact `report`
+   `steps/publish.md` only for the actual action, ready and merge included; never infer permission to push or
+   open a PR. Load full delivery only for a release. Freeze usage after the final evidence (`cost --final`). Fill the compact `report`
    skeleton: the outcome, runnable evidence where useful, unresolved risks or exceptions, the receipt and the
    exact revision. Verify via `report --check`; if tracked, reconcile the exact card via `kanban.md`.
 
@@ -65,4 +64,4 @@ execution section and run log, then load `delivery.md`. Keep the delivery ID, wo
 tracking card. Carry forward still-valid evidence naming its exact revision/scope and recheck affected areas.
 Add the required independent role, focused baseline, or broader evidence before declaring completion; do not
 repeat design, screenshots or handoffs already verified for an unaffected area. Never use a route change to
-retry a provider refusal. If routing is uncertain at the start, use full delivery rather than an exception.
+retry a provider refusal. If routing is uncertain at the start, stay bounded and escalate on evidence.

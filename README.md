@@ -1025,8 +1025,8 @@ Any. It uses the project's own install, test, lint, typecheck and build commands
 instructions and CI workflow.
 
 **Do I need profiles?**
-No. Without `cpipe.yaml`, the full route uses fresh sessions on the chat's model; bounded edits stay in the
-chat. A profile lets a different model or setup take a role. A review profile separates the reviewer from the builder. A
+No. Without `cpipe.yaml`, the full route uses fresh sessions on the chat's model. Bounded edits, the default
+for a single issue, always stay in the chat, with or without profiles. A profile lets a different model or setup take a full-route role. A review profile separates the reviewer from the builder. A
 plan profile lets planning run on a different model from building.
 
 **Can two runs share a machine?**

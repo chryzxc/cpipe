@@ -40,12 +40,14 @@ Inspect only enough to verify the repository, target, controlling rules and scop
 | Observed scope | Next read |
 |---|---|
 | An explanation, lookup or factual inspection; no edit, external write, or independent gate | `lightweight.md` → Inspect |
-| One localized, reversible edit with clear acceptance, focused proof, and no higher gate | `lightweight.md` → Bounded edit |
-| Ambiguous, multi-issue, cross-cutting, security/auth, shared data/API contracts, significant UI, or explicit spec/independent gates | `delivery.md` → Full delivery |
+| One issue this chat can finish and prove with focused checks: a bug fix or contained feature, auth, permission, data or UI included | `lightweight.md` → Bounded edit |
+| Several issues, unresolved requirements, a large cross-cutting change (a new shared contract, a schema migration, many modules), or an explicit request for a spec, parallel lanes, a Kanban card, independent review or a named bot | `delivery.md` → Full delivery |
 
-Apply stricter user or project requirements. Use full delivery for explicit spec, parallel, release,
-ready or merge workflows, new paths or behaviors with unclear blast radius, or when evidence does not establish
-lightweight eligibility. A single Kanban tracking card is not a reason to add specialists: load `kanban.md`,
+Apply stricter user or project requirements. Bounded is the default for code work: this chat does it the way
+an ordinary prompt would, without specialist sessions, so it costs about what that prompt costs. A configured
+roster, an auth or data touch, a ready or merge request, or the word "security" is not by itself a reason for
+full delivery; a release is. When routing is uncertain, start bounded and escalate on evidence. A single
+Kanban tracking card is not a reason to add specialists: load `kanban.md`,
 resolve the exact card first and preserve its saved ownership, dependencies and acceptance. On `--parallel`,
 load `parallel.md` too; separate issues retain separate deliveries. For `--spec`, load `spec.md` before work.
 Record the route and why in `now.md` and `run.md`. Recheck it on new instructions and against the actual diff;
