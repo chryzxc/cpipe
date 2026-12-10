@@ -93,13 +93,13 @@ one brief share one start line.
 
 ### Choose the route before handing off
 
-On the full route, skip a separate planning handoff for one well-defined, low-risk change (for example,
-ordering an existing list). Give the builder Explore, Decide, Plan and Build in one brief: confirm current
-behavior, trace affected callers, record acceptance, then implement and test. This changes ownership, not
-which checks apply: independent QA and review, final verification and publication gates stay as above.
-Use separate planning for ambiguous or cross-cutting work, changes to permissions, persistence or API
-contracts, spec or board runs, or when explicitly required. If exploration reveals those risks, hand the
-findings to the planner before editing; do not repeat completed exploration.
+Every brief starts from `## Trace` in `spec.md` (`SKILL.md`, sizing): the planner or builder confirms it and
+goes past it, never re-explores what it already settled. Use a separate planning handoff when the big signal
+is planning work: open requirements, an unknown root cause, a new flow or design, several issues, a new
+shared contract, or a spec or board run, or when explicitly required. When the trace already settles the
+approach and the signal is only the size of the change, give the builder Decide, Plan and Build in one brief.
+This changes ownership, not which checks apply: independent QA and review, final verification and publication
+gates stay as above.
 
 The lightweight routes and their escalation rules are in `lightweight.md`. When switching to this full route,
 keep the same worktree and tracking card, and retain recorded evidence only for unchanged, unaffected work.

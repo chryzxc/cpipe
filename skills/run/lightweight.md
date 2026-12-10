@@ -14,6 +14,9 @@ Register with `active`, then capture `cost --start`. Reopen a frozen window only
 resume. Keep the user's words verbatim; track each instruction and outcome. Keep the current step and next
 action in `now.md`. No user-facing announcement for skipped orchestration; one meaningful progress line
 when work starts, changes phase or waits. Use `lifecycle.md` only for actual waits, steering or a turn limit.
+Every tool call resends the whole chat, so write the record in as few calls as it allows: one shell call can
+create the folder, `now.md` and `spec.md`, run every `track add`, register and start `cost`; batch independent
+reads and checks the same way.
 
 ## Inspect
 

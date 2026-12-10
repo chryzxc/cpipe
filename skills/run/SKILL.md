@@ -59,8 +59,10 @@ Apply stricter user or project requirements. Bounded work is done in this chat t
 would, without specialist sessions, so it costs about what that prompt costs. A configured roster, an auth or
 data touch, a ready or merge request, or the word "security" is not by itself a big signal. Tell the user the
 size in one line with the signal behind it (`Route: bounded · one permission check, 2 files` or `Route: full ·
-new endpoint, schema and screen`). When unsure, start bounded: the same signals are rechecked against the
-actual diff (`git diff --stat` against the base) after the first edit and before any commit or push. A
+new endpoint, schema and screen`). Save the trace (owner, callers, the change, the signal) under `## Trace` in
+`spec.md`: either route starts from it and nobody explores that ground again. When unsure, start bounded: the
+same signals are rechecked against the actual diff (`git diff --stat` against the base) after the first edit
+and before any commit or push. A
 Kanban tracking card is not a reason to add specialists: load `kanban.md`,
 resolve the exact card first and preserve its saved ownership, dependencies and acceptance. On `--parallel`,
 load `parallel.md` too; separate issues retain separate deliveries. For `--spec`, load `spec.md` before work.

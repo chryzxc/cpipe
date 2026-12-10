@@ -18,6 +18,9 @@ Goal: <one sentence, in the user's words>
 - I1: <an inference: the run's own reading> · why: <one line: the code, history or request that settles it>
 - L1: <what this change outputs or does> · like: <the existing feature of its kind, file:line> · matches: <what>
 
+## Trace
+<owner file:line, its callers, the change it needs, the size signal: plain lines, no ids>
+
 ## Reconcile
 | Spec | Finding | Kind | Settled by |
 

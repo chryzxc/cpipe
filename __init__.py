@@ -70,7 +70,7 @@ STARTED = """**cpipe** · {task}
 
 {flow}
 
-Available profiles (only applicable roles are used):
+Profiles (used only if the task sizes as full delivery):
 
 {team}
 

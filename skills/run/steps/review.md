@@ -143,6 +143,11 @@ otherwise is wrong, so fix the test to the base's behavior and say so in the rep
 
 After the delta review, rerun only affected checks. For any later behavioral edit (including conflict resolution or cleanup), resume the same reviewer on the changed lines and repeat affected QA; a security-sensitive fix also returns to the security reviewer. Purely mechanical edits need no new review. Record which revision each result covers.
 
+**The loop ends at the cap.** Every delta review counts against the review cap (`cpipe.py rounds`). Once it is
+reached, fix the remaining **act** findings in this chat, prove each with its focused check, and stop handing
+off; a later finding is **act** only when it is a regression of this change or the goal is still unmet, and
+everything else goes to the report as a follow-up. A fresh round for the same finding is not progress.
+
 ## Rules
 
 - The reviewer reads; it never edits the code. The builder (or you, without a build profile) makes every fix.
