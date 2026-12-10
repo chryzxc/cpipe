@@ -37,9 +37,10 @@ when work starts, changes phase or waits. Use `lifecycle.md` only for actual wai
    `steps/setup.md`. Don't sweep old worktrees, spin up a second install, or start a full baseline build by default.
 2. Trace the actual owner, affected callers and preservation case. Record the scope, unchanged behavior, and
    acceptance examples in a short `spec.md`; trace applicable R/C/D/L rows to the checklist. Escalate only on
-   the full-delivery row in `SKILL.md`. An auth, permission or data change stays here with an allowed and a
-   denied example, each proved; a shared function stays here once every caller is traced and its preservation
-   case checked; a UI change stays here with a rendered check.
+   a big signal in `SKILL.md`, observed in the trace or in `git diff --stat` against the base after the first
+   edit and before each commit. An auth, permission or data change stays here with an allowed and a
+   denied example, each proved; a shared function stays here once every caller is traced and none relies on
+   what changes; a UI change stays here with a rendered check.
 3. This chat is the one owner for explore, plan, edit, focused QA and cleanup, as an ordinary prompt would do
    it: no specialist session, sub-agent or role card unless the user asked for one. Read only what the change
    touches. Start with

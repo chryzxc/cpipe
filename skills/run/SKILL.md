@@ -35,18 +35,32 @@ their settings. Use the project's own rules and checks. Load references only whe
 
 ## Route from the request and the actual scope
 
-Inspect only enough to verify the repository, target, controlling rules and scope. Choose without a keyword:
+Size the task from the code, never from a keyword or the user's adjective. Verify the repository, target and
+controlling rules, then trace once: find the code that owns the behavior, its callers and the change it needs
+(a few searches and reads, the same ones the work itself needs, so nothing is read twice). The task is **big**
+when any of these is observed:
+
+- several independent issues or outcomes, each needing its own proof;
+- a requirement the request, code and product leave open, which changes what gets built;
+- new behavior across layers (an endpoint, its data and its screen), or a new or changed shared contract: API
+  shape, schema or migration, shared component, style tokens, or a function other callers rely on as it is;
+- a root cause still unknown after the trace, so the blast radius is unknown;
+- a new screen or user flow that needs design;
+- an expected diff one focused set of tests cannot prove (as a guide: beyond ~8 source files or ~300 lines);
+- a release, or the user asking for a spec, parallel lanes, a Kanban card, independent review or a named bot.
 
 | Observed scope | Next read |
 |---|---|
 | An explanation, lookup or factual inspection; no edit, external write, or independent gate | `lightweight.md` → Inspect |
-| One issue this chat can finish and prove with focused checks: a bug fix or contained feature, auth, permission, data or UI included | `lightweight.md` → Bounded edit |
-| Several issues, unresolved requirements, a large cross-cutting change (a new shared contract, a schema migration, many modules), or an explicit request for a spec, parallel lanes, a Kanban card, independent review or a named bot | `delivery.md` → Full delivery |
+| A code change with none of the big signals: a bug fix or contained feature, auth, permission, data or UI included | `lightweight.md` → Bounded edit |
+| Any big signal | `delivery.md` → Full delivery (plan, build, QA, review and the other applicable roles) |
 
-Apply stricter user or project requirements. Bounded is the default for code work: this chat does it the way
-an ordinary prompt would, without specialist sessions, so it costs about what that prompt costs. A configured
-roster, an auth or data touch, a ready or merge request, or the word "security" is not by itself a reason for
-full delivery; a release is. When routing is uncertain, start bounded and escalate on evidence. A single
+Apply stricter user or project requirements. Bounded work is done in this chat the way an ordinary prompt
+would, without specialist sessions, so it costs about what that prompt costs. A configured roster, an auth or
+data touch, a ready or merge request, or the word "security" is not by itself a big signal. Tell the user the
+size in one line with the signal behind it (`Route: bounded · one permission check, 2 files` or `Route: full ·
+new endpoint, schema and screen`). When unsure, start bounded: the same signals are rechecked against the
+actual diff (`git diff --stat` against the base) after the first edit and before any commit or push. A
 Kanban tracking card is not a reason to add specialists: load `kanban.md`,
 resolve the exact card first and preserve its saved ownership, dependencies and acceptance. On `--parallel`,
 load `parallel.md` too; separate issues retain separate deliveries. For `--spec`, load `spec.md` before work.
