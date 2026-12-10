@@ -38,7 +38,8 @@ reads and checks the same way.
    project's worktree convention and reuse an eligible worktree. Create a worktree if the current checkout
    isn't suitable; never touch unrelated changes. When necessary, read only Repository/base and Worktree in
    `steps/setup.md`. Don't sweep old worktrees, spin up a second install, or start a full baseline build by default.
-2. Trace the actual owner, affected callers and preservation case. Record the scope, unchanged behavior, and
+2. Trace the actual owner, affected callers and preservation case through the code index (`SKILL.md`, Route:
+   `bin/index.sh` on the worktree, then `codegraph` queries). Record the scope, unchanged behavior, and
    acceptance examples in a short `spec.md`; trace applicable R/C/D/L rows to the checklist. Escalate only on
    a big signal in `SKILL.md`, observed in the trace or in `git diff --stat` against the base after the first
    edit and before each commit. An auth, permission or data change stays here with an allowed and a

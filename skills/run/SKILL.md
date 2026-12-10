@@ -37,8 +37,14 @@ their settings. Use the project's own rules and checks. Load references only whe
 
 Size the task from the code, never from a keyword or the user's adjective. Verify the repository, target and
 controlling rules, then trace once: find the code that owns the behavior, its callers and the change it needs
-(a few searches and reads, the same ones the work itself needs, so nothing is read twice). The task is **big**
-when any of these is observed:
+(a few searches and reads, the same ones the work itself needs, so nothing is read twice). **Trace through the
+code index, never by walking the tree.** First run `sh <skill dir>/bin/index.sh <checkout>` (the checkout you
+trace in, and again on the run's worktree once it exists): it installs and sets up the index when missing,
+never stops the run, and prints one `index:` line, which goes first under `## Trace`. Query it
+(`codegraph explore "<behavior>"`, `callers`, `impact <symbol>`, each with `-p <checkout>`) and read only the
+lines it names; only when the line says `none` do searches stand in. Also check what earlier runs here already
+traced: `grep -A8 '^## Trace' <git common dir>/worktrees/*/cpipe/spec.md` for the files or area in question,
+confirmed against today's code before use. The task is **big** when any of these is observed:
 
 - several independent issues or outcomes, each needing its own proof;
 - a requirement the request, code and product leave open, which changes what gets built;

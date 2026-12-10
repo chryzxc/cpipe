@@ -51,6 +51,9 @@ For a board-mode run on an explicitly named card, load `kanban.md` and resolve t
    virtual environment. Always inside a worktree, never globally; do not change the lockfile unless the task is
    about dependencies. Copy local env files (`.env`) from the user's checkout only if the checks need them, and
    never print their contents. The install itself runs in step 8.
+   The code index is the exception to "never globally": run `sh <skill dir>/bin/index.sh <worktree>` now and
+   put its `index:` line first under `## Trace` in `spec.md` (`SKILL.md`, Route). It installs codegraph if
+   missing and builds the worktree's index in the background, so nothing waits on it.
 5. **Run log.** Start it and `now.md` (`cpipe:run`, Run log) with the task, the user's instructions word for word
    (from the task and from the conversation about this work), the base, the worktree and the roles line. A run
    in a worktree an earlier run delivered (its `cpipe/` run dir is there) carries that run's instructions and
