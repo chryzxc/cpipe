@@ -116,6 +116,21 @@ scheduled session), end the turn on the `❓` lines instead; a Kanban card block
 questions as its reason. The answer starts the next turn. A `FIX` or `WAIT` is never ended on a question line:
 that turn is still the loop's.
 
+## Permission
+
+A limit is never a reason to drop the goal. When the goal (or a user's instruction) needs what a rule or a limit
+stops (a large refactor, a module or service past the scope, another round past a cap, a limit the user wrote
+themselves), the run asks once, with what it recommends:
+
+`track <run dir> set <id> user "permission: <what the goal needs and the limit that stops it> · recommended:
+<your advice and why, with its size and risk, and the smaller alternative and what it gives up>"`
+
+`gate` treats it like a spec question (`ASK`): post it as a `❓` line, keep working on everything the answer does
+not change, and ask it with the clarify tool once nothing else is left, the recommendation as the first choice.
+Never report the goal as blocked, unresolved or "a follow-up" instead of asking. A yes is built in this run; a no
+closes the item with their words and the report names what the goal is missing. cpipe's own scope paragraph in
+the run's message is cpipe's, not the user's: it is never an R, C or N line.
+
 ## Planned before the run
 
 The user may plan in the chat before starting cpipe: talking it through, or the host's plan mode writing a plan

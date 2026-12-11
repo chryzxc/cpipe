@@ -59,10 +59,13 @@ their own requests; one that needs another user's write at the same moment (a re
 **consider**. **consider** is for problems the task does not cover: pre-existing behavior the change leaves as it
 was, unrelated code, hardening beside the fix.
 
-**A large refactor is its own delivery.** A fix that needs a refactor (a new transaction, lock or fence layer,
-moving shared logic, rewriting how several modules work together) or touches code well past the task's own
-paths is not done in this run, even for an **act** finding: take the smallest change that meets the task, and
-list the refactor as a follow-up delivery in the report, with the finding, the files and the change it needs.
+**A large refactor is asked, never dropped.** A refactor (a new transaction, lock or fence layer, moving shared
+logic, rewriting how several modules work together) or code well past the task's own paths that only hardens or
+tidies is a recommended follow-up delivery in the report, with the finding, the files and the change it needs.
+When the goal itself needs it (an **act** finding with no smaller fix that meets the task), the run never drops
+it, reports the goal as blocked or ships the change without it: ask the user once (`spec.md`, Permission) with
+the refactor, its size and risk, and your recommendation, plus the smaller alternative and what it gives up. Keep
+working on everything the answer does not change; build the refactor at once when the answer is yes.
 A problem the old code already had, in the same form, is **consider** even right beside the change: a
 check-then-write race the old code had on the same data, a hole in a path the goal does not name (a delete path
 in a task about reads). The goal is met when the change does what it says and breaks nothing; hardening the
@@ -122,9 +125,9 @@ Brief every **act** finding as a fix at its cause (`steps/build.md`, Root cause)
 scope" or "investigate": the builder is not the one who decides it is out of scope. A builder that answers it cannot
 be fixed in scope (the fix needs other files, other write paths or a conditional write) gets the same finding back
 at once, with those paths added to the plan and the approach it named as the one to build, unless that approach is a
-large refactor (A large refactor is its own delivery, above): then it goes to the report. It stays open only when
-the fix needs what this run cannot do: a change in another repository or service, a migration of live data, access
-or credentials it does not have. Then it leads the report with what was tried and the fix it needs.
+large refactor (A large refactor is asked, never dropped, above). When the fix needs what this run cannot do
+alone (a change in another repository or service, a migration of live data, access or credentials it does not
+have), ask it the same way with the fix you recommend and what it needs from the user; never end on "open".
 
 **When fixes fight.** A fix that breaks today's behavior, with no change found that keeps both after one more
 approach: the working behavior wins, unless that fix is the goal itself. Restore the files of the last verify

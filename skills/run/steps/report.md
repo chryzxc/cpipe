@@ -15,7 +15,8 @@ for the user's answers first (`spec.md`). Check that every step in the report's 
 the goal is met. For any other step, go back and loop until it is (`cpipe:run`, Limits): fix every **act**
 finding and
 QA failure, retry a required check another way, merge when asked. A step stays open only when the run truly
-cannot close it: something only the user may do, or a check that needs what this machine does not have. A question
+cannot close it: something only the user may do, a permission asked with your advice (`spec.md`, Permission),
+or a check that needs what this machine does not have. A question
 about how the code should behave, a needed policy, a role's hold or blocked verdict, a builder saying a fix is out
 of scope (`steps/review.md`, Fix and the delta review), or a flaky result whose cause is unknown (`steps/verify.md`,
 New failures) never keeps a step open. Decide it from the user's instructions (`cpipe:run`, The user's

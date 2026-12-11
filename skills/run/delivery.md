@@ -248,8 +248,8 @@ On the first failing check, repeated miss, replan or stalled run, load `recovery
   (`steps/setup.md`).
 - Stick to the scope: change only what the plan's scope names. If the scope must grow, say so in one line and note
   it in the run log. A scope or "smallest fix" bounds what changes beside the goal, never the goal: what the goal
-  needs is in scope. A fix that takes a large refactor is a follow-up delivery in the report, never this run's
-  (`steps/review.md`, A large refactor is its own delivery).
+  needs is in scope. A large refactor the goal does not need is a recommended follow-up in the report; one the
+  goal needs is asked with your recommendation, never dropped (`steps/review.md`, A large refactor is asked).
 - Format and lint-fix only the lines the change touches. Never reformat files or the repository, even when the
   formatter's baseline is red, unless the task asks for it.
 

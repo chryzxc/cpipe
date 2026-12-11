@@ -27,7 +27,9 @@ and prints data and a verdict, and you act on what it prints:
   cannot run>` and never for a user's instruction, `user` for what only the user may do, its evidence starting
   with its kind: `credentials:`, `destructive:`, `external:` (push, pull
   request, merge, deploy, messages) or `approval:` (one Hermes asked the user, refused or timed out), or a
-  spec question `answer: <R or C id of spec.md>: <question>` (`spec.md`). `track` and
+  spec question `answer: <R or C id of spec.md>: <question>` (`spec.md`), or `permission: <what the goal needs
+  and the limit that stops it> · recommended: <your advice>` (`spec.md`, Permission; `gate` asks it like a spec
+  question). `track` and
   `gate` refuse any other: which fix, the scope or how the code behaves is the run's to decide. Unclear, "not established" or "inconclusive" stays open and is work for the loop.
 - `gate <run dir> --before-ready` / `--before-merge`: prerequisites for the named authorized PR action. `READY` is not delivery: read back the result, record it, then use the normal gate. Record standalone transition receipts separately from conditions such as QA and approvals; these conditions must already have evidence. A standalone readiness instruction can say why the user wants the PR ready (for example, to review and merge it) without making that purpose a prerequisite. Nothing that follows the action is its prerequisite: an instruction ending in the action ("…do incremental commits and merge it once done") is set `implemented` with evidence for every other part and `done` after the action, and an open report item is covered by a checked draft report (`report <run dir> --draft --check`); the final report follows the action and carries its outcome.
 - `report <run dir> --draft [--check]`: prepare/check `report-draft.md` without publishing it or closing the run; it cannot substitute for the final report.

@@ -15,10 +15,18 @@ logger = logging.getLogger(__name__)
 # The user's standing answer to "may I go beyond the named fix?": a model asks it however the skill words its rules.
 SCOPE = ("Stick to the task's scope and never ask me for it: what the task needs inside the worktree is authorized. "
          "What it does not need (a problem the code already had, hardening beside the fix, a reviewer's extra "
-         "\"should\") and a fix that takes a large refactor go to the report as a follow-up delivery, never into "
-         "this run. A limit I wrote myself (only these PRs, only this screen) holds the same way. Only credentials, "
-         "destructive actions, what leaves this machine beyond what I asked for, and the approvals Hermes asks are "
-         "mine.")
+         "\"should\") goes to the report as a recommended follow-up, never into this run. When the goal itself "
+         "needs more (a large refactor, another module, a limit I wrote myself or one of cpipe's rules in the way), "
+         "never drop it or end on \"blocked\": ask me once with your recommendation (cpipe:run, spec.md, "
+         "Permission) and keep working on the rest. Only credentials, destructive actions, what leaves this machine "
+         "beyond what I asked for, and the approvals Hermes asks are mine.")
+# Earlier wording, still in older runs' messages: cpipe's text, never the user's words.
+OLD_SCOPES = ("Stick to the task's scope and never ask me for it: what the task needs inside the worktree is authorized. "
+              "What it does not need (a problem the code already had, hardening beside the fix, a reviewer's extra "
+              "\"should\") and a fix that takes a large refactor go to the report as a follow-up delivery, never into "
+              "this run. A limit I wrote myself (only these PRs, only this screen) holds the same way. Only "
+              "credentials, destructive actions, what leaves this machine beyond what I asked for, and the approvals "
+              "Hermes asks are mine.",)
 START = ("Load the skill cpipe:run with skill_view (without skill_view, read {skill} with your file tool) and follow "
          "it to deliver this task: its files decide how the work is done, whichever profile this chat is. The "
          "Hermes root: {root}. Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), "

@@ -49,7 +49,9 @@ gate or a check.
   asks). It gives way: drop it or rewrite the test to what the instruction says, and log why. Then re-plan
   (`steps/plan.md`, step 5, on the plan profile) from those words, the obstacle and every approach tried,
   taking the simplest design that meets them, and loop again. A brief asks for the goal, never offers a way
-  out ("otherwise explain the obstacle"). Only the user ends a goal short.
+  out ("otherwise explain the obstacle"). Only the user ends a goal short: when what stays in the way is the
+  user's own limit or something the run may not do alone (a large refactor), ask it as a permission with your
+  advice (`spec.md`, Permission) and keep working on the rest.
 - When what is in the way is the user's own words, two of their lines that cannot both hold (a smallest fix
   with no new setup, against a guarantee only a new setup gives), no re-plan can meet both: that is a spec
   question (`spec.md`, Reconcile, Conflict), asked once with the recommended answer. Ask it the first time a

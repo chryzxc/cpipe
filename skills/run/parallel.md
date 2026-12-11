@@ -72,8 +72,9 @@ the waiting lane once `<m>` reports. Never resume a lane only to hear the same d
 **"Complete all of it."** When the user tells this chat to finish, complete or work on all of the remaining
 lanes, every lane goes on until it is merged (when merging is authorized) or blocked on something only the user
 can give. The speed budget and review caps then remove repeated rounds, never a first review, QA or merge. Two
-of the user's instructions that conflict (a required restructuring against "no large refactors") are one
-clarify question, asked once, while the other lanes keep going.
+of the user's instructions that conflict (a required restructuring against "no large refactors"), and a goal
+that needs what a rule or limit stops, are one permission question with the lane's recommendation (`spec.md`,
+Permission), asked once with the clarify tool while the other lanes keep going.
 
 In single-card batches, the parent updates the one tracking card when dispatching lanes and when it reconciles
 their progress or results, using these saved lane states. Do not interrupt a lane or create a role card just to

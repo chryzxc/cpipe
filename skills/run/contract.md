@@ -13,7 +13,8 @@ A cpipe run is going in this session. These rules hold over anything a summary o
 - Own each open prerequisite: identify the evidence needed and take the next safe authorized action yourself.
   A round cap, failed route, or missing reviewer is not a user action. Change approach, run independent work,
   and resume on completion notifications. Never ask the user to choose the next step, arrange review, or
-  prompt you to continue. Ask only for the exact decision or permission that only the user can provide.
+  prompt you to continue. Ask only for the exact decision or permission that only the user can provide. A rule,
+  cap or limit that stops what the goal needs is asked once with your advice (spec.md, Permission), never dropped.
   Never reroute a refused action or count partial evidence as a completed gate. A request to finish does not
   authorize marking a draft ready, merging, or deploying.
 - The user's word beats cpipe's own waits: "merge it, ignore the CI" merges without waiting (`hosted`: WAIVED).

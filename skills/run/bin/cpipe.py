@@ -41,7 +41,7 @@ from pathlib import Path
 
 STATUSES = ("open", "implemented", "done", "not-verified", "skip", "user")
 # What only the user may do (SKILL.md, Unattended): how the code should behave, or which fix, is never one
-USER_KINDS = ("credentials", "destructive", "external", "approval", "answer")
+USER_KINDS = ("credentials", "destructive", "external", "approval", "answer", "permission")
 NOT_USER = ("{} is the loop's work, not the user's: `user` is only for " + ", ".join(USER_KINDS) +
             " (evidence `<kind>: …`); a choice between fixes or scope is decided by the run, but two of the "
             "user's own lines that cannot both hold are theirs to settle: ask it as a spec question "
@@ -101,6 +101,13 @@ def _traced(items, ident):
 def _asks(run_dir, evidence):
     m = ASKS.match(evidence.strip())
     return bool(m) and m.group(1).upper() in _spec(run_dir)
+
+
+# The goal needs what a limit stops (a large refactor, a cap, the user's own limit): asked, never dropped (spec.md,
+# Permission). `permission: <what the goal needs and what stops it> · recommended: <the run's advice>`
+PERMITS = re.compile(r"^permission:\s*\S.*·\s*recommended:\s*\S", re.I | re.S)
+NOT_PERMIT = ("{} needs `permission: <what the goal needs and the limit that stops it> · recommended: <your "
+              "advice and why>` (spec.md, Permission)")
 LINE_COL = re.compile(r"[:(]\d+(?:[:,]\d+)?\)?(?=[:\s]|$)")
 
 
@@ -421,6 +428,8 @@ def track(run_dir, action, args):
             raise SystemExit(NOT_USER.format(ident))
         if status == "user" and _kind(evidence, ("answer",)) and not _asks(run_dir, evidence):
             raise SystemExit(NOT_ASK.format(ident))
+        if status == "user" and _kind(evidence, ("permission",)) and not PERMITS.match(evidence.strip()):
+            raise SystemExit(NOT_PERMIT.format(ident))
         if status == "skip" and not _kind(evidence, SKIP_KINDS):
             raise SystemExit(NOT_SKIP.format(ident))
         if status == "not-verified" and not _kind(evidence, ("machine",)):
@@ -866,6 +875,11 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
             fix.append(f"{NOT_SKIP.format(i['id'])}: {i['text']}")
         elif i["status"] == "skip" and _fold(i["text"]) in told:
             fix.append(f"{NOT_SKIP_TOLD.format(i['id'])}: {i['text']}")
+        elif i["status"] == "user" and _kind(i["evidence"], ("permission",)):
+            if PERMITS.match(i["evidence"].strip()):
+                ask.append(i["evidence"].strip())  # asked like a spec question: the run waits, never reports around it
+            else:
+                fix.append(NOT_PERMIT.format(i["id"]))
         elif i["status"] == "user" and _kind(i["evidence"], ("answer",)):
             if _asks(run_dir, i["evidence"]):
                 ask.append(i["evidence"].split(":", 1)[1].strip())
@@ -1500,7 +1514,8 @@ def _launch_text(line):
             spec = importlib.util.spec_from_file_location("cpipe_plugin", Path(__file__).resolve().parents[3] / "__init__.py")
             plugin = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(plugin)
-            _LAUNCH = _fold(" ".join((plugin.START, plugin.SPEC_START, plugin.CONTINUE)))
+            _LAUNCH = _fold(" ".join((plugin.START, plugin.SPEC_START, plugin.CONTINUE,
+                                      *getattr(plugin, "OLD_SCOPES", ()))))
         except (OSError, AttributeError, SyntaxError):
             _LAUNCH = ""
     return len(_fold(line)) > 20 and _fold(line) in _LAUNCH
@@ -1571,7 +1586,20 @@ def _said(sid, run_dir=None):
                         "[IMPORTANT: Background process ")))
     finally:
         db.close()
+    for scope in _scopes():  # cpipe's own scope wording rides inside the user's message
+        said = [line.replace(scope, " ") for line in said]
     return "\n".join(said)  # folded quotes cannot span separate messages
+
+
+def _scopes():
+    """cpipe's scope paragraph, current and earlier: a spec line quoting it quotes cpipe, not the user."""
+    try:
+        spec = importlib.util.spec_from_file_location("cpipe_plugin", Path(__file__).resolve().parents[3] / "__init__.py")
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        return [_fold(s) for s in (plugin.SCOPE, *getattr(plugin, "OLD_SCOPES", ()))]
+    except (OSError, AttributeError, SyntaxError):
+        return []
 
 
 def _lineage(sid, db=None, forks=True):
@@ -1777,7 +1805,9 @@ def cap(run_dir, role):
         return (f"CAP: {role} has run {count[role]} times, its cap for the whole run is {ROUND_CAPS[role]}. "
                 "No further " + role + " session: fix the findings left in this chat, prove each with its focused "
                 "check, and list the edits under Changed after review in the report (steps/review.md, The loop "
-                "ends at the cap). Do not relaunch it under another round number or profile.")
+                "ends at the cap). Do not relaunch it under another round number or profile. If the goal still is "
+                "not met, ask for another round as a permission with your advice (spec.md, Permission); never end "
+                "on the cap.")
     if role == "plan" and count["plan"] > REPLANS:
         return (f"CAP: {count['plan']} plans already. A further re-plan keeps the loop going: change the strategy "
                 "and carry it out in this chat (recovery.md, Looping).")
@@ -1785,7 +1815,8 @@ def cap(run_dir, role):
     if len(runs) >= SPEED_LAUNCHES * 2 and not first and role in ("plan", "build", "qa"):
         return (f"CAP: {len(runs)} role launches, twice the speed budget of {SPEED_LAUNCHES}. No further {role} "
                 "session: finish the smallest change the user's words need in this chat, run its checks, and "
-                "report (recovery.md, Speed budget).")
+                "report (recovery.md, Speed budget). A goal that needs more than that is a permission question "
+                "with your advice (spec.md, Permission), never a silent stop.")
     return ""
 
 

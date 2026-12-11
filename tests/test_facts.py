@@ -666,6 +666,36 @@ def test_a_spec_question_waits_only_when_nothing_else_is_left(tmp_path, monkeypa
     assert facts.lanes(lane.parent).splitlines()[-1] == "RESUME 1"
     facts.track(run, "set", [q, "done", "answered: admins too"])
     assert facts.gate(run).startswith("PASS")
+    # A goal that needs a large refactor is asked with advice, never dropped as "a follow-up" (PR #6081).
+    big = facts.track(run, "add", ["review", "atomic", "upload", "on", "standalone", "MongoDB"])
+    with pytest.raises(SystemExit, match="spec.md, Permission"):  # no advice: not a permission question
+        facts.track(run, "set", [big, "user", "permission: needs a transaction redesign"])
+    ask = ("permission: atomic uploads on standalone MongoDB need the upload flow redesigned, past the "
+           "no-large-refactor limit · recommended: yes, a compensating delete after a failed save (3 files)")
+    facts.track(run, "set", [big, "user", ask])
+    assert facts.gate(run) == "ASK: " + ask  # the run waits on the user, it never reports around it
+    assert "waits on your answer" in facts.report(run)
+    facts.track(run, "set", [big, "done", "answered: yes; compensating delete built, test_failed_save passes"])
+    assert facts.gate(run).startswith("PASS")
+
+
+def test_cpipes_own_scope_paragraph_is_never_the_users_limit(tmp_path, monkeypatch):
+    """ClimateRX #6081: spec R2 "large refactors outside this delivery" quoted cpipe's launch text as the user."""
+    plugin = importlib.util.spec_from_file_location("cpipe_plugin", Path(__file__).parents[1] / "__init__.py")
+    mod = importlib.util.module_from_spec(plugin)
+    plugin.loader.exec_module(mod)
+    db = sqlite3.connect(tmp_path / "state.db")
+    db.execute("CREATE TABLE sessions (id TEXT, parent_session_id TEXT, model_config TEXT)")
+    db.execute("CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT)")
+    db.execute("INSERT INTO sessions (id, parent_session_id) VALUES ('s1', NULL)")
+    for scope in (mod.SCOPE, *mod.OLD_SCOPES):
+        db.execute("INSERT INTO messages VALUES ('s1', 'user', ?)", ("Fix the upload. " + scope,))
+    db.commit()
+    db.close()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    said = facts._said("s1")
+    assert "fix the upload" in said.lower() and "large refactor" not in said.lower()
+    assert "permission" in mod.SCOPE.lower() and "never drop it" in mod.SCOPE
 
 
 def test_cost_capture_subtracts_earlier_usage(tmp_path, monkeypatch):
