@@ -1266,3 +1266,35 @@ def test_a_users_merge_instruction_follows_the_merge_gate_instead_of_blocking_it
     assert facts._merge_clause('Do not merge without approval') is None
     assert facts._merge_clause('commit incrementally and merge it once done').strip().startswith('and merge')
     assert facts._merge_clause('Make sure to create a PR and merge it to main') is None  # no waiver: unchanged
+
+
+def test_lane_waiting_on_another_lane_starts_that_lane_first(tmp_path, monkeypatch):
+    """Linux report #4: lanes for #86/#88/#99 depend on #74; resuming them all at once only repeated the blocker."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    batch = tmp_path / "b"
+    for name, issue in (("1", 74), ("2", 88), ("3", 99)):
+        (batch / name).mkdir(parents=True)
+        (batch / name / "brief.md").write_text(f"# {issue} Feat: x\n")
+    (batch / "2" / "waits-on").write_text("#74\n")
+    out = facts.lanes(batch, at_once=1, record=False).splitlines()
+    assert any("waiting on #74 (lane 1)" in v for v in out), out
+    assert "START 1" in out and "START 2" not in out
+
+
+def test_hand_started_lane_is_not_queued(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    lane = tmp_path / "b" / "6"
+    lane.mkdir(parents=True)
+    (lane / "brief.md").write_text("# 6 x\n")
+    (lane / "session").write_text("nope")
+    out = facts.lanes(lane.parent, record=False)
+    assert "queued" not in out and "START 6" not in out
+
+
+def test_over_budget_never_forbids_the_first_review(tmp_path):
+    d = tmp_path / "logs"; d.mkdir()
+    for n in range(1, 12):
+        (d / f"query-build-{n}.md").write_text("x")
+    line = facts.rounds(tmp_path)
+    assert "OVER BUDGET" in line and "Not yet run: review and qa" in line
+    assert facts.cap(tmp_path, "review") == "" and facts.cap(tmp_path, "qa") == ""

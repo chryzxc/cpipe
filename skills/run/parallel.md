@@ -64,6 +64,17 @@ stopped within minutes) starts `sleep <s>` in the background with a completion n
 notification runs `lanes` again; `WAIT` ends the turn on the wait line. Run `lanes <batch dir>` again before
 acting when the result is not the newest thing in the chat. `DONE` writes the summary.
 
+**Depends on.** A lane that cannot finish until another lane of the batch delivers (it needs that lane's
+code, schema or job) does the independent part, then writes that issue's number to `<lane dir>/waits-on` and
+ends. `lanes` shows it `waiting on #<n> (lane <m>)`, starts lane `<m>` first, even past `--at-once`, and resumes
+the waiting lane once `<m>` reports. Never resume a lane only to hear the same dependency again.
+
+**"Complete all of it."** When the user tells this chat to finish, complete or work on all of the remaining
+lanes, every lane goes on until it is merged (when merging is authorized) or blocked on something only the user
+can give. The speed budget and review caps then remove repeated rounds, never a first review, QA or merge. Two
+of the user's instructions that conflict (a required restructuring against "no large refactors") are one
+clarify question, asked once, while the other lanes keep going.
+
 In single-card batches, the parent updates the one tracking card when dispatching lanes and when it reconciles
 their progress or results, using these saved lane states. Do not interrupt a lane or create a role card just to
 post a progress update. Only the parent closes the tracking card.

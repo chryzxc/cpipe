@@ -306,3 +306,25 @@ def test_exact_valid_report_ends_wakes_even_without_shell_session_id(run, monkey
     chat.queued.clear()
     assert chat.turn('deliver',report) == report
     assert not chat.queued and not plugin._run_dir({'session_id':'owner'})
+
+def test_users_finish_all_restarts_paused_recovery(run, monkeypatch):
+    """Linux report #4: "finish all the remaining" after a pause got one turn, then eight [SILENT] wakes."""
+    path, _ = run
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: RESUME 1, RESUME 2')
+    chat = Chat()
+    plugin.register(chat)
+    for n in range(plugin.GIVE_UP + 1):
+        chat.turn(f'wake-{n}', '[SILENT]', '[cpipe watcher] automatic recovery')
+    assert len(chat.queued) == plugin.GIVE_UP
+    said = 'Finish the task, all of the remaining work'
+    chat.turn('finish', 'Lane 1 resumed.', said)
+    assert len(chat.queued) == plugin.GIVE_UP + 1
+    assert 'never answer [SILENT]' in chat.queued[-1]
+
+
+def test_finish_all_phrasings():
+    for said in ('complete all of it', 'Finish the remaining lanes', 'continue with the rest', 'do all of them',
+                 'all remaining work must be done'):
+        assert plugin._finish_all(said), said
+    for said in ('[cpipe watcher] finish all', 'what is left?', 'stop', 'The missing proof is still yours to obtain.'):
+        assert not plugin._finish_all(said), said

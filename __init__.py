@@ -447,6 +447,8 @@ def _unfinished(session_id="", final_response="", **_):
 
 
 WATCH = ("[cpipe watcher] The registered run is still open. The gate: {verdict}\n{ask}\n"
+         "This is your own run continuing, not a notification to relay: never answer [SILENT], a recap or a "
+         "status line. Act on the gate in this turn.\n"
          "Reconcile the user's instructions, spec.md and actual evidence. Fix or verify the next open item now; "
          "do not submit an incomplete fix or end on a checkpoint. Loop until `report --check` closes the run, "
          "or until the gate identifies a genuine user action. Keep all original safety and approval boundaries.")
@@ -465,6 +467,17 @@ ASKS = {
 STUCK_AT, GIVE_UP = 3, 8  # wake budget for an unchanged gate/checklist, not a completion exception
 HALT = re.compile(r"^(?:please\s+)?(?:/cpipe-stop\b|/stop\b|"
                   r"(?:stop|pause|hold|cancel|abort)(?:\s+(?:this|the|cpipe)\s+run\b|[.!?\s]*$))", re.I)
+
+
+_FINISH_ALL = re.compile(r"\b(?:complete|finish|continue|resume|keep going|carry on|do)\b.{0,40}?\b(?:all|every|"
+                         r"rest|remaining|everything)\b|\b(?:all|every|rest|remaining|everything)\b.{0,30}?\b(?:complete|"
+                         r"finish|done)\b", re.I | re.S)
+
+
+def _finish_all(message):
+    """The user, not a watcher wake or a notification, told this chat to complete all the remaining work."""
+    text = _text(message).lstrip()
+    return bool(text) and text[:1] != "[" and bool(_FINISH_ALL.search(text[:600]))
 
 
 def _halt(message):
@@ -608,6 +621,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if event_path.exists() and event_path.read_text() == event:
             return
         seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
+        if _finish_all(user_message):  # "complete all of it": the user asked for the work, the budget starts over
+            seen.unlink(missing_ok=True)
         n, stamp = _progress(run, verdict, seen)
         # The limit caps synthetic wakes, not the model's ability to act on a new user turn.
         if n > GIVE_UP:

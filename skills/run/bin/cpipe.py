@@ -1742,6 +1742,10 @@ def rounds(run_dir):
             line += (f" OVER BUDGET ({SPEED_LAUNCHES} launches or {SPEED_MINUTES} min): brief no new build, plan, "
                      "QA or full review round; finish the smallest change the user's words need in this chat, run "
                      "its checks, then send one delta review (recovery.md, Speed budget).")
+            first = [role for role in ("review", "qa") if count[role] == 0]
+            if first:
+                line += (f" Not yet run: {' and '.join(first)}. The budget never removes a required gate: launch "
+                         "the first one on the final diff now, never report it as forbidden.")
     if len(plans) > REPLANS:  # SKILL.md, Looping: re-plans that keep the strategy are the loop itself
         line += (f" LOOPING: {len(plans) - 1} re-plans and {builds_all} builds have not closed it; change the "
                  "strategy, not its details (SKILL.md, Looping).")
@@ -1970,7 +1974,11 @@ def lanes(batch, at_once=4, report_of=None, record=True):
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
     record=False only reads (the batch's gate)."""
     batch = Path(batch)
-    rows, todo, running, queued, now = [], [], 0, [], time.time()
+    rows, todo, running, queued, now, needed = [], [], 0, [], time.time(), set()
+    issues = {}  # issue number -> lane, from each brief's first line ("# 74 Feat: ...")
+    for lane in batch.iterdir():
+        if (lane / "brief.md").exists() and (m := re.match(r"#*\s*#?(\d+)\b", (lane / "brief.md").read_text())):
+            issues.setdefault(m[1], lane.name)
     requested_report = ""
     for lane in sorted((p for p in batch.iterdir() if (p / "brief.md").exists()), key=lambda p: (len(p.name), p.name)):
         issue = (lane / "brief.md").read_text().splitlines()[0].lstrip("# ").strip()
@@ -1980,6 +1988,10 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             sid = s["id"]
         ended = s["ended"] if s else None
         started = float(_read(lane / "started") or 0) or None
+        if started is None:  # started by hand, outside `lanes`: its session or run file says when
+            marks = [f.stat().st_mtime for f in (lane / "session", lane / "run") if f.exists()]
+            started = min(marks) if marks else None
+        waits = [n for n in re.findall(r"\d+", _read(lane / "waits-on") or "") if n in issues and issues[n] != lane.name]
         if text := _lane_report(lane, sid):
             state = "reported · " + text.splitlines()[0]
             if lane.name == report_of:
@@ -1990,6 +2002,9 @@ def lanes(batch, at_once=4, report_of=None, record=True):
         elif s and s["running"]:  # with its time and rounds, so a progress answer has the figures (parallel.md)
             state = f"running · {_now_step(lane)} · {int(now - (lane / 'brief.md').stat().st_mtime) // 60} min" + _lane_rounds(lane)
             running += 1
+        elif waits and any(not _lane_report(batch / issues[n], _read(batch / issues[n] / "session")) for n in waits):
+            state = "waiting on " + ", ".join(f"#{n} (lane {issues[n]})" for n in waits)  # parallel.md, Depends on
+            needed.update(issues[n] for n in waits)
         elif started is None:
             state = "queued"
             queued.append(lane.name)
@@ -2009,8 +2024,11 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             wait = int(ended + 2 * QUICK - now) if ended and ran is not None and ran < QUICK else 0
             todo.append(f"RESUME {lane.name}" + (f" after {wait}" if wait > 0 else ""))
         rows.append(f"{lane.name} {issue} · {state}")
-    free = max(at_once - running - len(todo), 0)
-    todo += [f"START {name}" for name in queued[:free]]
+    # A lane others wait on starts first, even past --at-once: nothing waiting on it can finish before it does.
+    first = [f"START {name}" for name in queued if name in needed]
+    queued = [name for name in queued if name not in needed]
+    free = max(at_once - running - len(todo) - len(first), 0)
+    todo = first + todo + [f"START {name}" for name in queued[:free]]
     for verdict in todo:
         name = verdict.split()[1]
         if record and " after " not in verdict:
