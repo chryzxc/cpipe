@@ -1208,3 +1208,21 @@ def test_publish_merges_baseline_only_required_checks_with_admin():
     assert 'Baseline-only required checks' in text and '--squash --admin' in text
     assert 'never used for a `NEW` failure' in text
     assert 'never bypass a host-enforced merge requirement' not in (SKILL / 'contract.md').read_text()
+
+
+def test_ci_and_the_merge_gate_carry_the_hosted_verdict_to_running_sessions(tmp_path, monkeypatch, capsys):
+    """Running coordinators froze their rules at session start; the commands they already call print the verdict."""
+    (tmp_path / 'results').mkdir()
+    (tmp_path / 'results' / 'ci.json').write_text(json.dumps(dict(url='https://github.com/o/r/pull/7', checks=[
+        dict(name='verify', conclusion='FAILURE')])))
+    monkeypatch.setattr(facts, 'hosted', lambda run_dir, pr: (0, f'BASELINE: verify for {pr}'))
+    monkeypatch.setattr(facts, 'gate', lambda *a, **k: 'READY: x')
+    facts.main(['cpipe.py', 'gate', str(tmp_path), '--before-merge'])
+    assert 'BASELINE: verify for https://github.com/o/r/pull/7' in capsys.readouterr().out
+    monkeypatch.setattr(facts, 'gate', lambda *a, **k: 'NOT READY: y')
+    facts.main(['cpipe.py', 'gate', str(tmp_path), '--before-merge'])
+    assert 'BASELINE' not in capsys.readouterr().out
+    monkeypatch.setattr(facts, 'ci', lambda *a, **k: (0, 'CI: verify fail'))
+    with pytest.raises(SystemExit):
+        facts.main(['cpipe.py', 'ci', str(tmp_path), '7'])
+    assert 'BASELINE: verify for 7' in capsys.readouterr().out

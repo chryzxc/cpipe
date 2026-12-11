@@ -593,13 +593,18 @@ def hosted(run_dir, pr, run=subprocess.run):
     """Classify a PR's hosted CI against its base branch. A failure the base branch already has (the same test
     names, or for a job without test names the same job and step, in any of its last completed runs) is
     baseline: it never blocks the delivery. Returns (code, line): 0 PASS or BASELINE, 3 RERUN or WAIT, 1 NEW."""
+    repo = re.match(r'https://[^/]+/([^/]+/[^/]+)/pull/', str(pr))
+
     def gh(args):
+        if repo and args[0] == 'run':
+            args = [*args, '-R', repo[1]]
         r = run(['gh', *args], capture_output=True, text=True, timeout=600)
         if r.returncode:
             raise ValueError(f"gh {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[:200]}")
         return r.stdout
     live = json.loads(gh(['pr', 'view', str(pr), '--json',
                           'url,headRefOid,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,files']))
+    repo = repo or re.match(r'https://[^/]+/([^/]+/[^/]+)/pull/', live.get('url') or '')
     head, out = live['headRefOid'], Path(run_dir) / 'results' / 'hosted.json'
     out.parent.mkdir(parents=True, exist_ok=True)
     seen = _load(out) if out.exists() else {}
@@ -657,6 +662,24 @@ def hosted(run_dir, pr, run=subprocess.run):
                    " The branch conflicts with its base: update it first (steps/publish.md)." if blocked else
                    " For an authorized merge GitHub refuses only on this required check: merge with --admin "
                    "(steps/publish.md, Baseline-only required checks)."))
+
+
+def _run_pr(run_dir):
+    """The run's pull request: the CI snapshot's URL, else the newest PR proof record."""
+    results = Path(run_dir) / 'results'
+    try:
+        return json.loads((results / 'ci.json').read_text())['url']
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    records = sorted(results.glob('pr-*.json'), key=lambda f: f.stat().st_mtime)
+    return records[-1].stem[3:] if records else None
+
+
+def _hosted_line(run_dir, pr):
+    try:
+        return hosted(run_dir, pr)[1]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        return f"hosted: base comparison unavailable ({exc}); run `hosted <run dir> <pr>` again"
 
 
 def _ci_summary(checks):
@@ -2098,7 +2121,10 @@ def main(argv):
     elif cmd == "gate":
         if args[1:] not in ([], ['--before-ready'], ['--before-merge']):
             raise SystemExit('gate <run dir> [--before-ready | --before-merge]')
-        print(gate(args[0], before_ready='--before-ready' in args, before_merge='--before-merge' in args))
+        line = gate(args[0], before_ready='--before-ready' in args, before_merge='--before-merge' in args)
+        print(line)
+        if '--before-merge' in args and line.startswith('READY') and (pr := _run_pr(args[0])):
+            print(_hosted_line(args[0], pr))
     elif cmd == "pr-proof":
         required = "--require-screenshots" in args
         if required:
@@ -2119,6 +2145,13 @@ def main(argv):
             args.remove('--wait')
         code, line = ci(args[0], args[1], int(dict(zip(args[2::2], args[3::2])).get("--every", 30)), once=not wait)
         print(line)
+        try:
+            checks = json.loads((Path(args[0]) / 'results' / 'ci.json').read_text())['checks'] if code == 0 else []
+        except (OSError, ValueError, KeyError):
+            checks = []
+        if checks and not any(_ci_bucket(c) in CI_RUNNING for c in checks) and any(
+                _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral') for c in checks):
+            print(_hosted_line(args[0], args[1]))
         raise SystemExit(code)
     elif cmd == "report":
         print(check_report(args[0], draft="--draft" in args) if "--check" in args else report(args[0], draft="--draft" in args))
