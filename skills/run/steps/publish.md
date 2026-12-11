@@ -90,17 +90,18 @@ Never use a final `PASS` as a prerequisite to record the action that earns it. I
 Mark the draft ready (`gh pr ready`) only when authorized and the action gate holds. For an authorized merge,
 use the method the repository uses (`gh pr merge --squash`, `--merge` or `--rebase`), then read back its state.
 Hosted CI is judged against its base branch, never as a bare red or green: run `hosted <run dir> <pr>` once the
-checks finish. `PASS` and `BASELINE` mean the change adds no hosted failure; `NEW` names the only failures this
+checks finish. `PASS` and `BASELINE` mean the change adds no hosted failure; `WAIVED` means the user said not to wait for or be held by
+hosted CI (their words are quoted): merge as soon as the gate says `READY`, without waiting for running checks; `NEW` names the only failures this
 change owns (fix those, in scope, and nothing else); `RERUN` gives the one rerun of a cancelled job; `WAIT` is a
 wait line. A failure the base branch already has is never this delivery's problem: do not diagnose it, fix it,
 reproduce it locally, or hold the report, PR or merge for it. Say it once in the report as a baseline failure on
 the base branch.
 
-**Baseline-only required checks.** When the merge is authorized, the action gate says `READY`, `hosted` says
-`BASELINE` and GitHub refuses the merge only because that required check is red, merge with the repository's
+**Baseline-only or waived required checks.** When the merge is authorized, the action gate says `READY`, `hosted`
+says `BASELINE` or `WAIVED`, and GitHub refuses the merge only because that required check is red, merge with the repository's
 method and `--admin` (`gh pr merge <n> --squash --admin`), then read back `state: MERGED`. That is the merge the
 user asked for, not a bypass of anything the change failed. If the account cannot bypass, turn on auto-merge and
-report `⚠️ Done except` the base branch's red check. `--admin` is never used for a `NEW` failure, a conflict, a
+report `⚠️ Done except` the base branch's red check. `--admin` is never used for a `NEW` failure the user did not waive, a conflict, a
 required approving or code-owner review, or unresolved review threads. If repository-supported auto-merge is
 authorized and available otherwise, queue it and verify that it is queued; never call a queued or refused merge
 complete.

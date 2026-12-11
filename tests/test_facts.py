@@ -1226,3 +1226,43 @@ def test_ci_and_the_merge_gate_carry_the_hosted_verdict_to_running_sessions(tmp_
     with pytest.raises(SystemExit):
         facts.main(['cpipe.py', 'ci', str(tmp_path), '7'])
     assert 'BASELINE: verify for 7' in capsys.readouterr().out
+
+
+def _instruction_run(tmp_path, said):
+    (tmp_path / 'now.md').write_text('## Instructions\n- [ ] ' + said + '\n')
+    (tmp_path / 'track.json').write_text(json.dumps([dict(id='instruction-1', step='instruction', text=said,
+                                                          status='open', evidence='')]))
+    return tmp_path
+
+
+def test_users_ci_waiver_means_hosted_never_holds_the_merge(tmp_path):
+    """Christian: "Merge the PRs that are already done. Ignore the CI": the coordinator still waited on CI."""
+    run_dir = _instruction_run(tmp_path, 'Merge the PRs that are already done. Ignore the CI as long as the PR is okay')
+    running = [dict(name='verify', status='IN_PROGRESS', workflowName='CI',
+                    detailsUrl='https://github.com/o/r/actions/runs/1/job/9')]
+    code, line = facts.hosted(run_dir, 7, run=_fake_gh([], [], checks=running))
+    assert code == 0 and line.startswith('WAIVED') and 'Ignore the CI' in line and '--admin' in line
+
+
+def test_without_a_waiver_running_checks_still_wait(tmp_path):
+    run_dir = _instruction_run(tmp_path, 'Make sure CI passes before merge')
+    running = [dict(name='verify', status='IN_PROGRESS', workflowName='CI')]
+    assert facts.hosted(run_dir, 7, run=_fake_gh([], [], checks=running))[1].startswith('WAIT')
+
+
+def test_waiver_phrasings():
+    yes = ['merge the PR once it is already done even though the checks in CI is not yet', "Don't wait for CI, merge it",
+           'merge without CI', 'merge it before CI finishes', 'Ignore the CI']
+    no = ['Make sure CI passes before merge', 'fix the CI failure in scope', 'Run the tests before CI',
+          'use hosted checks when available and ensure required gates before merge']
+    for said in yes + no:
+        m = facts._CI_WAIVER.search(said)
+        waived = bool(m and (not m[0].lower().startswith('before') or facts._CI_WAIVER_ONLY_BEFORE.search(said)))
+        assert waived == (said in yes), said
+
+
+def test_a_users_merge_instruction_follows_the_merge_gate_instead_of_blocking_it():
+    assert facts._merge_clause('Merge the PRs that are already done. Ignore the CI') == 'merge'
+    assert facts._merge_clause('Do not merge without approval') is None
+    assert facts._merge_clause('commit incrementally and merge it once done').strip().startswith('and merge')
+    assert facts._merge_clause('Make sure to create a PR and merge it to main') is None  # no waiver: unchanged

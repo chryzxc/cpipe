@@ -534,6 +534,7 @@ def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sle
     out, failed, err = Path(run_dir) / "results" / "ci.json", 0, ""
     out.parent.mkdir(parents=True, exist_ok=True)
     _pr_record(run_dir, pr)  # validate the target without creating a PR proof record
+    once = once or bool(_ci_waived(run_dir))  # the user said not to wait for CI
     while True:
         try:
             live = _published(pr, 'url,headRefOid,baseRefOid,statusCheckRollup', run)
@@ -570,6 +571,28 @@ _HOSTED_NAMES = [re.compile(p) for p in (
     r"Test Case '-\[\S+?\.?(\w+) (\w+)\]' failed", r"^FAILED (\S+?)(?: - |$)", r"^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$",
     r"^--- FAIL: (\S+)")]
 HOSTED_BASE_RUNS = 5
+
+
+# The user's own word on hosted CI ("merge it, ignore the CI", "even though the checks are not done", "don't wait
+# for CI") overrides cpipe's waits: hosted CI then never holds the merge they asked for.
+_CI_WORD = r"(?:ci|checks?|github actions|actions|pipelines?|tests? (?:in|on) (?:ci|github))"
+_CI_WAIVER = re.compile(
+    r"\b(?:ignore|skip|bypass|disregard|regardless of|no need to wait (?:for|on)|(?:don'?t|do not|never) "
+    r"(?:wait|block|hold)(?: \w+)? (?:for|on)|without(?: waiting (?:for|on))?|even (?:if|though|when|before)|"
+    r"before)\s+(?:\w+\s+){0,3}?" + _CI_WORD + r"\b", re.I)
+_CI_WAIVER_ONLY_BEFORE = re.compile(r"\bbefore\s+(?:\w+\s+){0,3}?" + _CI_WORD + r"\b(?:\s+\w+){0,3}\s+(?:finish|complete|pass|run|done|end)", re.I)
+
+
+def _ci_waived(run_dir):
+    """The user's instruction that waives hosted CI for this run, word for word, or ''."""
+    lines = list(_told(run_dir)) + [i['text'] for i in _items(run_dir) if i.get('step') == 'instruction'
+                                    and i.get('status') != 'skip' and not _launch_text(i['text'])]
+    for line in lines:
+        text = _fold(line)
+        m = _CI_WAIVER.search(text)
+        if m and (not m[0].lower().startswith('before') or _CI_WAIVER_ONLY_BEFORE.search(text)):
+            return text
+    return ''
 
 
 def _hosted_run(rid, gh):
@@ -610,6 +633,13 @@ def hosted(run_dir, pr, run=subprocess.run):
     seen = _load(out) if out.exists() else {}
     seen = seen if isinstance(seen, dict) and seen.get('head') == head else {'head': head, 'reruns': []}
     checks = live['statusCheckRollup'] or []
+    open_checks = [c.get('name') or c.get('context') or '?' for c in checks
+                   if _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral')]
+    if open_checks and (said := _ci_waived(run_dir)):
+        return 0, (f'WAIVED: you said "{said[:160]}": hosted CI never holds this PR ({", ".join(open_checks)} not '
+                   f'passed on {head[:8]}). Merge now when `gate --before-merge` says READY; if GitHub refuses only '
+                   f'on a required check, `gh pr merge <n> --squash --admin`, then read back MERGED. Name these '
+                   'checks once in the report.')
     if any(_ci_bucket(c) in CI_RUNNING for c in checks):
         return 3, f"WAIT: hosted checks still running on {head[:8]} ({live['url']})"
     bad = [c for c in checks if _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral')]
@@ -705,6 +735,20 @@ _END = r"(?:^|[,;.]\s*|\s(?:and(?: then)?|then)\s+)"
 _READY_CLAUSE = re.compile(rf"{_END}(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: for review)?)"
                            rf" (?:once|when) done{_READY_PURPOSE}[.!]?$", re.I)
 _MERGE_CLAUSE = re.compile(rf"{_END}merge(?: {_PR})? (?:once|when) done[.!]?$", re.I)
+# Any other instruction of the user's that tells cpipe to merge ("Merge the PRs that are already done. Ignore the
+# CI ...") also follows the merge gate: its other parts are evidenced first, the merge itself is not a prerequisite.
+_MERGE_SAID = re.compile(r"\bmerge\b", re.I)
+_MERGE_DENIED = re.compile(r"\b(?:don'?t|do not|never|no|without|not)\s+(?:\w+\s+){0,2}?merg", re.I)
+
+
+def _merge_clause(text):
+    m = _MERGE_CLAUSE.search(text)
+    if m:
+        return m[0]
+    if _MERGE_SAID.search(text) and not _MERGE_DENIED.search(text) and _CI_WAIVER.search(text) and not re.search(
+            r"\b(?:only )?(?:after|once|when|until)\s+(?:\w+\s+){0,3}?" + _CI_WORD + r"\s+(?:pass|is green|succeed)", text, re.I):
+        return 'merge'
+    return None
 
 
 def _report_drafted(run_dir):
@@ -788,13 +832,16 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
                 ((before_ready and _READY_ACTION.fullmatch(_fold(i['text']))) or
                  ((before_ready or before_merge) and _MERGE_ACTION.fullmatch(_fold(i['text']))))):
             continue
+        ready = before_ready and _READY_CLAUSE.search(_fold(i['text']))
         clause = (before_ready or before_merge) and i.get('step') == 'instruction' and (
-            (before_ready and _READY_CLAUSE.search(_fold(i['text']))) or _MERGE_CLAUSE.search(_fold(i['text'])))
+            ready[0] if ready else _MERGE_CLAUSE.search(_fold(i['text'])) and _MERGE_CLAUSE.search(_fold(i['text']))[0]
+            or (before_merge and _merge_clause(_fold(i['text']))))
         if clause and i['status'] == 'implemented' and i['evidence']:
             continue  # everything but the action this gate precedes is done and evidenced
         if clause and i['status'] in ('open', 'implemented'):
             fix.append(f"{i['id']}: set it `implemented` with evidence for every part except "
-                       f"'{_fold(clause[0]).strip(' ,;.')}', which follows this gate; `done` after the action")
+                       f"'{_fold(clause).strip(' ,;.')}', which follows this gate (a CI wait the user waived is "
+                       "met by their word); `done` after the action")
             continue
         if (before_ready or before_merge) and i.get('step') == 'report' and i['status'] in ('open', 'implemented'):
             if drafted is None:
@@ -2149,7 +2196,7 @@ def main(argv):
             checks = json.loads((Path(args[0]) / 'results' / 'ci.json').read_text())['checks'] if code == 0 else []
         except (OSError, ValueError, KeyError):
             checks = []
-        if checks and not any(_ci_bucket(c) in CI_RUNNING for c in checks) and any(
+        if checks and (_ci_waived(args[0]) or not any(_ci_bucket(c) in CI_RUNNING for c in checks)) and any(
                 _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral') for c in checks):
             print(_hosted_line(args[0], args[1]))
         raise SystemExit(code)

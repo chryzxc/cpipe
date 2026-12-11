@@ -16,10 +16,9 @@ A cpipe run is going in this session. These rules hold over anything a summary o
   prompt you to continue. Ask only for the exact decision or permission that only the user can provide.
   Never reroute a refused action or count partial evidence as a completed gate. A request to finish does not
   authorize marking a draft ready, merging, or deploying.
-- Hosted CI does not block local work or the report. Report relevant status separately; preserve explicit
-  acceptance checks. A failure the base branch already has (`hosted` says `BASELINE`) is never worked on or held
-  for; an authorized merge blocked only by it is merged with `--admin`. Never bypass a required review, a
-  conflict or a failure this change introduced.
+- The user's word beats cpipe's own waits: "merge it, ignore the CI" merges without waiting (`hosted`: WAIVED).
+  Hosted CI never blocks local work or the report; a base-branch failure (`BASELINE`) is never worked on or held
+  for. An authorized merge blocked only by these uses `--admin`, never past a review, conflict or new failure.
 - Every checklist item in track.json closes with its evidence (`track set <id> done <evidence>`).
 - The final reply is `<run dir>/report.md`, word for word, once `cpipe.py report <run dir> --check` prints PASS:
   written from `cpipe.py report`, compact on lightweight routes and per steps/report.md on full delivery.

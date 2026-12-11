@@ -43,7 +43,9 @@ and prints data and a verdict, and you act on what it prints:
 - `hosted <run dir> <pull request>`: the PR's finished hosted checks against the base branch's last completed
   runs of the same workflow: `PASS`, `BASELINE` (every failing test or job step also fails on the base: not
   this change's, never held for), `NEW` (the only failures to fix), `RERUN` (one rerun of a cancelled job) or
-  `WAIT`. Saves `results/hosted.json`.
+  `WAIT`, or `WAIVED` when one of the user's instructions says not to wait for or be held by CI ("ignore the
+  CI", "even though the checks are not done"): CI then never holds the merge, and `ci` stops waiting.
+  Saves `results/hosted.json`.
 - `report <run dir>`: the report's skeleton with its facts filled in; `report <run dir> --check`: `PASS` when
   `<run dir>/report.md` keeps those facts and has every section and cell written, else `FIX` with what is wrong
   (`steps/report.md`, Report).
