@@ -96,8 +96,9 @@ pages to learn the command line.
    Add one `Retry: <checklist IDs separated by spaces> | <frozen revision or diff identity> | <specific check or evidence>`
    line for the work the role will cover, including the initial handoff. Use stable checklist IDs and name the
    differentiating command, fixture, failing example, or result, not an attempt counter or a rephrasing. For
-   multiple distinct checks, add one line per check. Before another direct or card launch, reconcile the last
-   result and use `recovery.md`: the same scope, revision and evidence does not earn another handoff.
+   multiple distinct checks, add one line per check. Before launching a role again on checklist items it
+   already had (a retry), reconcile the last result and use `recovery.md`: the same scope, revision and evidence does
+   not earn another handoff. The next role in the flow (review after a build) is not a retry.
 
    Then the role's part:
    - **plan:** the request, the worktree, the base commit, the check commands from set up, the path
@@ -149,7 +150,7 @@ pages to learn the command line.
 
 2. **Run** it in the worktree with the direct launcher. Use the launcher
    beside this file, in the background with a completion notification (in a `--parallel` lane, waited on instead:
-   `parallel.md`, In a lane):
+   `lane.md`):
    `sh <skill dir>/bin/step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> [--reasoning <effort>]`
    It runs `hermes chat` from `<run dir>/brief-<role>-<round>.md` with the role's turns (build 150, plan 120,
    the rest 60),

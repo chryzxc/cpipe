@@ -21,7 +21,7 @@ With `--parallel` at the start of the task, or parallel asked in words (mid-run 
 in a sub-agent of this chat instead (a lane), up to four at once, one issue included, and this chat is only their
 status monitor: it starts them and posts their status and reports, and a delivery it was running becomes a lane:
 `skill_view(name='cpipe:run', file_path='parallel.md')`. Single-card batches share one tracking card, and the
-lanes launch specialist profiles directly; only the parent chat updates that card. A sub-agent started from a lane's brief follows the same file, In a lane.
+lanes launch specialist profiles directly; only the parent chat updates that card. A sub-agent started from a lane's brief follows `lane.md` instead.
 
 ## Flow
 

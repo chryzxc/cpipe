@@ -73,7 +73,7 @@ same signals are rechecked against the actual diff (`git diff --stat` against th
 and before any commit or push. A
 Kanban tracking card is not a reason to add specialists: load `kanban.md`,
 resolve the exact card first and preserve its saved ownership, dependencies and acceptance. On `--parallel`,
-load `parallel.md` too; separate issues retain separate deliveries. For `--spec`, load `spec.md` before work.
+load `parallel.md` too (a lane, whose brief names a lane folder, loads `lane.md` instead); separate issues retain separate deliveries. For `--spec`, load `spec.md` before work.
 Record the route and why in `now.md` and `run.md`. Recheck it on new instructions and against the actual diff;
 if scope grows, escalate before editing further or publishing. Carry forward only evidence still applicable.
 
@@ -90,7 +90,7 @@ Load `roles.md` only before using a specialist; `steps/<name>.md` only for the f
 are the run's procedure: load another skill only when a step names it or the run needs something no cpipe file
 covers (writing a pull request body), once per run, never for a step a profile does. Load `lifecycle.md` for a wait, approval issue, steering or turn limit.
 Use a bounded completion event for real background work. Work on independent items while waiting; no polling,
-progress timers, or duplicate launch. On failure or rework load `recovery.md`; a new attempt needs a different
+progress timers, or duplicate launch. On a failing check, repeated miss, replan or stalled run load `recovery.md`; a new attempt needs a different
 check, finding, revision or repair, not another restatement. Explicit stop closes this run and its own jobs.
 
 Read the live gate before claiming delivery. `implemented` stays open; `not-verified` is an explicit exception,

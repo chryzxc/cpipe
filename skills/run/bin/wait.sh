@@ -3,7 +3,7 @@
 # Waits in the foreground until every role step started in the background (`step.sh`) has written its exit line to
 # its log, then prints each log's end and the run's round counts (`cpipe.py rounds`), as `step.sh` does. After
 # <seconds> it returns with `still running: <log>` instead, before Hermes' cap on one tool call cuts it off
-# (parallel.md, In a lane): a lane spends one call per <seconds>, where the process tool's wait is cut at the
+# (lane.md): a lane spends one call per <seconds>, where the process tool's wait is cut at the
 # terminal timeout of the user's config.
 r=$1 end=$(($(date +%s) + $2)); shift 2
 for log in "$@"; do

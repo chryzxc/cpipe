@@ -964,6 +964,7 @@ cpipe/
     ├── contract.md       the rules pinned in the system prompt while a run is going
     ├── bin/cpipe.py      facts: check results, comparison, checklist, gate, report skeleton
     ├── parallel.md       --parallel: one sub-agent per issue, reporting to the chat
+    ├── lane.md           what a --parallel lane does differently (the lane loads only this)
     ├── header.md         the working rules in front of every role brief; required criteria for each role, including configured profiles
     ├── bin/step.sh       runs one role session from its brief, under the time limit
     ├── bin/check.sh      captures a check's log and returns its real exit status

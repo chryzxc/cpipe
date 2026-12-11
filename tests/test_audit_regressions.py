@@ -161,3 +161,20 @@ def test_reviewer_procedure_reaches_new_sessions_without_the_coordinator_loading
     assert 'Review against:' not in helper.brief(str(tmp_path), str(tmp_path), 'review', 1, resume=True)
     security = helper.brief(str(tmp_path), str(tmp_path), 'security', 1)
     assert 'Access:' in security and 'Review against:' not in security
+
+
+def test_lane_loads_its_own_short_file_not_the_dispatcher_file():
+    root = Path(__file__).resolve().parents[1] / 'skills/run'
+    parallel = (root / 'parallel.md').read_text()
+    lane = (root / 'lane.md').read_text()
+    # The dispatcher's batch procedure stays out of every lane's context.
+    assert 'follow `lane.md` and `delivery.md`' in parallel
+    assert len(parallel.split('## In a lane', 1)[1]) < 200
+    assert 'parallel.md` is the dispatcher' in lane
+    for rule in ('wait.sh', 'inbox.md', 'active <run dir>', 'Taken over', 'Only this issue'):
+        assert rule in lane
+    assert len(lane) < len(parallel)
+    # Recovery loads on a failure, not on every ordinary handoff.
+    roles = (root / 'roles.md').read_text()
+    assert 'The next role in the flow (review after a build) is not a retry.' in roles
+    assert 'On failure or rework load `recovery.md`' not in (root / 'SKILL.md').read_text()
