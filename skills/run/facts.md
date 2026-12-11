@@ -40,6 +40,10 @@ and prints data and a verdict, and you act on what it prints:
   and its conditions hold, then report.
 - `ci <run dir> <pull request>`: records one advisory `results/ci.json` snapshot without polling. It is not a
   local, report, or PR readiness gate. `--wait` is available only for a specifically requested hosted check.
+- `hosted <run dir> <pull request>`: the PR's finished hosted checks against the base branch's last completed
+  runs of the same workflow: `PASS`, `BASELINE` (every failing test or job step also fails on the base: not
+  this change's, never held for), `NEW` (the only failures to fix), `RERUN` (one rerun of a cancelled job) or
+  `WAIT`. Saves `results/hosted.json`.
 - `report <run dir>`: the report's skeleton with its facts filled in; `report <run dir> --check`: `PASS` when
   `<run dir>/report.md` keeps those facts and has every section and cell written, else `FIX` with what is wrong
   (`steps/report.md`, Report).

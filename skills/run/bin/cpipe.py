@@ -16,6 +16,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py chat
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
   python3 cpipe.py rounds <run dir>
+  python3 cpipe.py hosted <run dir> <pr>
   python3 cpipe.py cap <run dir> <role>
   python3 cpipe.py plan-check <run dir> [<worktree>]
   python3 cpipe.py reply <role log>
@@ -561,6 +562,101 @@ def ci(run_dir, pr, every=30, tries=CI_TRIES, run=subprocess.run, sleep=time.sle
         if not running:
             return 0, "CI done: " + (", ".join(f"{c['name']} {_ci_bucket(c)}" for c in checks) or "no checks")
         sleep(every)
+
+
+# Failing test names in hosted logs: Swift Testing, XCTest, pytest, Jest/Vitest, Go.
+_HOSTED_NAMES = [re.compile(p) for p in (
+    r"✘ Test (\w+)\(.*?\) (?:recorded an issue|failed)", r"✘ Suite (\w+) failed",
+    r"Test Case '-\[\S+?\.?(\w+) (\w+)\]' failed", r"^FAILED (\S+?)(?: - |$)", r"^\s*[✕×] (.+?)(?: \(\d+ ?m?s\))?$",
+    r"^--- FAIL: (\S+)")]
+HOSTED_BASE_RUNS = 5
+
+
+def _hosted_run(rid, gh):
+    """{(job, step)} failing, {job} cancelled, {names} failing for one Actions run."""
+    jobs = json.loads(gh(['run', 'view', str(rid), '--json', 'jobs']))['jobs']
+    failed = {(j['name'], s['name']) for j in jobs if j.get('conclusion') == 'failure'
+              for s in j.get('steps') or [] if s.get('conclusion') == 'failure'}
+    failed |= {(j['name'], '') for j in jobs if j.get('conclusion') == 'failure' and not j.get('steps')}
+    cancelled = {j['name'] for j in jobs if j.get('conclusion') in ('cancelled', 'timed_out', 'startup_failure')}
+    names = set()
+    if failed:
+        for line in gh(['run', 'view', str(rid), '--log-failed']).splitlines():
+            text = re.sub(r'^[^\t]*\t[^\t]*\t\S+Z ', '', line)
+            for pat in _HOSTED_NAMES:
+                if m := pat.search(text):
+                    names.update(g for g in m.groups() if g)
+    return failed, cancelled, names
+
+
+def hosted(run_dir, pr, run=subprocess.run):
+    """Classify a PR's hosted CI against its base branch. A failure the base branch already has (the same test
+    names, or for a job without test names the same job and step, in any of its last completed runs) is
+    baseline: it never blocks the delivery. Returns (code, line): 0 PASS or BASELINE, 3 RERUN or WAIT, 1 NEW."""
+    def gh(args):
+        r = run(['gh', *args], capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            raise ValueError(f"gh {' '.join(args[:3])}: {(r.stderr or r.stdout).strip()[:200]}")
+        return r.stdout
+    live = json.loads(gh(['pr', 'view', str(pr), '--json',
+                          'url,headRefOid,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,files']))
+    head, out = live['headRefOid'], Path(run_dir) / 'results' / 'hosted.json'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    seen = _load(out) if out.exists() else {}
+    seen = seen if isinstance(seen, dict) and seen.get('head') == head else {'head': head, 'reruns': []}
+    checks = live['statusCheckRollup'] or []
+    if any(_ci_bucket(c) in CI_RUNNING for c in checks):
+        return 3, f"WAIT: hosted checks still running on {head[:8]} ({live['url']})"
+    bad = [c for c in checks if _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral')]
+    if not bad:
+        return 0, f"PASS: every hosted check passed on {head[:8]}"
+    runs = {}
+    for c in bad:
+        if m := re.search(r'/actions/runs/(\d+)', c.get('detailsUrl') or ''):
+            runs[m[1]] = c.get('workflowName') or ''
+    if not runs:
+        return 1, "NEW: a failing check is not a GitHub Actions run, so it cannot be compared with the base: " + \
+            ", ".join(c.get('name') or c.get('context') or '?' for c in bad)
+    head_failed, head_cancelled, head_names, base_failed, base_names, base_ids = set(), {}, set(), set(), set(), []
+    for rid, workflow in runs.items():
+        f, cn, n = _hosted_run(rid, gh)
+        head_failed |= {(workflow, *x) for x in f}
+        head_names |= n
+        head_cancelled.update({j: rid for j in cn})
+        listed = json.loads(gh(['run', 'list', '--branch', live['baseRefName'], '--workflow', workflow, '--status',
+                                'completed', '--limit', str(HOSTED_BASE_RUNS), '--json', 'databaseId']))
+        for b in listed:
+            bf, _, bn = _hosted_run(b['databaseId'], gh)
+            base_failed |= {(workflow, *x) for x in bf}
+            base_names |= bn
+            base_ids.append(str(b['databaseId']))
+    touched = {Path(f['path']).stem for f in live.get('files') or []}
+    new_names = sorted((head_names - base_names) | (head_names & touched))
+    named_jobs = {(w, j) for w, j, _ in head_failed} if head_names else set()
+    unexplained = sorted(f"{j}/{s}" for w, j, s in head_failed - base_failed
+                         if not (head_names and not new_names and (w, j) in named_jobs and s))
+    seen.update(base_runs=base_ids, names=sorted(head_names), new=new_names, unexplained=unexplained,
+                cancelled=sorted(head_cancelled))
+    out.write_text(json.dumps(seen, indent=1) + "\n")
+    if new_names or unexplained:
+        return 1, (f"NEW: failing on {head[:8]} and not on {live['baseRefName']} (runs {', '.join(base_ids)}): "
+                   + ", ".join(new_names + unexplained) + ". Fix only these, in scope.")
+    rerun = sorted(set(head_cancelled.values()) - set(seen['reruns']))
+    if rerun:
+        seen['reruns'] += rerun
+        out.write_text(json.dumps(seen, indent=1) + "\n")
+        return 3, (f"RERUN: {', '.join(sorted(head_cancelled))} cancelled without a result on {head[:8]}. Run "
+                   + " && ".join(f"gh run rerun {r} --failed" for r in rerun) + " once, then wait and run hosted again.")
+    if head_cancelled:
+        return 3, (f"WAIT: {', '.join(sorted(head_cancelled))} cancelled again after a rerun on {head[:8]}; "
+                   "report it as a hosted-runner limit, never as a failure of this change.")
+    blocked = live.get('mergeable') == 'CONFLICTING'
+    return 0, (f"BASELINE: every hosted failure on {head[:8]} also fails on {live['baseRefName']} (runs "
+               f"{', '.join(base_ids)}): {', '.join(sorted(head_names)) or ', '.join(sorted(f'{j}/{s}' for _, j, s in head_failed))}. "
+               "Not this change's failure: it never blocks the delivery." + (
+                   " The branch conflicts with its base: update it first (steps/publish.md)." if blocked else
+                   " For an authorized merge GitHub refuses only on this required check: merge with --admin "
+                   "(steps/publish.md, Baseline-only required checks)."))
 
 
 def _ci_summary(checks):
@@ -2013,6 +2109,10 @@ def main(argv):
             print(pr_proof(*args, require_screenshots=required))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise SystemExit(f'FIX: {exc}') from None
+    elif cmd == "hosted":
+        code, line = hosted(args[0], args[1])
+        print(line)
+        return code
     elif cmd == "ci":
         wait = '--wait' in args[2:] or '--every' in args[2:]  # preserve explicit polling for older callers
         if '--wait' in args[2:]:

@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.71.0
+version: 4.72.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -31,7 +31,8 @@ their settings. Use the project's own rules and checks. Load references only whe
   independently allowed work. Never test against production systems or real customer data.
 - Use real evidence on the relevant revision, not a role's claim. Never skip, disable or weaken a required
   check, claim an unverified result passed, or substitute self-review for required independent review.
-  Hosted CI is advisory unless explicitly required; remote merge protections still apply.
+  Hosted CI is advisory unless explicitly required. A hosted failure the base branch already has is never this
+  delivery's: `hosted` judges it, and an authorized merge blocked only by it uses `--admin` (`steps/publish.md`).
 
 ## Route from the request and the actual scope
 

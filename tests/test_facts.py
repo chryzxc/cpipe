@@ -4,6 +4,7 @@ import json
 import re
 import os
 import sqlite3
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -1141,3 +1142,69 @@ def test_conditions_after_the_merge_clause_stay_prerequisites(tmp_path, instruct
     published()
     facts.track(tmp_path, 'set', [item, 'implemented', 'partial'])
     assert item in facts.gate(tmp_path, before_merge=True)
+
+
+def _fake_gh(head_names, base_names, *, cancelled=(), files=('Sources/Feature.swift',), checks=None):
+    """gh for `hosted`: PR run 1 fails `test` with head_names; main's runs 2 and 3 fail with base_names."""
+    def log(names):
+        return "".join(f"test\tUNKNOWN STEP\t2026-12-11T03:31:58.31Z \u2718 Test {n}() recorded an issue at X.swift:1\n"
+                       for n in names) + "test\tUNKNOWN STEP\t2026-12-11T03:33Z \u2718 Test run with 1400 tests failed\n"
+    def jobs(names, cancel=()):
+        rows = [dict(name='test', conclusion='failure' if names else 'success',
+                     steps=[dict(name='Run tests', conclusion='failure' if names else 'success')]),
+                dict(name='verify', conclusion='failure', steps=[dict(name='Require every job to pass', conclusion='failure')])]
+        return rows + [dict(name=j, conclusion='cancelled', steps=[]) for j in cancel]
+    pr = dict(url='https://github.com/o/r/pull/7', headRefOid='a' * 40, baseRefName='main', mergeable='MERGEABLE',
+              mergeStateStatus='BLOCKED', files=[dict(path=f) for f in files],
+              statusCheckRollup=checks or [dict(name='verify', conclusion='FAILURE', workflowName='CI',
+                                                detailsUrl='https://github.com/o/r/actions/runs/1/job/9')])
+    def run(cmd, **kw):
+        a = cmd[1:]
+        out = {('pr', 'view'): lambda: json.dumps(pr),
+               ('run', 'list'): lambda: json.dumps([dict(databaseId=2), dict(databaseId=3)])}.get(tuple(a[:2]))
+        if out:
+            text = out()
+        elif a[:2] == ['run', 'view']:
+            rid, want = a[2], a[3]
+            names = head_names if rid == '1' else (base_names if rid == '2' else [])
+            text = log(names) if want == '--log-failed' else json.dumps(dict(jobs=jobs(names, cancelled if rid == '1' else ())))
+        return subprocess.CompletedProcess(cmd, 0, text, '')
+    return run
+
+
+def test_hosted_failure_the_base_branch_already_has_never_blocks(tmp_path):
+    """Herm's required `verify` was red on main (flaky MarkdownResize/Streaming tests): five lanes held their
+    PRs for it for hours. The same failing names on the base are baseline, and the merge goes ahead."""
+    code, line = facts.hosted(tmp_path, 7, run=_fake_gh(['streamingStaysOrdered'], ['streamingStaysOrdered', 'other']))
+    assert code == 0 and line.startswith('BASELINE') and 'streamingStaysOrdered' in line and '--admin' in line
+
+
+def test_hosted_names_only_the_failures_the_change_added(tmp_path):
+    code, line = facts.hosted(tmp_path, 7, run=_fake_gh(['streamingStaysOrdered', 'newBreak'], ['streamingStaysOrdered']))
+    assert code == 1 and line.startswith('NEW') and 'newBreak' in line and 'streamingStaysOrdered' not in line
+
+
+def test_hosted_baseline_name_in_a_test_file_the_change_edits_is_its_own(tmp_path):
+    run = _fake_gh(['StreamingTests'], ['StreamingTests'], files=('Tests/StreamingTests.swift',))
+    assert facts.hosted(tmp_path, 7, run=run)[1].startswith('NEW')
+
+
+def test_hosted_reruns_a_cancelled_job_once_then_never_blames_the_change(tmp_path):
+    run = _fake_gh([], [], cancelled=('guard',))
+    code, line = facts.hosted(tmp_path, 7, run=run)
+    assert code == 3 and line.startswith('RERUN') and 'gh run rerun 1 --failed' in line
+    code, line = facts.hosted(tmp_path, 7, run=run)
+    assert code == 3 and line.startswith('WAIT') and 'never as a failure of this change' in line
+
+
+def test_hosted_passes_green_and_skipped_checks(tmp_path):
+    ok = [dict(name='verify', conclusion='SUCCESS', workflowName='CI'), dict(name='release', conclusion='SKIPPED')]
+    assert facts.hosted(tmp_path, 7, run=_fake_gh([], [], checks=ok)) == (0, 'PASS: every hosted check passed on aaaaaaaa')
+
+
+def test_publish_merges_baseline_only_required_checks_with_admin():
+    SKILL = Path(__file__).resolve().parents[1] / 'skills/run'
+    text = (SKILL / 'steps/publish.md').read_text()
+    assert 'Baseline-only required checks' in text and '--squash --admin' in text
+    assert 'never used for a `NEW` failure' in text
+    assert 'never bypass a host-enforced merge requirement' not in (SKILL / 'contract.md').read_text()

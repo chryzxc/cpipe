@@ -89,9 +89,21 @@ Never use a final `PASS` as a prerequisite to record the action that earns it. I
 
 Mark the draft ready (`gh pr ready`) only when authorized and the action gate holds. For an authorized merge,
 use the method the repository uses (`gh pr merge --squash`, `--merge` or `--rebase`), then read back its state.
-If GitHub blocks the transition on a required check, report that exact remote requirement separately from
-local readiness. If repository-supported auto-merge is authorized and available, queue it and verify that it
-is queued; never call a queued or refused merge complete. Never bypass branch protection.
+Hosted CI is judged against its base branch, never as a bare red or green: run `hosted <run dir> <pr>` once the
+checks finish. `PASS` and `BASELINE` mean the change adds no hosted failure; `NEW` names the only failures this
+change owns (fix those, in scope, and nothing else); `RERUN` gives the one rerun of a cancelled job; `WAIT` is a
+wait line. A failure the base branch already has is never this delivery's problem: do not diagnose it, fix it,
+reproduce it locally, or hold the report, PR or merge for it. Say it once in the report as a baseline failure on
+the base branch.
+
+**Baseline-only required checks.** When the merge is authorized, the action gate says `READY`, `hosted` says
+`BASELINE` and GitHub refuses the merge only because that required check is red, merge with the repository's
+method and `--admin` (`gh pr merge <n> --squash --admin`), then read back `state: MERGED`. That is the merge the
+user asked for, not a bypass of anything the change failed. If the account cannot bypass, turn on auto-merge and
+report `⚠️ Done except` the base branch's red check. `--admin` is never used for a `NEW` failure, a conflict, a
+required approving or code-owner review, or unresolved review threads. If repository-supported auto-merge is
+authorized and available otherwise, queue it and verify that it is queued; never call a queued or refused merge
+complete.
 
 Updating a pushed branch: merge the fetched base (`git merge origin/<base>`) into it, as the hosting service's
 update button does; only a branch never pushed is rebased. Never rebase a pushed branch and then merge its old
@@ -102,7 +114,7 @@ merged into the base are never restored to an older base to shrink the diff: mer
 reverts that work. A branch that holds its commits twice gets its one clean history back (the rebased copy),
 pushed with `--force-with-lease` to this delivery's own branch. A merge the
 repository's rules refuse until a person acts (a required approving review, a code owner) is never forced:
-no `--admin` or other bypass. Turn on auto-merge when the repository allows it (`gh pr merge --auto` with the
+no `--admin` or other bypass (the only `--admin` merge is Baseline-only required checks, above). Turn on auto-merge when the repository allows it (`gh pr merge --auto` with the
 method), and report `⚠️ Done except` that approval.
 
 ## Rules
