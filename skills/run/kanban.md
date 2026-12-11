@@ -20,8 +20,13 @@ mutates that card. Prefer native board tools and read back the exact card after 
    selected board if none was named) before choosing a repository. Use its scope and acceptance criteria as
    task context, not as new approval to publish, merge or deploy. Preserve its title, body and dependencies.
    Never take over a live claim, review handoff, another active cpipe run, or a terminal card. Respect existing
-   blockers, schedules and open dependencies. If that card cannot be adopted, do not create a replacement;
-   continue only work that does not duplicate an owner or bypass a dependency, and report the exact conflict.
+   blockers, schedules and open dependencies. A dependency this delivery itself owns is not a conflict: the
+   card running this session, or a setup, build or review card created for the same task. Bind progress to
+   the earliest open card in that chain that you can claim (or already hold), deliver it, and complete
+   it with its verified evidence through the native action. The next card then promotes, so claim it and
+   continue until the requested card is `ready` and adopted. Never block a card on its own run's dependencies.
+   If a dependency belongs to someone else, do not create a replacement; continue only work that does not
+   duplicate an owner or bypass that dependency, and report the exact conflict.
    Adopt an eligible `ready` card using the native atomic manual claim:
    `hermes kanban --board <board> claim <id> --ttl <seconds>`. Set a bounded lease covering the delivery
    budget, not a role's budget. Keep the assignee: unassigning a ready card does not prevent dispatch when

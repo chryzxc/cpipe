@@ -178,3 +178,13 @@ def test_lane_loads_its_own_short_file_not_the_dispatcher_file():
     roles = (root / 'roles.md').read_text()
     assert 'The next role in the flow (review after a build) is not a retry.' in roles
     assert 'On failure or rework load `recovery.md`' not in (root / 'SKILL.md').read_text()
+
+
+def test_kanban_run_does_not_block_on_its_own_dependency_chain():
+    kanban = (Path(__file__).resolve().parents[1] / 'skills/run/kanban.md').read_text()
+    # A requested card that waits on this run's own setup/build/review cards is delivered in order,
+    # not reported as a conflict (the deadlock behind repeated "cannot adopt" blocks).
+    assert 'A dependency this delivery itself owns is not a conflict' in kanban
+    assert "Never block a card on its own run's dependencies." in kanban
+    assert 'If a dependency belongs to someone else, do not create a replacement' in kanban
+    assert 'never force a transition' in kanban
