@@ -5,6 +5,13 @@
 These recovery rules never apply to an explicitly provider-refused action. Keep the affected criterion open;
 do not retry, rephrase or reroute the action. Work on unrelated permitted criteria (`roles.md`, When a role fails).
 
+**An approval block is not a provider refusal.** Hermes' `BLOCKED: … single-query run (-q) was started by a
+Hermes turn, not by a user present to approve it` (or `pending approval` in an unattended role session) means
+no one was there to approve under the profile's settings at the time. When that profile's
+`approvals.single_query_mode` (or `unattended_mode`) is now `approve` (`hermes -p <profile> config get
+approvals`), run the same command once more, unchanged: the user's setting is the approval. A `deny` rule, a
+model's own refusal and a block that repeats under `approve` stay final.
+
 Count failed attempts against the **same observable example**, not the number of briefs for the whole task.
 After each distinct failed fix, `track <run dir> miss <item-id> <attempt-id> "<observed result>"`. Repeated notifications for the same attempt use the same ID. Reference the item ID in the follow-up. After two misses, trace the real entry point and test a different explanation before editing again. Do not relaunch an unchanged brief. Independent examples and scope added by the user do not count as retries. A read-only investigation may finish with an inconclusive result and no code; never manufacture a fix to complete the flow.
 
