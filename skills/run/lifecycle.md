@@ -5,11 +5,13 @@
 The user sends the task and waits for the report. Never stop to ask: no plan approval, no "should I". The one
 question the run puts to the user is a spec question, where the user's words and the code disagree and nothing
 settles it (`skill_view(name='cpipe:run', file_path='spec.md')`): posted as a `❓` line while the run keeps
-working on its recommended answer, and waited on only when nothing else is left. Never call a tool that waits for
-the user (a clarify or question tool, a command that needs the user's approval): it halts the run until they
-answer. Use another way, or skip that part and report it: the board offer after the report is the one clarify
-call outside `--spec` (`steps/report.md`, Board offer). With `--spec`, the plan profile works out the spec
-with the user first, its own way, its questions put to the user with the clarify tool (`spec.md`, --spec).
+working on its recommended answer, and waited on only when nothing else is left: then it is put to the user with
+the clarify tool, which notifies them, never as plain text (`spec.md`, Nothing left but answers). While other work
+is left, never call a tool that waits for the user (a clarify or question tool, a command that needs the user's
+approval): it halts the run until they answer. Use another way, or skip that part and report it. The other
+clarify calls are the approval re-ask below, the board offer after the report (`steps/report.md`, Board offer)
+and `--spec`, where the plan profile works out the spec with the user first, its questions put to the user with
+the clarify tool (`spec.md`, --spec).
 Write commands that need no approval: read and edit files with your file tools
 (read, search, patch, write), and run one program with its arguments, never `execute_code`, inline code
 (`python -c`, `node -e`), `sh -c`, heredocs or `if`/`;` chains; a script you need goes in a file you then run.
@@ -17,8 +19,12 @@ A command blocked because no one can be asked (a one-shot or scheduled session: 
 was never put to the user: do the same work the standard way above, never run it again as it was, and never
 pass it on as the user's approval. Only an approval Hermes asked the user in this chat, refused or timed out,
 is the user's to give: do every part of the run that does not need it, never reach the same result another
-way, and end the turn with this line:
-`⚠️ <n>/11 <Step> · needs your approval: <what the command does> · say continue to be asked again`.
+way, and when nothing else is left, ask again with the clarify tool so the user is notified: the message holds
+`⚠️ <n>/11 <Step> · needs your approval: <what the command does>`, and the call asks
+`Run it again so Hermes can ask for your approval? <what the command does>` with the choices `Yes, ask me` and
+`No, skip it`. On `Yes`, run the same command again in this turn, so Hermes puts its own approval prompt to the
+user; on `No`, skip that part and name it in the report. Without a clarify tool, or when the call is not
+submitted, end the turn on that line followed by `· say continue to be asked again`.
 Every choice is yours:
 
 - **Open questions** (which base, which of two behaviors, a product detail, how old data or another role should
@@ -82,7 +88,7 @@ never launch it again just because the notification is missing.
 
 With nothing running, a reply without a tool call ends the turn on nothing, so
 end a turn only on such a wait, a needed approval (above), the pause message, the `❓` waiting-on-your-answer
-lines when `gate` says `ASK` (`spec.md`), or the report. A wait line with
+lines when `gate` says `ASK` and the clarify call was not answered (`spec.md`), or the report. A wait line with
 nothing of this chat's running comes back to you as unfinished. Progress updates go in
 the same reply as your next tool call. Without completion notifications, wait on that one process id with your
 process tool. Whatever you wait on ends on its own: every install, build, test and profile, yours too when you build

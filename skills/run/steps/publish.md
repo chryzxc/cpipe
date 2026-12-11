@@ -62,7 +62,10 @@ profile for it, and never park it on a command that was blocked: say when in the
 When the user asked for a merge, with or without a condition ("merge it if there are no regressions"), merge
 each delivery once these hold, each one an item in `track.json` (`cpipe:run`, Facts) and `gate <run dir> --before-merge` says `READY`. The
 same conditions decide an instruction to mark a pull request ready, undraft it or get it ready to merge ("undraft
-the ones that are okay to merge"): mark each one ready once they hold, and leave the merge to the user. Use `gate <run dir> --before-ready` for that transition:
+the ones that are okay to merge"): mark each one ready once they hold, and leave the merge to the user. Use `gate <run dir> --before-ready` for that transition.
+Order: check the draft report, set an instruction that ends in the action `implemented` with evidence for its
+other parts, run the gate, do the action and read it back, set that instruction `done`, then write and post the
+final report with the action's outcome. The gate never asks for what comes after the action. The conditions:
 - every check is pass or baseline on the committed tree (`compare` for each check: no new name, no rerun left);
 - every must-not-change item has its proof;
 - no open **act** finding and no failing QA item;
@@ -70,7 +73,7 @@ the ones that are okay to merge"): mark each one ready once they hold, and leave
 
 A machine-only exception can finish a report, not a required acceptance check for readiness. Obtain equivalent evidence on the same revision. Truly inapplicable checks are `n/a:`. When the action-specific gate
 says `READY`, perform only the authorized transition and read back its remote state before closing its checklist row: no extra review,
-comparison or readiness pass first. `FIX` is work, `WAIT` a wait line, `ASK` the ❓ waiting lines,
+comparison or readiness pass first. `FIX` is work, `WAIT` a wait line, `ASK` a clarify call with the ❓ waiting lines,
 `NEEDS-USER` the `⚠️ Done except` line.
 
 "No new failing test" is the last verify's by-name comparison with the baseline on the committed tree. When the

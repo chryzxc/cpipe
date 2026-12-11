@@ -79,7 +79,7 @@ Profiles (used only if the task sizes as full delivery):
 - **Learned:** {learned}{extra}
 
 Runs on its own and reports here. Open questions are decided and listed in the report; one only you can
-answer is asked as ❓ while the work goes on. Nothing is pushed unless you asked.
+answer is noted as ❓ while the work goes on, and asked with a notification once only answers are left. Nothing is pushed unless you asked.
 
 ✅ done · ⏳ waiting, resumes on its own · ❓ your answer needed · ⚠️ problem, handled"""
 
@@ -453,7 +453,7 @@ WATCH = ("[cpipe watcher] The registered run is still open. The gate: {verdict}\
 ASKS = {
     "paused": "The turn limit paused it: go on from its Next line.",
     "wait": "It ended on a ⏳ wait with nothing running: start what it waits on in the background, or do the work.",
-    "ask": "Only your questions are left: end the turn on the ❓ waiting-on-your-answer lines (spec.md).",
+    "ask": "Only your questions are left: ask them with the clarify tool so the user is notified, the ❓ lines as its message; end the turn on those lines only when the call goes unanswered (spec.md, Nothing left but answers).",
     "user": "Only the user's own items are left: end the turn on their ⚠️ lines, or finish what you still can.",
     "report": "Every item is done: write the report now (steps/report.md).",
     "fix": "Do the next item.",

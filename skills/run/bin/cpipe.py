@@ -579,6 +579,17 @@ _READY_PURPOSE = rf"(?:,? so (?:i|we) can (?:(?:check|review)(?: {_PR})?(?: and 
 _READY_ACTION = re.compile(rf"(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: for review)?)"
                           rf"(?: (?:once|when) done)?{_READY_PURPOSE}[.!]?", re.I)
 _MERGE_ACTION = re.compile(rf"merge(?: {_PR})?(?: (?:once|when) done)?[.!]?", re.I)
+# The same action ending a longer instruction ("... do incremental commits and merge it once done"). The rest of
+# that instruction is a prerequisite; the action is not, so the item may be `implemented` with evidence for the rest.
+_END = r"(?:^|[,;.]\s*|\s(?:and(?: then)?|then)\s+)"
+_READY_CLAUSE = re.compile(rf"{_END}(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: for review)?)"
+                           rf" (?:once|when) done{_READY_PURPOSE}[.!]?$", re.I)
+_MERGE_CLAUSE = re.compile(rf"{_END}merge(?: {_PR})? (?:once|when) done[.!]?$", re.I)
+
+
+def _report_drafted(run_dir):
+    """A checked draft report stands for the report before a PR action; the final one follows the action."""
+    return check_report(run_dir, draft=True).startswith('DRAFT CHECKED')
 
 
 def _execution_mode(run_dir):
@@ -641,6 +652,7 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     if inspection and not any(i['step'] == 'inspect' for i in items):
         fix.append('no inspection evidence: track the requested observations with their source and revision')
     told = set(map(_fold, _told(run_dir)))
+    drafted = None  # checked lazily: only a gate before a PR action with an open report item needs it
     if items and not inspection and not (Path(run_dir) / "spec.md").exists():  # a run from before spec.md
         fix.append("no spec.md: write it from the user's words (spec.md, Format), so a conflict between their "
                    "lines can be asked instead of looped on")
@@ -655,6 +667,22 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         if ((before_ready or before_merge) and i['status'] == 'open' and i.get('step') in ('instruction', 'publish', 'merge', 'report') and
                 ((before_ready and _READY_ACTION.fullmatch(_fold(i['text']))) or
                  ((before_ready or before_merge) and _MERGE_ACTION.fullmatch(_fold(i['text']))))):
+            continue
+        clause = (before_ready or before_merge) and i.get('step') == 'instruction' and (
+            (before_ready and _READY_CLAUSE.search(_fold(i['text']))) or _MERGE_CLAUSE.search(_fold(i['text'])))
+        if clause and i['status'] == 'implemented' and i['evidence']:
+            continue  # everything but the action this gate precedes is done and evidenced
+        if clause and i['status'] in ('open', 'implemented'):
+            fix.append(f"{i['id']}: set it `implemented` with evidence for every part except "
+                       f"'{_fold(clause[0]).strip(' ,;.')}', which follows this gate; `done` after the action")
+            continue
+        if (before_ready or before_merge) and i.get('step') == 'report' and i['status'] in ('open', 'implemented'):
+            if drafted is None:
+                drafted = _report_drafted(run_dir)
+            if drafted:
+                continue  # the final report comes after the action and carries its outcome
+            fix.append(f"{i['id']}: check the draft report (`report {run_dir} --draft`, fill report-draft.md, then "
+                       f"`report {run_dir} --draft --check`); the final report follows the action")
             continue
         if i["status"] in ("open", "implemented") or (i["status"] != "user" and not i["evidence"]):
             fix.append(f"{i['id']} {i['text']}")

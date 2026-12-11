@@ -1065,3 +1065,58 @@ def test_advisory_snapshot_returns_on_first_pending_read(tmp_path):
         returncode=0, stdout=json.dumps(live)), sleep=no_wait)
     assert code == 0 and 'unit in_progress' in line
     assert not (tmp_path/'results'/'pr-1.json').exists()
+
+def test_merge_gate_does_not_wait_on_what_follows_the_merge(tmp_path, published):
+    """An instruction ending in 'merge it once done' and the final report both follow the merge."""
+    run = tmp_path
+    closed(run)
+    for tree in ('base', 'head'):
+        put(run, f'unit.{tree}.json', passed=['checks'])
+    report_id = facts.track(run, 'add', ['report', 'Provide the checked report.'])
+    combined = facts.track(run, 'add', ['instruction', 'Branch from IC-develop, do incremental commits and merge it once done'])
+    published()
+    gate = facts.gate(run, before_merge=True)
+    assert gate.startswith('FIX:') and 'follows this gate' in gate and 'merge it once done' in gate
+    facts.track(run, 'set', [combined, 'implemented', 'branched from IC-develop; 4 incremental commits pushed'])
+    gate = facts.gate(run, before_merge=True)
+    assert combined not in gate and f'{report_id}:' in gate
+    draft = facts.report(run, draft=True)
+    (run / 'report-draft.md').write_text(re.sub(r'<[^<>\n]+>', 'written', draft))
+    assert facts.check_report(run, draft=True).startswith('DRAFT CHECKED:')
+    assert facts.gate(run, before_merge=True).startswith('READY:')
+    assert combined in facts.gate(run)  # still not done: the merge itself closes it
+    facts.track(run, 'set', [combined, 'done', 'remote merged'])
+    facts.track(run, 'set', [report_id, 'done', 'final report written with merge outcome'])
+    assert facts.gate(run).startswith('PASS:')
+
+
+@pytest.mark.parametrize('instruction', [
+    'Do incremental commits and merge it once done',
+    'Fix the bug, then merge the PR when done.',
+    'Do incremental commits and undraft it once done',
+])
+def test_action_clause_needs_evidence_for_the_rest(tmp_path, instruction, published):
+    closed(tmp_path)
+    for tree in ('base', 'head'):
+        put(tmp_path, f'unit.{tree}.json', passed=['checks'])
+    item = facts.track(tmp_path, 'add', ['instruction', instruction])
+    published()
+    flag = dict(before_ready=True) if 'undraft' in instruction else dict(before_merge=True)
+    assert item in facts.gate(tmp_path, **flag)  # open: the rest is unproven
+    facts.track(tmp_path, 'set', [item, 'implemented', 'incremental commits pushed'])
+    assert facts.gate(tmp_path, **flag).startswith('READY:')
+
+
+@pytest.mark.parametrize('instruction', [
+    'Merge it once done only after CI passes',
+    'Merge it once done and deploy it',
+    'Do not merge it once done',
+])
+def test_conditions_after_the_merge_clause_stay_prerequisites(tmp_path, instruction, published):
+    closed(tmp_path)
+    for tree in ('base', 'head'):
+        put(tmp_path, f'unit.{tree}.json', passed=['checks'])
+    item = facts.track(tmp_path, 'add', ['instruction', instruction])
+    published()
+    facts.track(tmp_path, 'set', [item, 'implemented', 'partial'])
+    assert item in facts.gate(tmp_path, before_merge=True)

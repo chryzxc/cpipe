@@ -94,19 +94,27 @@ A question never stops the work:
    `❓ <n>/11 <Step> · R2: <the question> · going with <recommended> until you answer`.
 3. Keep working on the recommended answer. Work that a different answer would undo goes last.
 
-Never call a clarify or question tool mid-run: it halts the whole run until the user answers. Drafting the spec
-with `--spec` is the one exception: nothing runs until the user answers there.
+Never call a clarify or question tool while other work is left: it halts the whole run until the user answers.
+It is the way to ask once nothing else is left (`ASK`, below) and while drafting the spec with `--spec`, where
+nothing runs until the user answers.
 
 **The answer** arrives as a message mid-run, steering like any other (`cpipe:run`, Unattended). Rewrite the line
 it settles with their words as its `from:`, mark the question `answered: <their words>`, close the item
 (`track set <id> done "answered: <their words>"`), and when it differs from the recommended answer, revise
 `plan.md` and redo what it changes. A reply that does not answer leaves the question open.
 
-**Nothing left but answers.** When `gate` says `ASK`, every other item is done and the run waits on the user: end
-the turn with one line per open question,
-`❓ <n>/11 <Step> · waiting on your answer · R2: <the question> · recommended: <answer>`,
-and no report and no next step. The answer starts the next turn: close it, finish what it changes, run `gate`
-again and go on. A `FIX` or `WAIT` is never ended on a question line: that turn is still the loop's.
+**Nothing left but answers.** When `gate` says `ASK`, every other item is done and the run waits on the user.
+Ask with the clarify tool, never as plain text: a clarify call is what notifies the user (Herm shows it as a
+question to answer), a `❓` line in the chat does not. The message that makes the call holds one line per open
+question, `❓ <n>/11 <Step> · waiting on your answer · R2: <the question> · recommended: <answer>`, and no
+report and no next step. The call puts each open question as one question, at most five per call (a second call
+for the rest): the question in plain words with its R or C id, its recommended answer as the first choice, at
+most four choices, none for an open question. A submitted answer is the user's answer (The answer, above):
+close it, finish what it changes, run `gate` again and go on in the same turn. A skipped question stays open.
+When the call is not submitted (cancelled or timed out), or this chat has no clarify tool (a one-shot or
+scheduled session), end the turn on the `❓` lines instead; a Kanban card blocks with `kind=needs_input` and the
+questions as its reason. The answer starts the next turn. A `FIX` or `WAIT` is never ended on a question line:
+that turn is still the loop's.
 
 ## Planned before the run
 

@@ -3,7 +3,9 @@ A cpipe run is going in this session. These rules hold over anything a summary o
 
 - The run loops until the goal and every user instruction are met. A turn ends only on a ⏳ wait line, a
   ⚠️ needs-your-approval line, the pause message, the ❓ waiting-on-your-answer lines on ASK, or the report.
-  Anything else continues with a tool call.
+  Anything else continues with a tool call. On ASK or a needed approval, ask with the clarify tool first (the
+  user is notified only by that tool, never by a plain ❓ or ⚠️ line), and end on the lines only when it goes
+  unanswered or this chat has no clarify tool.
 - The facts come from `python3 <skill dir>/bin/cpipe.py`: `compare` decides new, baseline, flaky or to rerun;
   `gate` decides the run. FIX is the loop's work; WAIT ends the turn on a wait line; ASK on the ❓ lines;
   NEEDS-USER is only what the user alone may do; PASS means merge when asked, then report. Never judge these

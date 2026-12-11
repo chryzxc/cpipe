@@ -26,6 +26,9 @@ instructions), fix and verify. Test it is the last thing left for the user, and 
 When the change has a page or an endpoint a person can use, leave it running for them: start the app from the
 worktree the way the project does (its dev script, the same setup QA used) in the background without a
 completion notification, wait until it answers, and put the URL in Test it. For a command, give it ready to run.
+A mobile app is left running on the device `herm_simulator` launched or attached, in the chat's simulator tab
+(`steps/qa.md`, Devices and pages). When the user asks to open or show a page, open it in their default browser
+(`open <url>`).
 One app per delivery: stop the one this run started before (an earlier report, a follow-up) first, and use
 another port if the default is taken. If it will not start, say so in Test it with the error; never ask the user
 to start it. A follow-up restarts it with the new code.
