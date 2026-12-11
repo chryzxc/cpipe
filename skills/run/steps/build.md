@@ -140,7 +140,8 @@ so it costs no extra round. Step 10 is the last verify (`steps/verify.md`) on th
 the light checks (When); when the tree id is the one the first verify passed on, its results stand and nothing
 runs again.
 If it turns red, the builder fixes or undoes the cause (a follow-up), and the last verify runs again. That verify
-covers mechanical fixes; behavioral edits also need delta review and affected QA.
+covers mechanical fixes; behavioral edits also need affected QA, and the delta review while review is under its
+cap (`steps/review.md`, Fix and the delta review).
 
 ## Rules
 

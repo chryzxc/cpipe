@@ -100,6 +100,17 @@ def test_launcher_does_not_overwrite_or_relaunch_an_existing_round(tmp_path):
     assert 'Read the callers.' in (run / 'logs/query-plan-1.md').read_text()
 
 
+def test_launcher_refuses_a_review_past_its_cap_before_any_session(tmp_path):
+    run = tmp_path / 'run'; (run / 'logs').mkdir(parents=True)
+    for n in (1, 2):
+        (run / 'logs' / f'query-review-{n}.md').write_text('earlier review')
+    (run / 'brief-review-3.md').write_text('Confirm the fix.')
+    result = launch(tmp_path, str(run), str(tmp_path), 'review', '3', '10', '10', 'hermes', 'chat')
+    assert result.returncode == 3 and 'CAP: review has run 2 times' in result.stderr
+    assert not (run / 'logs/query-review-3.md').exists() and not (run / 'logs/review-3.txt').exists()
+    assert not (tmp_path / 'started').exists()
+
+
 def test_board_work_uses_separate_profile_launches_under_the_same_tracker(tmp_path):
     for lane, role, round_, profile in [(1, 'build', 1, 'builder'), (1, 'build', 2, 'builder'),
                                         (2, 'review', 1, 'reviewer')]:

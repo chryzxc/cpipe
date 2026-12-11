@@ -2,7 +2,8 @@
 # sh step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> [--resume <id>] [--reasoning <effort>]
 # Runs one role session from <run dir>/brief-<role>-<round>.md behind header.md (`cpipe.py brief`) under the time limit,
 # its output in logs/<role>-<round>.txt, then prints the reply without tool panes and the session id, whether
-# that session compacted (`cpipe.py compacted`) and the run's round counts (`cpipe.py rounds`).
+# that session compacted (`cpipe.py compacted`) and the run's round counts (`cpipe.py rounds`). A launch past a round
+# cap (`cpipe.py cap`) exits 3 with the reason and starts no session.
 # <who>: hermes -p <profile> chat, or the output of `cpipe.py chat`.
 usage() {  # a malformed launch fails here, before any session starts or log is written, and costs no model turn
   echo "step.sh: $1" >&2
@@ -55,6 +56,9 @@ for arg in "$@"; do
 done
 case $role in build) turns=150 ;; plan) turns=120 ;; *) turns=60 ;; esac
 log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs" || exit 2
+# The round caps hold over the whole run (`cpipe.py cap`): past one, the launch is refused before a session starts
+python3 "$(dirname "$0")/cpipe.py" cap "$r" "$role" >&2; capped=$?
+[ "$capped" -eq 0 ] || exit "$capped"
 [ ! -e "$log" ] && [ ! -e "$q" ] || usage "round already recorded: $role-$n; reconcile the existing launch"
 candidate=$(mktemp "$r/logs/.query-$role-$n.XXXXXX") || exit 2
 trap 'rm -f "$candidate"' 0

@@ -141,10 +141,13 @@ after the base moved (an update onto it, a merge from it), read what the base no
 calling anything a regression. Behavior the base already has is not one; a test this change added that expects
 otherwise is wrong, so fix the test to the base's behavior and say so in the report.
 
-After the delta review, rerun only affected checks. For any later behavioral edit (including conflict resolution or cleanup), resume the same reviewer on the changed lines and repeat affected QA; a security-sensitive fix also returns to the security reviewer. Purely mechanical edits need no new review. Record which revision each result covers.
+After the delta review, rerun only affected checks. A later behavioral edit (a fix of the delta's findings,
+conflict resolution, cleanup) is proven by its focused check and affected QA and listed under Changed after review
+in the report (files and why), with no further review round; a security-sensitive edit returns once to the security
+reviewer while security is under its cap. Record which revision each result covers.
 
-**The loop ends at the cap.** Every delta review counts against the review cap (`cpipe.py rounds`). Once it is
-reached, fix the remaining **act** findings in this chat, prove each with its focused check, and stop handing
+**The loop ends at the cap.** Every delta review counts against the review cap, and `step.sh` refuses a review
+past it (`cpipe.py cap`). Once it is reached, fix the remaining **act** findings in this chat, prove each with its focused check, and stop handing
 off; a later finding is **act** only when it is a regression of this change or the goal is still unmet, and
 everything else goes to the report as a follow-up. A fresh round for the same finding is not progress.
 

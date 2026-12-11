@@ -891,16 +891,37 @@ def test_plan_and_failure_rules_keep_runs_fast():
     assert "OVER BUDGET" in recovery and "Speed budget" in recovery
 
 
-def test_review_round_count_does_not_tell_coordinator_to_drop_missing_coverage(tmp_path):
+def test_review_cap_ends_the_review_loop_instead_of_reopening_coverage(tmp_path):
+    """A Herm lane ran 28 delta reviews for 4 builds: each in-chat fix went back to the reviewer, who found more on
+    the fix's own lines. At the cap, the reviews that ran meet the gate and later edits are proven in this chat."""
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    assert facts.cap(tmp_path, 'review') == ''  # a review that never ran is never skipped
+    for n in range(1, 3):
+        (logs / f'query-review-{n}.md').write_text('Prior slice')
+    line = facts.rounds(tmp_path)
+    assert 'review 2' in line and 'step.sh refuses another' in line and 'Changed after review' in line
+    assert 'remains open' not in line
+    refusal = facts.cap(tmp_path, 'review')
+    assert refusal.startswith('CAP: review has run 2 times') and 'in this chat' in refusal
+    assert 'another round number or profile' in refusal
+    assert facts.cap(tmp_path, 'security') == '' and facts.cap(tmp_path, 'qa') == ''
+
+
+def test_cap_refuses_a_fourth_plan_and_rounds_past_twice_the_speed_budget(tmp_path):
     logs = tmp_path / 'logs'
     logs.mkdir()
     for n in range(1, 4):
-        (logs / f'query-review-{n}.md').write_text('Prior slice')
-    line = facts.rounds(tmp_path)
-    assert 'review 3' in line
-    assert 'not evidence of coverage' in line
-    assert 'recovery.md' in line
-    assert 'At the cap' not in line
+        (logs / f'query-plan-{n}.md').write_text('x')
+    assert facts.cap(tmp_path, 'plan').startswith('CAP: 3 plans')
+    assert facts.cap(tmp_path, 'build') == ''
+    for n in range(1, 18):
+        (logs / f'query-build-{n}.md').write_text('x')
+    assert facts.cap(tmp_path, 'build').startswith('CAP: 20 role launches')
+    assert facts.cap(tmp_path, 'qa') == ''  # the first QA round is a required gate
+    (logs / 'query-qa-1.md').write_text('x')
+    assert facts.cap(tmp_path, 'qa').startswith('CAP: 21 role launches')
+    assert facts.cap(tmp_path, 'security') == ''
 
 
 def test_active_names_the_project_that_holds_the_repository(tmp_path, monkeypatch):

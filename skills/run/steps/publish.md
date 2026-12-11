@@ -80,7 +80,8 @@ comparison or readiness pass first. `FIX` is work, `WAIT` a wait line, `ASK` a c
 base branch moved since, update the delivery branch on it (Updating a pushed branch, below), run the last
 verify once more on that tree, and compare by name again. A conflict goes to that delivery's builder as a
 follow-up (without a build profile, you resolve it), keeping what both sides meant; that verify is its proof,
-with delta review and affected QA if conflict resolution changes behavior. Several deliveries merge one after another, each
+with affected QA if conflict resolution changes behavior, and the delta review only while review is under its cap
+(else the files go under Changed after review in the report). Several deliveries merge one after another, each
 updated on what the previous merge left. That is the whole proof: no extra suites on other trees, harnesses or
 environment patches, and a passing isolated rerun needs its original group checked (`steps/verify.md`). Run only the local checks required by the task and project. An advisory CI snapshot never replaces them.
 

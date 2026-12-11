@@ -32,9 +32,9 @@ gate or a check.
   Continue with the smallest materially different verification route, fix or diagnostic. An independent gate
   remains open until its exact uncovered proof arrives; never replace it with self-review, a skipped check,
   or a new attempt at a provider-refused action.
-- Review: one full review and a delta for fixes. If a later edit changes behavior (including a conflict or cleanup),
-  resume the same reviewer on just that delta and repeat affected QA. Mechanical edits need neither. This targeted
-  check is the exception to the normal round caps below; never reopen unrelated findings.
+- Review: one full review and one delta for its fixes; that is the whole review budget, and `step.sh` refuses a
+  third. A later edit (a fix of the delta's findings, a conflict, cleanup) is proven by its focused check and
+  affected QA in this chat and listed under Changed after review in the report, never by another review round.
 - A reply that offers less than the goal (part of it, a gap left open and disclosed, "not feasible within
   the constraint") is not a result, and neither is no progress for three rounds in a row. Step back to the
   user's words in `now.md`: every constraint, test and Done when in the way names the instruction it serves,
@@ -60,7 +60,12 @@ gate or a check.
   When fixes fight). Looping is for the goal, not for every finding a reviewer can raise beside it.
 - **Rounds.** `step.sh` reports attempt counts, not completion. A limit stops repetitions of the same approach, not work on an uncovered requirement. Build at 3 (since the last plan or review): the approach is not closing, so re-plan
   (`steps/plan.md`, step 5) before another build brief, unless all that is left is a failing check or compile
-  error of the last round. Review at 2 and security at 3 count over the whole run: do not send another identical brief or reclassify a required gate as advisory. If the required independent verdict is missing, identify the exact uncovered revision or criterion and repair the handoff through the existing workflow (for example, use a targeted delta when prior coverage applies, or a fresh full review when it does not). Respect explicit role and approval constraints. For an uncovered mandatory criterion, the coordinator owns the distinct review handoff and its result; start it without asking the user to arrange it. Wait on its completion event, not the user. Do not repeat an unchanged request after that review returns; resolve findings and review only the affected delta. A re-plan starts a new build count only and does not expand scope.
+  error of the last round. Review at 2 and security at 3 count over the whole run, and `step.sh` refuses a launch past them
+  (`cpipe.py cap`, exit 3, no session started); a third plan and, past 20 role launches, a new plan, build or QA
+  round are refused the same way. A refusal is final for this run: do the work in this chat, never relaunch under
+  another round number or profile. The review gate is met by the reviews that ran; a delta review that finds more
+  on the fix's own lines is not a new required gate. A first review, security or QA round is never refused. A
+  re-plan starts a new build count only and does not expand scope.
 - **Looping.** Re-plans that keep the same strategy are the loop itself: `rounds` says `LOOPING` after the
   third. Knowing it is looping, stop the small rounds and think as an engineer would whose last hours went
   nowhere: what did every round have in common (the same files, the same obstacle, the same kind of brief), and

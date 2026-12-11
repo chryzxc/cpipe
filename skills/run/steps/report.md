@@ -154,6 +154,8 @@ to the lines that changed. Pairs QA could not judge come first. Omit for a chang
   **What** names it (`Setup: no UI design skill`); **Why it matters** what a better setup would add here;
   **Recommended** the profile line for `cpipe.yaml`, the kind of skill or the toolset that would close it;
 - an open finding, a baseline failure that stays, an unmet instruction, a step left ⚠️, ⏳ or ❌;
+- **Changed after review**: each behavioral edit made after the last review round (files, why, the focused check
+  that proves it), so you can read those lines yourself;
 - **consider** and **noted** findings, out-of-scope problems and known limits, and a follow-up delivery (a
   hotfix's root cause), with what you recommend and why; never only "unresolved".
 

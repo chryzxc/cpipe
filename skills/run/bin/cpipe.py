@@ -16,6 +16,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py chat
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
   python3 cpipe.py rounds <run dir>
+  python3 cpipe.py cap <run dir> <role>
   python3 cpipe.py plan-check <run dir> [<worktree>]
   python3 cpipe.py reply <role log>
   python3 cpipe.py compacted <profile> <role log>
@@ -1553,11 +1554,7 @@ SPEED_MINUTES = 90  # recovery.md, Speed budget: from the first role launch to t
 def rounds(run_dir):
     """Build rounds since the latest plan round and review, security and QA rounds over the whole run (a re-plan
     never buys another review), from logs/query-<role>-<n>.md in launch order."""
-    runs = []
-    for q in (Path(run_dir) / "logs").glob("query-*-*.md"):
-        if m := re.fullmatch(r"query-(\w+)-(\d+)\.md", q.name):
-            runs.append((q.stat().st_mtime, int(m[2]), m[1]))
-    runs.sort()
+    runs = _launches(run_dir)
     plans = [i for i, (_, _, role) in enumerate(runs) if role == "plan"]
     since = runs[plans[-1] + 1:] if plans else runs
     count = {role: sum(r == role for *_, r in (since if role == "build" else runs))
@@ -1585,8 +1582,41 @@ def rounds(run_dir):
     if full:
         line += " Repeated-attempt limits (recovery.md): " + "; ".join(full) + "."
     if any(count[role] >= ROUND_CAPS[role] for role in ("review", "security")):
-        line += " Review launch counts are not evidence of coverage; required independent verification remains open."
+        line += (" The review gate is met by the reviews that ran: step.sh refuses another. Fix what is left in this "
+                 "chat, prove each edit with its focused check, and list edits made after the last review under "
+                 "Changed after review in the report (steps/review.md, The loop ends at the cap).")
     return line
+
+
+def _launches(run_dir):
+    """[(mtime, round, role)] of every role launch so far, oldest first (logs/query-<role>-<n>.md)."""
+    runs = []
+    for q in (Path(run_dir) / "logs").glob("query-*-*.md"):
+        if m := re.fullmatch(r"query-(\w+)-(\d+)\.md", q.name):
+            runs.append((q.stat().st_mtime, int(m[2]), m[1]))
+    return sorted(runs)
+
+
+def cap(run_dir, role):
+    """Why step.sh must refuse a new <role> launch, or "" to allow it. The caps hold over the whole run, so a
+    round of review per fix (28 delta reviews for 4 builds) cannot happen: past them the fix is made and proved
+    in this chat. A first QA, review or security round is never refused (a required gate)."""
+    runs = _launches(run_dir)
+    count = {r: sum(role_ == r for *_, role_ in runs) for r in ("plan", "build", "review", "security", "qa")}
+    if role in ("review", "security") and count[role] >= ROUND_CAPS[role]:
+        return (f"CAP: {role} has run {count[role]} times, its cap for the whole run is {ROUND_CAPS[role]}. "
+                "No further " + role + " session: fix the findings left in this chat, prove each with its focused "
+                "check, and list the edits under Changed after review in the report (steps/review.md, The loop "
+                "ends at the cap). Do not relaunch it under another round number or profile.")
+    if role == "plan" and count["plan"] > REPLANS:
+        return (f"CAP: {count['plan']} plans already. A further re-plan keeps the loop going: change the strategy "
+                "and carry it out in this chat (recovery.md, Looping).")
+    first = role in ("qa", "review", "security") and count[role] == 0
+    if len(runs) >= SPEED_LAUNCHES * 2 and not first and role in ("plan", "build", "qa"):
+        return (f"CAP: {len(runs)} role launches, twice the speed budget of {SPEED_LAUNCHES}. No further {role} "
+                "session: finish the smallest change the user's words need in this chat, run its checks, and "
+                "report (recovery.md, Speed budget).")
+    return ""
 
 
 PLAN_SECTIONS = ("Goal", "Kind", "Base", "Scope", "Non-goals", "Flow map", "Behavior change", "Approach",
@@ -2002,6 +2032,10 @@ def main(argv):
         print(brief(*args[:4], resume="--resume" in args[4:], bare="--bare" in args[4:]), end="")
     elif cmd == "rounds":
         print(rounds(args[0]))
+    elif cmd == "cap":
+        if why := cap(args[0], args[1]):
+            print(why)
+            return 3
     elif cmd == "reply":
         print(reply(args[0]), end="")
     elif cmd == "compacted":
@@ -2025,4 +2059,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv)
+    sys.exit(main(sys.argv))
