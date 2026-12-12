@@ -2146,6 +2146,7 @@ def plan_check(run_dir, worktree=None):
 
 QUICK = 300  # a lane that ended this soon after it started is resumed only this long after its end
 STARTING = 900  # a lane started this recently that has registered no session yet is still starting
+STALL_AT = 1  # runs a stopped lane gets with no new evidence or input before it goes to the user
 STALE = 1800  # a lane session silent this long is gone: Hermes stopped without ending it
 
 
@@ -2225,6 +2226,87 @@ def _lane_rounds(lane):
     return f" · plans {found[1]}, builds {found[2]}{loop}" if found else ""
 
 
+def _changed_since(path, since):
+    try:
+        return path.stat().st_mtime > since
+    except OSError:
+        return False
+
+
+def _progressed(lane, since):
+    """Whether the lane left any evidence after `since` (its last start): a commit, an edited file, a checklist
+    change, a check result, a role step's log, a plan, spec or report. A checkpoint (now.md) alone is not progress."""
+    files = [lane / name for name in ("report.md", "spec.md", "waits-on")]
+    run = Path(_read(lane / "run")) if _read(lane / "run") else None
+    if run:
+        files += [run / name for name in ("track.json", "report.md", "plan.md", "spec.md")]
+        for folder in ("results", "logs"):
+            files += list((run / folder).glob("*")) if (run / folder).is_dir() else []
+        gitdir = run.parent
+        files += [gitdir / "logs" / "HEAD", gitdir / "index"]
+        tree = Path(_read(gitdir / "gitdir")).parent if _read(gitdir / "gitdir") else None
+        if tree and tree.is_dir():
+            try:
+                out = subprocess.run(["git", "-C", str(tree), "status", "--porcelain", "-z"],
+                                     capture_output=True, text=True, timeout=20).stdout
+            except (OSError, subprocess.SubprocessError):
+                return True  # cannot tell: never stall a lane on a guess
+            files += [tree / entry[3:] for entry in out.split("\0") if len(entry) > 3]
+    return any(_changed_since(f, since) for f in files)
+
+
+BLOCKER = re.compile(r"❓|\bmay i\b|\bblocked\b|\bwaiting\b|\bpaused\b|\bdecision\b|\bneeds?\b|\bremains? "
+                     r"(?:open|incomplete|unverified)\b", re.I)
+
+
+def _last_reply(sid):
+    """The first line of a lane session's last reply that names what it stopped on, else its first line."""
+    root = hermes_root()
+    for path in [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]:
+        if not (sid and path.is_file()):
+            continue
+        try:
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+            try:
+                row = db.execute("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' AND "
+                                 "coalesce(content, '') != '' ORDER BY timestamp DESC, id DESC LIMIT 1",
+                                 (sid,)).fetchone()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            continue
+        if row:
+            lines = [re.sub(r"[*_`]|^[-•\s]+", "", line).strip() for line in row[0].splitlines()]
+            lines = [line for line in lines if line]
+            pick = next((line for line in lines if BLOCKER.search(line)), lines[0] if lines else "")
+            return pick[:240]
+    return ""
+
+
+def _lane_session(lane, since):
+    """The newest sub-agent session started for this lane after `since`, found by its lane folder in the goal:
+    a lane that ended before registering a run (it found nothing to do) left no `session` file."""
+    root, needle = hermes_root(), f"%{lane}/brief.md%"
+    best = None
+    for path in [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]:
+        if not path.is_file():
+            continue
+        try:
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+            try:
+                row = db.execute(
+                    "SELECT s.id, s.started_at FROM sessions s WHERE s.started_at >= ? AND EXISTS (SELECT 1 FROM "
+                    "messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content LIKE ?) "
+                    "ORDER BY s.started_at DESC LIMIT 1", (since, needle)).fetchone()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            continue
+        if row and (not best or row[1] > best[1]):
+            best = row
+    return best[0] if best else ""
+
+
 def _asking(lane, sid):
     """The lane's open questions when its gate says ASK: it waits for the user, never resumed around them."""
     try:
@@ -2254,6 +2336,10 @@ def _batch_gate(batch):
     """gate() of a --parallel batch (parallel.md): lanes to start are FIX, running lanes WAIT, all reported PASS."""
     out = lanes(batch, record=False).splitlines()
     act = [line for line in out if re.match(r"(START|RESUME) \d+$", line)]
+    asks = [line[4:] for line in out if line.startswith("ASK lane ")]
+    if asks:  # a blocked or stalled lane is the user's question now, even while other lanes run
+        return ("ASK: " + " | ".join(asks) + (" · and " + ", ".join(act) if act else "") +
+                " (parallel.md, Stalled)")
     if act:
         return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)"
     if out[-1] == "DONE":
@@ -2266,7 +2352,7 @@ def lanes(batch, at_once=4, report_of=None, record=True):
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
     record=False only reads (the batch's gate)."""
     batch = Path(batch)
-    rows, todo, running, queued, now, needed = [], [], 0, [], time.time(), set()
+    rows, todo, running, queued, now, needed, stalled = [], [], 0, [], time.time(), set(), []
     issues = {}  # issue number -> lane, from each brief's first line ("# 74 Feat: ...")
     for lane in batch.iterdir():
         if (lane / "brief.md").exists() and (m := re.match(r"#*\s*#?(\d+)\b", (lane / "brief.md").read_text())):
@@ -2275,14 +2361,18 @@ def lanes(batch, at_once=4, report_of=None, record=True):
     for lane in sorted((p for p in batch.iterdir() if (p / "brief.md").exists()), key=lambda p: (len(p.name), p.name)):
         issue = (lane / "brief.md").read_text().splitlines()[0].lstrip("# ").strip()
         sid = _read(lane / "session")
-        s = _session(sid)
-        if s:
-            sid = s["id"]
-        ended = s["ended"] if s else None
         started = float(_read(lane / "started") or 0) or None
         if started is None:  # started by hand, outside `lanes`: its session or run file says when
             marks = [f.stat().st_mtime for f in (lane / "session", lane / "run") if f.exists()]
             started = min(marks) if marks else None
+        if not sid and started:  # it ended before registering a run: its goal names its brief
+            sid = _lane_session(f"{batch.name}/{lane.name}", started - 60)
+            if sid and record:
+                (lane / "session").write_text(sid + "\n")
+        s = _session(sid)
+        if s:
+            sid = s["id"]
+        ended = s["ended"] if s else None
         waits = [n for n in re.findall(r"\d+", _read(lane / "waits-on") or "") if n in issues and issues[n] != lane.name]
         if text := _lane_report(lane, sid):
             state = "reported · " + text.splitlines()[0]
@@ -2309,10 +2399,26 @@ def lanes(batch, at_once=4, report_of=None, record=True):
         elif (ask := _asking(lane, sid)) and (
                 not (lane / "inbox.md").exists() or (lane / "inbox.md").stat().st_mtime < (ended or started)):
             state = "❓ waiting on your answer, here · " + ask
+            stalled.append(f"lane {lane.name} (#{issue.split(' ', 1)[0].lstrip('#')}): {ask}")
         else:
             ran = ended - s["started"] if s and ended else None
             how = f"ended after {int(ran) // 60} min" if ran is not None else "its session is gone"
             state = f"stopped · {how}" if s else "stopped · never registered a session"
+            # A lane is resumed for what changed: its last run left evidence, or it has new input. One run
+            # without either gets one more try (a crash, a limit); the next is a stall that goes to the user.
+            inbox = lane / "inbox.md"
+            fresh = _progressed(lane, started or 0) or (
+                inbox.exists() and inbox.stat().st_mtime > (ended or started or 0))
+            stalls = 0 if fresh else int(_read(lane / "stalls") or 0)
+            if stalls >= STALL_AT:
+                why = _last_reply(sid) or "no reply"
+                state = f"⛔ stalled · {stalls + 1} runs, no new evidence · {why}"
+                stalled.append(f"lane {lane.name} (#{issue.split(' ', 1)[0].lstrip('#')}): {why}")
+                rows.append(f"{lane.name} {issue} · {state}")
+                continue
+            if record:
+                (lane / "stalls").write_text(f"{stalls + 1}\n") if not fresh else (lane / "stalls").unlink(
+                    missing_ok=True)
             wait = int(ended + 2 * QUICK - now) if ended and ran is not None and ran < QUICK else 0
             todo.append(f"RESUME {lane.name}" + (f" after {wait}" if wait > 0 else ""))
         rows.append(f"{lane.name} {issue} · {state}")
@@ -2328,8 +2434,9 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             (batch / name / "session").unlink(missing_ok=True)
     note = delegation_note() if any(" after " not in t for t in todo) else ""
     if not todo:
-        todo = ["WAIT"] if running or queued or any("❓" in r for r in rows) else ["DONE"]
-    out = ([note] if note else []) + rows + todo
+        todo = ["WAIT"] if running or queued or stalled else ["DONE"]
+    # Each lane that needs the user is asked now, in this reply, not when the other lanes finish (parallel.md).
+    out = ([note] if note else []) + rows + [f"ASK {q}" for q in stalled] + todo
     if requested_report:
         out += ["", f"Report of {report_of}:", requested_report]
     return "\n".join(out)
@@ -2581,8 +2688,10 @@ def main(argv):
         opt = dict(zip(args[2::2], args[3::2]))
         print(port(args[0], args[1], opt.get("--repo")))
     elif cmd == "lanes":
+        record = "--read-only" not in args
+        args = [a for a in args if a != "--read-only"]
         opt = dict(zip(args[1::2], args[2::2]))
-        print(lanes(args[0], int(opt.get("--at-once", 4)), opt.get("--report")))
+        print(lanes(args[0], int(opt.get("--at-once", 4)), opt.get("--report"), record=record))
     else:
         raise SystemExit(__doc__)
 

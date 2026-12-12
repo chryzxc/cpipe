@@ -529,6 +529,43 @@ def test_lanes_start_resume_and_report(tmp_path, monkeypatch):
     assert facts.lanes(batch).splitlines()[-1] == "DONE"
 
 
+def test_a_lane_that_stops_twice_without_evidence_goes_to_the_user(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now, batch = time.time(), tmp_path / "batch"
+    sessions(tmp_path, ("s1", "chat", now - 4000, now - 3000, None, now - 3000, True),
+             ("s2", "chat", now - 4000, now - 3000, None, now - 3000, True))
+    db = sqlite3.connect(tmp_path / "state.db")
+    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, timestamp REAL)")
+    db.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES "
+               "('s1', 'assistant', 'Lane 1 status\n- Still blocked: the focused tests need a test-target build.', 1)")
+    db.commit(); db.close()
+    for name in "12":
+        lane = batch / name
+        lane.mkdir(parents=True)
+        (lane / "brief.md").write_text(f"# 10{name} Issue {name}\n")
+        (lane / "session").write_text(f"s{name}")
+        (lane / "started").write_text(str(now - 4000))
+        os.utime(lane / "brief.md", (now - 5000, now - 5000))
+    (batch / "2" / "report.md").write_text("draft")  # lane 2 left evidence in its last run
+    os.utime(batch / "2" / "report.md", (now - 3500, now - 3500))
+
+    first = facts.lanes(batch).splitlines()
+    assert "RESUME 1" in first and "RESUME 2" in first  # one more try each
+    # Both stop again; only lane 2 left anything new
+    for name in "12":
+        (batch / name / "started").write_text(str(now - 3900))
+        (batch / name / "session").write_text(f"s{name}")
+    os.utime(batch / "2" / "report.md", (now - 3200, now - 3200))
+    out = facts.lanes(batch, record=False).splitlines()
+    assert "RESUME 1" not in out and "RESUME 2" in out
+    assert any(r.startswith("1 101 Issue 1 · ⛔ stalled · 2 runs") and "test-target build" in r for r in out)
+    assert "ASK lane 1 (#101): Still blocked: the focused tests need a test-target build." in out
+    assert facts.gate(batch).startswith("ASK: lane 1 (#101)")
+    # The user's answer is new input: the lane runs again
+    (batch / "1" / "inbox.md").write_text("Answer: yes, build the test target once\n")
+    assert "RESUME 1" in facts.lanes(batch, record=False).splitlines()
+
+
 def test_legacy_board_handoff_resumes_without_requesting_a_role_card(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     now = time.time()
@@ -660,7 +697,8 @@ def test_a_spec_question_waits_only_when_nothing_else_is_left(tmp_path, monkeypa
     os.utime(lane / "inbox.md", (time.time() - 2000,) * 2)
     (lane / "started").write_text(str(time.time() - 1000))  # started after its inbox was written, now gone
     assert facts.lanes(lane.parent).splitlines() == [
-        "1 issue 1 · ❓ waiting on your answer, here · R1: may admins edit too? · recommended: yes", "WAIT"]
+        "1 issue 1 · ❓ waiting on your answer, here · R1: may admins edit too? · recommended: yes",
+        "ASK lane 1 (#issue): R1: may admins edit too? · recommended: yes", "WAIT"]
     (lane / "inbox.md").write_text("admins too\n")  # answered: started again
     os.utime(lane / "inbox.md", (time.time() + 5,) * 2)
     assert facts.lanes(lane.parent).splitlines()[-1] == "RESUME 1"

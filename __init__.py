@@ -609,7 +609,10 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         ids = _wake_ids(run, response)
         if response.startswith("⏳") and not response.startswith("⏳ Paused") and (
                 _waiting(session_id, ids) if ids else _waiting(session_id)):
-            return
+            # Waiting on running lanes is fine, unless a lane is already blocked on the user and this reply did
+            # not ask: that question goes out now, not when the other lanes finish (parallel.md, Stalled).
+            if not (run and "❓" not in response and _gate(run, session_id).startswith("ASK:")):
+                return
         if _provider_pause(run):
             return _independent_work(ctx, session_id, run)
         verdict = _gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent)

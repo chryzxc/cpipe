@@ -64,6 +64,16 @@ stopped within minutes) starts `sleep <s>` in the background with a completion n
 notification runs `lanes` again; `WAIT` ends the turn on the wait line. Run `lanes <batch dir>` again before
 acting when the result is not the newest thing in the chat. `DONE` writes the summary.
 
+**Stalled.** A stopped lane is resumed only for what changed: its last run left evidence (a commit, an edited
+file, a checklist change, a check result, a report) or it has new input in `inbox.md`. One run without either
+gets one more try; after that `lanes` shows it `⛔ stalled` with the line its last reply stopped on, and stops
+resuming it. Every `ASK lane <n> …` line (stalled, or a lane's own ❓ question) goes to the user in this same
+reply, even while other lanes run: one ❓ line per lane naming what it needs, with your recommendation, after
+reading that lane's last reply and `now.md` for the cause. Never hide one in a status line. A blocker you
+can clear yourself (a path, a dependency another lane owns, a wrong assumption) is not a question: write the
+fix to its `inbox.md`, and `lanes` resumes it. The answer goes to `inbox.md` too. `lanes … --read-only`
+prints without recording.
+
 **Depends on.** A lane that cannot finish until another lane of the batch delivers (it needs that lane's
 code, schema or job) does the independent part, then writes that issue's number to `<lane dir>/waits-on` and
 ends. `lanes` shows it `waiting on #<n> (lane <m>)`, starts lane `<m>` first, even past `--at-once`, and resumes
