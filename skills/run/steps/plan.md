@@ -112,7 +112,7 @@ Write `spec.md` from the request and any planning the user did in the chat befor
 line to the checklist, and reconcile it with what explore found
 (`skill_view(name='cpipe:run', file_path='spec.md')`). A plan the user made first is the spec, not this plan:
 step 5 still runs on the plan profile. With `--spec`, the plan profile works out the spec with the user first
-(`spec.md`, --spec). Never stop to ask (`cpipe:run`, Unattended).
+(`spec.md`, --spec). Never stop to ask (`lifecycle.md`, Unattended).
 List what the request leaves open: a product decision, which of
 two behaviors is wanted, which base or tenant, an external system you have no access to. A question one of the
 user's instructions answers is not open: apply the instruction. Settle each of the others from the
@@ -257,7 +257,7 @@ that do not exist, size). Then check the plan item by item and fix every no. It 
 
 **Second opinion.** With a review profile, a plan of 6 steps or more, or one that touches authentication,
 permissions, tenancy, payments, deletion, migrations, concurrent writes or the shape of stored data, gets one
-read by the review profile before the first build (`roles.md` in `cpipe:run`, Plan review). A design flaw found
+read by the review profile before the first build (`roles.md`, plan review). A design flaw found
 here costs one plan edit; found in code review it costs build and review rounds. Sort its findings as
 `steps/review.md` does (a finding is not a requirement; an older problem is a known gap). Whoever wrote the plan
 revises `plan.md` once for every **act** finding, adds the rest to Known gaps, and reruns `plan-check`. It is one

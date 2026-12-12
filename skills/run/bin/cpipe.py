@@ -1,7 +1,9 @@
 """cpipe's facts: check results, comparisons, the step checklist and the run's verdict.
 
 It reads files and prints data and verdicts. It never starts a model, picks a step or stops a run: the model runs
-every step and acts on what this prints (skills/run/SKILL.md). Standard library only.
+every step and acts on what this prints (skills/run/SKILL.md). Standard library only. A malformed call (an unknown
+option, a missing argument, a run dir that does not exist) prints its usage and exits 2 before anything is written;
+`<command> --help` prints one command's usage.
 
   python3 cpipe.py results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>]
   python3 cpipe.py results <out.json> --begin
@@ -13,7 +15,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py ci <run dir> <pull request> [--wait [--every <seconds>]]
   python3 cpipe.py report <run dir> [--draft] [--check]
   python3 cpipe.py active <run dir> [--done]
-  python3 cpipe.py chat
+  python3 cpipe.py chat [<profile>]
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
   python3 cpipe.py rounds <run dir>
   python3 cpipe.py hosted <run dir> <pr>
@@ -21,9 +23,11 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py context <run dir> <worktree> [--base <ref>] [<file or symbol>]...
   python3 cpipe.py route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]
   python3 cpipe.py plan-check <run dir> [<worktree>]
+  python3 cpipe.py note <run dir> [--step <text>] [--next <text>] [--wake <process ids>|""] [--log <line>]
+  python3 cpipe.py preview <log>
   python3 cpipe.py reply <role log>
   python3 cpipe.py compacted <profile> <role log>
-  python3 cpipe.py lanes <batch dir> [--at-once <n>] [--report <lane>]
+  python3 cpipe.py lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only]
   python3 cpipe.py cost <run dir> <worktree> [--start [--reopen] | --final]
   python3 cpipe.py port <source commit or from..to> <base> [--repo <source repository>]
 """
@@ -43,7 +47,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 STATUSES = ("open", "implemented", "done", "not-verified", "skip", "user")
-# What only the user may do (SKILL.md, Unattended): how the code should behave, or which fix, is never one
+# What only the user may do (lifecycle.md, Unattended): how the code should behave, or which fix, is never one
 USER_KINDS = ("credentials", "destructive", "external", "approval", "answer", "permission")
 NOT_USER = ("{} is the loop's work, not the user's: `user` is only for " + ", ".join(USER_KINDS) +
             " (evidence `<kind>: …`); a choice between fixes or scope is decided by the run, but two of the "
@@ -998,7 +1002,7 @@ def report(run_dir, sid=None, *, draft=False):
     log = Path(run_dir) / "run.md"
     decided = [line.split("Decided:", 1)[1].strip() for line in
                (log.read_text().splitlines() if log.exists() else []) if "Decided:" in line]
-    if decided:  # each call the run made on its own, for the user to overrule (cpipe:run, Decide on your own)
+    if decided:  # each call the run made on its own, for the user to overrule (lifecycle.md, Turn limits)
         parts += ["## Decided on my own", *[f"- {d.replace(' · because ', ': ')} <in plain words>" for d in decided], ""]
     parts += ["## Proof", *checks, "<Tests, QA, Review and Steps lines>", "", "## Where to look", "| Where | Why |", "",
               "Risk: <blast radius> · Rollback: <how> · Confidence: <what it rests on; the weak spot>", "",
@@ -1663,7 +1667,7 @@ def chat(profile=None):
     flags = ["hermes", f"-p {profile}"] if profile else ["hermes"]
     flags += ["chat"] + ([f"-m {model}"] if model else [])
     flags += [f"--provider {provider}"] if provider else []
-    tier = config.get("service_tier")  # this chat's speed (/fast), carried with its model (roles.md, Inherit)
+    tier = config.get("service_tier")  # this chat's speed (/fast), carried with its model (roles.md, This chat's model)
     flags += [f"--service-tier {tier}"] if tier and profile != row[0] else []
     return " ".join(flags)
 
@@ -1742,8 +1746,8 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
         head = head.rstrip("\n") + "\n\n" + procedure.read_text().rstrip("\n") + "\n"
     return head + "\n" + "\n".join([*guidance, task])
 
-REPLANS = 2  # SKILL.md, Looping: a third re-plan is a loop, not a new approach
-ROUND_CAPS = {"build": 3, "review": 2, "security": 3}  # SKILL.md, Rounds: build since the last plan or review, the rest per run
+REPLANS = 2  # recovery.md, Looping: a third re-plan is a loop, not a new approach
+ROUND_CAPS = {"build": 3, "review": 2, "security": 3}  # recovery.md, Rounds: build since the last plan or review, the rest per run
 SPEED_LAUNCHES = 10  # recovery.md, Speed budget: role launches in a whole run
 SPEED_MINUTES = 90  # recovery.md, Speed budget: from the first role launch to the latest
 
@@ -1777,9 +1781,9 @@ def rounds(run_dir):
             if first:
                 line += (f" Not yet run: {' and '.join(first)}. The budget never removes a required gate: launch "
                          "the first one on the final diff now, never report it as forbidden.")
-    if len(plans) > REPLANS:  # SKILL.md, Looping: re-plans that keep the strategy are the loop itself
+    if len(plans) > REPLANS:  # recovery.md, Looping: re-plans that keep the strategy are the loop itself
         line += (f" LOOPING: {len(plans) - 1} re-plans and {builds_all} builds have not closed it; change the "
-                 "strategy, not its details (SKILL.md, Looping).")
+                 "strategy, not its details (recovery.md, Looping).")
     if full:
         line += " Repeated-attempt limits (recovery.md): " + "; ".join(full) + "."
     if any(count[role] >= ROUND_CAPS[role] for role in ("review", "security")):
@@ -1967,7 +1971,7 @@ def _write_route(run, line):
     now.write_text(text)
 
 
-# ── Shared code map: the run explores once, every role reads the map (SKILL.md, Trace) ─────────────────────────
+# ── Shared code map: the run explores once, every role reads the map (SKILL.md, Route) ─────────────────────────
 CONTEXT_FILES = 15
 _MAP_SKIP = re.compile(r"\.(md|txt|snap|lock|json|ya?ml|svg|png|jpe?g|gif|css|scss)$|(^|/)\.", re.I)
 
@@ -2220,7 +2224,7 @@ def _lane_rounds(lane):
     except OSError:
         return ""
     found = re.search(r" Plans (\d+), builds (\d+) in all\.", line)
-    loop = " · ⚠️ looping: change the strategy (SKILL.md, Looping)" if "LOOPING" in line else ""
+    loop = " · ⚠️ looping: change the strategy (recovery.md, Looping)" if "LOOPING" in line else ""
     if "OVER BUDGET" in line:
         loop += " · ⚠️ over budget: finish in the lane chat (recovery.md, Speed budget)"
     return f" · plans {found[1]}, builds {found[2]}{loop}" if found else ""
@@ -2550,10 +2554,93 @@ def preview(path):
         return (start + notice + data[-max(1, room - room // 3):]).decode('utf-8', 'ignore').encode()
 
 
+# Each command's shape: (fewest, most positional arguments (None: any), its flags (True: takes a value; None: free
+# text, not checked), usage). Checked before the command runs, so a wrong call prints its usage and exits 2 without
+# writing anything: an unknown flag is never ignored, so a mistyped read-only flag cannot record a launch.
+ARGS = {
+    "preview": (1, 1, {}, "preview <log>"),
+    "results": (1, None, {"--begin": False, "--log": True, "--root": True},
+                "results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>]"
+                " | results <out.json> --begin"),
+    "compare": (2, 2, {}, "compare <run dir> <check>"),
+    "track": (2, None, None, "track <run dir> add|bind|miss|set|open ..."),
+    "gate": (1, 1, {"--before-ready": False, "--before-merge": False},
+             "gate <run dir> [--before-ready | --before-merge]"),
+    "pr-proof": (4, 5, {"--require-screenshots": False},
+                 "pr-proof <run dir> <PR> <final body file> <public QA summary file> [upload-result.json]"
+                 " [--require-screenshots]"),
+    "hosted": (2, 2, {}, "hosted <run dir> <pr>"),
+    "ci": (2, 2, {"--wait": False, "--every": True}, "ci <run dir> <pull request> [--wait [--every <seconds>]]"),
+    "report": (1, 1, {"--draft": False, "--check": False}, "report <run dir> [--draft] [--check]"),
+    "active": (1, 1, {"--done": False}, "active <run dir> [--done]"),
+    "chat": (0, 1, {}, "chat [<profile>]"),
+    "brief": (4, 4, {"--resume": False, "--bare": False, "--card": False},
+              "brief <run dir> <worktree> <role> <round> [--resume] [--bare]"),
+    "rounds": (1, 1, {}, "rounds <run dir>"),
+    "cap": (2, 2, {}, "cap <run dir> <role>"),
+    "context": (2, None, {"--base": True}, "context <run dir> <worktree> [--base <ref>] [<file or symbol>]..."),
+    "route": (0, None, None, "route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]"),
+    "note": (0, None, None, "note <run dir> [--step <text>] [--next <text>] [--wake <ids>|\"\"] [--log <line>]"),
+    "reply": (1, 1, {}, "reply <role log>"),
+    "compacted": (2, 2, {}, "compacted <profile> <role log>"),
+    "plan-check": (1, 2, {}, "plan-check <run dir> [<worktree>]"),
+    "cost": (2, 2, {"--start": False, "--reopen": False, "--final": False},
+             "cost <run dir> <worktree> [--start [--reopen] | --final]"),
+    "port": (2, 2, {"--repo": True}, "port <source commit or from..to> <base> [--repo <source repository>]"),
+    "lanes": (1, 1, {"--at-once": True, "--report": True, "--read-only": False},
+              "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only]"),
+}
+# Commands whose first argument is a run or batch directory that must already exist.
+NEEDS_DIR = {"compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "context",
+             "route", "note", "plan-check", "cost", "lanes"}
+
+
+def _usage_error(cmd, args):
+    """Why this call is malformed (printed with its usage), or None."""
+    least, most, flags, usage = ARGS[cmd]
+    positional, rest = [], list(args)
+    while rest:
+        item = rest.pop(0)
+        if flags is not None and item.startswith("--"):
+            if item not in flags:
+                return f"unknown option {item}"
+            if flags[item]:
+                if not rest or rest[0].startswith("--"):
+                    return f"{item} needs a value"
+                rest.pop(0)
+        else:
+            positional.append(item)
+    if len(positional) < least:
+        return f"needs at least {least} argument{'s' * (least != 1)}, got {len(positional)}"
+    if most is not None and len(positional) > most:
+        return f"takes at most {most} argument{'s' * (most != 1)}, got {len(positional)}: {' '.join(positional[most:])}"
+    if cmd == "results" and "--begin" not in args and len(positional) < 2:
+        return "needs a format after <out.json>, or --begin"
+    if cmd == "lanes" and "--at-once" in args:
+        value = args[args.index("--at-once") + 1]
+        if not value.isdigit() or int(value) < 1:
+            return f"--at-once is a whole number above 0, got {value}"
+    if cmd in NEEDS_DIR and positional and not Path(positional[0]).is_dir():
+        return f"not a directory: {positional[0]}"
+    if cmd in ("reply", "compacted", "preview") and not Path(positional[-1]).is_file():
+        return f"no such log: {positional[-1]}"
+    return None
+
+
 def main(argv):
-    if len(argv) < 2:
+    if len(argv) < 2 or argv[1] in ("-h", "--help", "help"):
         raise SystemExit(__doc__)
     cmd, args = argv[1], argv[2:]
+    if cmd not in ARGS:
+        print(f"cpipe.py: unknown command {cmd}", file=sys.stderr)
+        raise SystemExit(__doc__)
+    if args[:1] in (["-h"], ["--help"]) and cmd not in ("route", "note"):
+        print(ARGS[cmd][3])
+        return 0
+    if (cmd not in ("route", "note") or (args and args[0] not in ("-h", "--help"))) and (
+            why := _usage_error(cmd, args)):
+        print(f"cpipe.py {cmd}: {why}\nusage: cpipe.py {ARGS[cmd][3]}", file=sys.stderr)
+        return 2
     if cmd == 'preview':
         sys.stdout.buffer.write(preview(args[0]))
         return

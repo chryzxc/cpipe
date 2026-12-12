@@ -31,7 +31,7 @@ For a board-mode run on an explicitly named card, load `kanban.md` and resolve t
    already says (your memory, user profile, persona and skills), then the project's instructions, then the
    pattern of its recent branches (`git branch -r --sort=-committerdate | head -20`). The branch is pushed, so the
    user's rules about what may be published apply to it: before naming it, load the user's skill for pull
-   requests or publishing (`cpipe:run`, The user's own skills come first) and follow what it says about names
+   requests or publishing (`delivery.md`, The user's own skills come first) and follow what it says about names
    and public content. From recent branches take only the shape (prefix, type, separators), never their ids or
    labels (`T12`, `step-4`, a card or ticket id from a private plan), and never copy one from the task either: the
    slug says what changes. Only when none of these say anything, use
@@ -54,11 +54,11 @@ For a board-mode run on an explicitly named card, load `kanban.md` and resolve t
    The code index is the exception to "never globally": run `sh <skill dir>/bin/index.sh <worktree>` now and
    put its `index:` line first under `## Trace` in `spec.md` (`SKILL.md`, Route). It installs codegraph if
    missing and builds the worktree's index in the background, so nothing waits on it.
-5. **Run log.** Start it and `now.md` (`cpipe:run`, Run log) with the task, the user's instructions word for word
+5. **Run log.** Start it and `now.md` (`delivery.md`, Run log) with the task, the user's instructions word for word
    (from the task and from the conversation about this work), the base, the worktree and the roles line. A run
    in a worktree an earlier run delivered (its `cpipe/` run dir is there) carries that run's instructions and
    spec lines into `now.md` too, word for word: they are still the user's, and its goal is still the goal. Then
-   register the run (`cpipe:run`, Facts: `active <run dir>`) and add this step's Done when to `track.json`.
+   register the run (`facts.md`: `active <run dir>`) and add this step's Done when to `track.json`.
    In board mode, save the board and tracking-card binding (`kanban.md`) before role work. Resolve an expressly
    supplied card before choosing the repo; a lane never creates a tracking card. Before role work, run `python3 <skill dir>/bin/cpipe.py cost <run dir> <worktree> --start` to capture
    usage baselines. For a new follow-up to a frozen report use `--start --reopen` before work; for a resume keep
@@ -112,7 +112,7 @@ For a board-mode run on an explicitly named card, load `kanban.md` and resolve t
 
 When the background work ends, record each check's result in the run log: pass, fail (which tests), not finished
 (`exit 124`: it hit its time limit, so a test hangs or the suite is slower than its limit), or not run here (why).
-Inside the same background command, before each baseline check, mark its normalized destination with `results <out.json> --begin` and collect it right after (`results <out.json> <format> …`), so nothing about the baseline costs a turn of its own; use fresh raw reporter output and pass its `--log <check.sh log>` for that attempt. Save each check's results with `results <run dir>/results/<check>.base.json` (`cpipe:run`, Facts), run in the base
+Inside the same background command, before each baseline check, mark its normalized destination with `results <out.json> --begin` and collect it right after (`results <out.json> <format> …`), so nothing about the baseline costs a turn of its own; use fresh raw reporter output and pass its `--log <check.sh log>` for that attempt. Save each check's results with `results <run dir>/results/<check>.base.json` (`facts.md`), run in the base
 worktree so its paths are read from there, so verify compares by name, not by count. An error's id is its file, rule
 or code and message, without line or column, since lines move when code is added above them. A check that did not
 finish gets a line in `now.md` too. A check already red is the baseline, not your job, unless the task is to fix it.

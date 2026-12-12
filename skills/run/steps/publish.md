@@ -4,7 +4,7 @@ Step 11 of `cpipe:run`, loaded before the commit, and again for an early draft
 (Early draft) or a merge. The report itself is `steps/report.md`.
 
 Before writing the commit or the pull request, find the user's own skill for commit messages or pull-request
-content among all the skills in this Hermes install, whichever profile this chat is (`cpipe:run`, The user's own
+content among all the skills in this Hermes install, whichever profile this chat is (`delivery.md`, The user's own
 skills come first, has the command), and load it. If one exists, it decides the title, body, template and any lint
 script to run before `gh pr create` or `gh pr edit`; the sections below are the fallback.
 
@@ -18,7 +18,7 @@ rather than skipping it.
 ## Pull request (only when asked)
 
 Only if the user asked for one in this task: push the branch and open a **draft** pull request against the plan's
-base, one per delivery (`cpipe:run`, One issue, one delivery). Title in the commit style. Body: any verified GitHub
+base, one per delivery (`delivery.md`, One issue, one delivery). Title in the commit style. Body: any verified GitHub
 issue it resolves in the project's linking style (`Closes #123`), what changed and why, how it was verified (each check with its state),
 anything not run here and how to check it, open findings. No local paths, internal tool names or chat details.
 Never merge, mark ready or request reviewers unless asked. If the push or the pull request fails, report the
@@ -60,7 +60,7 @@ profile for it, and never park it on a command that was blocked: say when in the
 ## Merge or mark ready (only when asked)
 
 When the user asked for a merge, with or without a condition ("merge it if there are no regressions"), merge
-each delivery once these hold, each one an item in `track.json` (`cpipe:run`, Facts) and `gate <run dir> --before-merge` says `READY`. The
+each delivery once these hold, each one an item in `track.json` (`facts.md`) and `gate <run dir> --before-merge` says `READY`. The
 same conditions decide an instruction to mark a pull request ready, undraft it or get it ready to merge ("undraft
 the ones that are okay to merge"): mark each one ready once they hold, and leave the merge to the user. Use `gate <run dir> --before-ready` for that transition.
 Order: check the draft report, set an instruction that ends in the action `implemented` with evidence for its

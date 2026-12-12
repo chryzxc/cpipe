@@ -49,7 +49,7 @@ same reply; a reply that only reports the result stops the run. A question about
 the same way while any instruction is unmet. Steering that adds work (another bug, another behavior) is either added
 to the plan as numbered steps with their acceptance criteria, or, when it is a different problem, kept for a
 follow-up after the report; say which in that line and note it in the run log. Reapply the routing criteria to
-new scope (`SKILL.md`, Choose the route before handing off). Steering that asks to reproduce or try a behavior
+new scope (`delivery.md`, Choose the route before handing off). Steering that asks to reproduce or try a behavior
 is QA's work (`steps/qa.md`): follow the active route for its owner. Steering that sets up the user's own local testing (start or
 restart the app, a test login, a temporary local-only edit such as skipping a password check) is not a change to
 deliver: do it yourself in this chat at once, the way the user said and no bigger, never through a role and never

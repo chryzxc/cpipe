@@ -93,7 +93,7 @@ one brief share one start line.
 
 ### Choose the route before handing off
 
-Every brief starts from `## Trace` in `spec.md` (`SKILL.md`, sizing): the planner or builder confirms it and
+Every brief starts from `## Trace` in `spec.md` (`SKILL.md`, Route): the planner or builder confirms it and
 goes past it, never re-explores what it already settled. Use a separate planning handoff when the big signal
 is planning work: open requirements, an unknown root cause, a new flow or design, several issues, a new
 shared contract, or a spec or board run, or when explicitly required. When the trace already settles the

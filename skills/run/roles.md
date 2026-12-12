@@ -9,7 +9,7 @@ Plan, design, security and explore get a session only when the roles file names 
 
 ## The roles file
 
-`<Hermes root>/cpipe.yaml`, or the profile's own (`SKILL.md`, Roles), written by the user:
+`<Hermes root>/cpipe.yaml`, or the profile's own (`delivery.md`, Roles), written by the user:
 
 ```yaml
 budget: <tier>          # optional: unlimited, large, medium or small

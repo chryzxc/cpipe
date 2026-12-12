@@ -21,7 +21,7 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
   hand its work to another role or go on without its result. It ends on its own at its time limit. No ⏳ wait
   lines and no progress tick: a turn ends only on the report or the pause message.
 - **Steering.** At the start of each step, read `<lane dir>/inbox.md`. A line not yet in `now.md` is the user's
-  steering (`cpipe:run`, Unattended): add it to `now.md` and act on it.
+  steering (`lifecycle.md`, Unattended): add it to `now.md` and act on it.
 - **Approvals.** Hermes asks no one for a sub-agent and denies a command that needs an approval at once, so no
   approval ever reaches the user from here. A blocked command is done the standard way (`cpipe:run`,
   Unattended): file tools for edits, a script file, the program with its arguments; a role step's reply that one

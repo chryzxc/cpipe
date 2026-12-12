@@ -1,7 +1,7 @@
 # cpipe: deliveries in parallel (`--parallel`)
 
 When the task message starts with `--parallel`, or the user asks for issues in parallel in their own words, each
-issue (`cpipe:run`, One issue, one delivery) is delivered by a sub-agent of this chat, a lane (Hermes'
+issue (`delivery.md`, One issue, one delivery) is delivered by a sub-agent of this chat, a lane (Hermes'
 `delegate_task`): it runs in the background, shows inside this chat, where the user opens it to watch, and stays
 out of the session list. This chat is the dispatcher and only a status monitor: it starts the lanes, posts each
 lane's report as it arrives, and writes the summary. It never delivers an issue itself, one issue
@@ -26,7 +26,7 @@ then on this chat registers the batch, not the run, and never touches that run's
    Instructions). If folding an active Kanban delivery into the batch, retain its existing tracker and transfer
    that binding to the batch checkpoint before dispatch. Do not combine unrelated existing trackers.
    Register it:
-   `active <batch dir>` (`cpipe:run`, Facts).
+   `active <batch dir>` (`facts.md`).
 2. **Lanes.** One folder per issue, `<batch dir>/<n>/`, numbered from 1, each with an empty `inbox.md` and a
    `brief.md` that starts with `# <the issue in one line>` and then says, in this order:
    - Load the skill cpipe:run with skill_view (without skill_view, read `<skill dir>/SKILL.md` with your file
@@ -97,7 +97,7 @@ user's answer to a lane's ❓ question goes to its `inbox.md` the same way, then
 question about progress is answered from `lanes <batch dir>` with its figures (the step, the minutes, the plans
 and builds) and the time left, never "I can't confirm". **Monitor.** Each reply this chat posts runs `lanes`
 first. A lane it marks `⚠️ looping` gets, once, a line in its `inbox.md`: `Looping: change the strategy now
-(SKILL.md, Looping), commit and push what is verified, and tell me the new strategy and its time.`, and one line
+(recovery.md, Looping), commit and push what is verified, and tell me the new strategy and its time.`, and one line
 to the user: `⚠️ Lane <n> is looping (<plans> plans, <builds> builds, <minutes> min): told it to change the
 strategy`. The user taking a lane over (to continue or
 restart its run in a chat of their own): stop the lane (`delegate_task` with action `list` for its id, then

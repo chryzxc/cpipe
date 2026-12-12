@@ -6,7 +6,7 @@ Part of `cpipe:run`. Load it when explore reads the learnings (`steps/plan.md`),
 cpipe learns from every miss, so each user's install gets better at their work. Nothing here is ever committed
 or shared.
 
-**Where it lives.** Under the Hermes root (`cpipe:run`, Roles), `cpipe/`:
+**Where it lives.** Under the Hermes root (`delivery.md`, Roles), `cpipe/`:
 - `history.jsonl`: one line per finished run (`{"type": "run", "date", "project", "kind", "steps": [the steps that
   ran]}`) and one per miss (`{"type": "miss", "date", "project", "kind", "area", "severity", "found_by": "user" |
   "qa" | "review" | "verify", "step": the step that should have caught it, "why"}`). Append only.
@@ -32,7 +32,7 @@ and the learning is retired with `conflicts with core`. So updating cpipe never 
 run after an update (a learning's version older than this skill's) checks each older learning against the current
 step file once: one the file now covers is retired with `now in core`, one that conflicts is retired with `conflicts
 with core`, the rest get the new version. The order, highest first: the user's instructions for this task, the
-user's rules (`cpipe:run`, The user's rules), the user's Hermes setup (`cpipe:run`, The user's own skills come
+user's rules (`SKILL.md`, Contract), the user's Hermes setup (`delivery.md`, The user's own skills come
 first), cpipe's guard rails and step rules, then the
 learnings (profile, then step and general, then the project's), adding detail on top.
 
@@ -56,7 +56,7 @@ this kind: `Past: QA missed 1 of 20 UI changes you checked`, counting `found_by:
 **Feedback.** When the user reports problems after the report (`/cpipe-feedback <what they found>`), find the run
 (this chat's, else the newest run log of the worktree or branch it names), reproduce each first. One that is real
 and inside the task's scope is a miss: record it with `found_by: user` and the step that should have caught it,
-write or sharpen the learning, then fix it as a follow-up (`cpipe:run`, After the report). A new request or a change
+write or sharpen the learning, then fix it as a follow-up (`delivery.md`, After the report and Continue). A new request or a change
 of mind is not a miss.
 
 **Showing them.** `/cpipe-learnings`: list each file's learnings, the retired ones, and per step the misses that

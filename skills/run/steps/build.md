@@ -121,10 +121,10 @@ comes back through the next caller, so the loop finds it again and again.
 4. **Not a fix:** special-casing the failing input or test data; editing or loosening a test so it passes;
    a retry, sleep, longer timeout or broad catch around the failure; a guard on one caller while its siblings
    share the path; silencing a type or lint error. Each one hides the cause, and review sends it back
-   (`steps/review.md`, Symptom patches).
+   (`briefs/review.md`, Symptom patches).
 5. **Twice in one area means a wrong cause.** An item in an area a fix round already touched, or a fix that did
    not hold, gets its Cause line written again from scratch with a new hypothesis, never a second patch on the
-   first (`cpipe:run`, Limits).
+   first (`recovery.md`, Limits).
 
 Side discoveries that block the acceptance (a broken helper, a wrong fixture): fix them inside the scope and note
 them. Anything outside the scope goes in the report.

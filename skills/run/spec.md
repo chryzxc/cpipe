@@ -30,7 +30,7 @@ Goal: <one sentence, in the user's words>
 
 An R or C line quotes what the user wrote, copied word for word from the chat; `gate` checks the quote and
 turns a line without one into work. A limit or a guarantee the user did not write is the run's reading: an I
-line, which gives way when it stands in the goal's way (`cpipe:run`, Limits). The plan's acceptance rules
+line, which gives way when it stands in the goal's way (`recovery.md`, Limits). The plan's acceptance rules
 (`A1`… in `plan.md`) each name the R they prove, and every R has one (Proven line by line).
 
 **Where it shows.** A change people see (a screen, a list, a report, a document, a message) has a line that names
@@ -98,7 +98,7 @@ Never call a clarify or question tool while other work is left: it halts the who
 It is the way to ask once nothing else is left (`ASK`, below) and while drafting the spec with `--spec`, where
 nothing runs until the user answers.
 
-**The answer** arrives as a message mid-run, steering like any other (`cpipe:run`, Unattended). Rewrite the line
+**The answer** arrives as a message mid-run, steering like any other (`lifecycle.md`, Unattended). Rewrite the line
 it settles with their words as its `from:`, mark the question `answered: <their words>`, close the item
 (`track set <id> done "answered: <their words>"`), and when it differs from the recommended answer, revise
 `plan.md` and redo what it changes. A reply that does not answer leaves the question open.

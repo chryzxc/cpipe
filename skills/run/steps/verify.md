@@ -22,13 +22,13 @@ work, citing the earlier tree and what makes it still applicable. Rerun affected
 gates. A worker's "it passes" is a claim until you run the command and read the output yourself.
 
 Compare failures with the baseline by name, never by count: save this run's results with
-`results <run dir>/results/<check>.head.json` and run `compare <run dir> <check>` (`cpipe:run`, Facts). Every
+`results <run dir>/results/<check>.head.json` and run `compare <run dir> <check>` (`facts.md`). Every
 **new** name is yours to fix, even when the total went down; a check with none is **pass** or **baseline**. Do every
 rerun it lists and compare again, until nothing is left to rerun. Keep raw reports outside the normalized
 comparison filenames. If `compare` or `gate` names an invalid record, regenerate it from the correct raw report
 with `results` before counting the check. Find each new failure's cause first (Root cause,
 in `steps/build.md`), then up to three fix attempts with different ideas per failure, then change the approach and
-loop (`cpipe:run`, Limits). With a build profile, the builder does that in a follow-up: give it each new failure's
+loop (`recovery.md`, Limits). With a build profile, the builder does that in a follow-up: give it each new failure's
 name and its failure lines from the log, never the log to read.
 
 Formatters and linters fix only the lines the change touches. A red formatting or lint baseline stays the
@@ -43,7 +43,7 @@ and separate review below are for the full route, unless a check is required or 
 Start with tests for the change. Run each local check where it proves something required by the task:
 
 - **Narrow first.** The plan's narrow tests first; the related tests and the build only once they pass. In the
-  first verify, start the review then too, before them (`cpipe:run`, Flow): it only reads the code.
+  first verify, start the review then too, before them (`delivery.md`, Flow): it only reads the code.
 - **Related tests, every verify.** Each verify (the first, a fix round, and the last one on the final tree that
   gets committed, `steps/build.md` step 10) runs the narrow tests, the light checks and the tests related to
   every file the change touches since the base, through the runner's related mode (such as
@@ -149,7 +149,7 @@ added lines that look like a credential; the third, added escape hatches: a sile
   the line or the one above says why. An empty catch fails unless the error is expected and the comment says so.
 - **Plan done:** every plan step is done, or its correction is in the reply or the run log.
 - **Proof:** each acceptance criterion has a test, a check or a recorded manual verification in the reply or the
-  run log. Whether the tests assert something real is the review's to judge (`steps/review.md`, Proof).
+  run log. Whether the tests assert something real is the review's to judge (`briefs/review.md`, Proof).
 - **File size:** every file the change adds or grows is within the budget (below).
 - **Proof by undo:** every new test of an acceptance rule fails with the fix taken out (below).
 - **Port:** every row of the inventory is ported or has its reason, and every line of the last `logs/port.txt`
@@ -173,7 +173,7 @@ git diff "$b" -- <source files> > <run dir>/logs/fix.patch && git apply -R <run 
 Each new test of an `A` rule must fail in `undo.txt`; tests of must-not-change items pass either way. One that
 passes there catches nothing: it goes to the builder with the gate's other items, to make it fail without the
 fix. The tree id after must be the one before. A fix that lives only in new files the tests import directly
-cannot be taken out this way: record that, and the review judges those tests (`steps/review.md`, Proof). Record
+cannot be taken out this way: record that, and the review judges those tests (`briefs/review.md`, Proof). Record
 in the run log `undo: <n> of <m> new tests RED`.
 
 ### File size
@@ -217,5 +217,5 @@ fixtures and test data, migrations, and data files. Split every other listed fil
 
 Every check this verify runs (Fast checks) has a state on the current tree; in the last verify, that is every
 check from the plan, with build evidence for the final inputs. `compare` lists no new name and nothing to rerun for
-any check (an approach that fails three times is replaced, `cpipe:run`, Limits), the completion gate passes, and
+any check (an approach that fails three times is replaced, `recovery.md`, Limits), the completion gate passes, and
 this step's items in `track.json` are closed with their evidence.

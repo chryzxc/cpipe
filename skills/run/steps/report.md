@@ -9,18 +9,17 @@ this file finishes the run and writes the report.
 ## Finish before reporting
 
 The report comes after the work is finished, not when the steps have run once. Before writing it, add every
-instruction in `now.md`, each of the user's rules (`cpipe:run`, The user's rules) and each merge condition that
+instruction in `now.md`, each of the user's rules (`SKILL.md`, Contract) and each merge condition that
 applies to `track.json` and run `gate`: only `PASS` or `NEEDS-USER` lets the report be written; `ASK` waits
 for the user's answers first (`spec.md`). Check that every step in the report's Proof below would be ✅ or — and
-the goal is met. For any other step, go back and loop until it is (`cpipe:run`, Limits): fix every **act**
+the goal is met. For any other step, go back and loop until it is (`recovery.md`, Limits): fix every **act**
 finding and
 QA failure, retry a required check another way, merge when asked. A step stays open only when the run truly
 cannot close it: something only the user may do, a permission asked with your advice (`spec.md`, Permission),
 or a check that needs what this machine does not have. A question
 about how the code should behave, a needed policy, a role's hold or blocked verdict, a builder saying a fix is out
 of scope (`steps/review.md`, Fix and the delta review), or a flaky result whose cause is unknown (`steps/verify.md`,
-New failures) never keeps a step open. Decide it from the user's instructions (`cpipe:run`, The user's
-instructions), fix and verify. Test it is the last thing left for the user, and only when needed.
+New failures) never keeps a step open. Decide it from the user's instructions (`SKILL.md`, Contract), fix and verify. Test it is the last thing left for the user, and only when needed.
 
 ## Running app
 
@@ -43,14 +42,14 @@ removal is noted in the run log and never holds the report.
 ## Report
 
 Write the report to `<run dir>/report.md`, in this order, starting from what `report <run dir>` prints
-(`cpipe:run`, Facts): its status line and Proof lines are facts, kept as they are; you write the `<…>` cells.
+(`facts.md`): its status line and Proof lines are facts, kept as they are; you write the `<…>` cells.
 If an open item requires a checked report, generate `report <run dir> --draft`, fill `<run dir>/report-draft.md`, and run `report <run dir> --draft --check`. `DRAFT CHECKED` validates current facts and formatting only: do not send it, close the run, or claim outstanding actions happened. If the item also requires commits or pushes, independently verify those before recording the combined evidence. After authorized publication actions, regenerate `report.md` from current facts and use the normal final check.
 
 When it prints "not ready to report", that is the loop's work: do it first. Then `report <run dir> --check`:
 each `FIX` is a fix to the file, and the check runs again until it prints `PASS`. Your final reply is that file,
 word for word: never a summary of it, a merge note or a reply in your own shape, which the user cannot read the
 same way every time. With several deliveries, one status line per delivery first, then each delivery's file under
-a heading naming its issue. Its `PASS` closes the run for this chat (`cpipe:run`, After the report).
+a heading naming its issue. Its `PASS` closes the run for this chat (`delivery.md`, After the report and Continue).
 When Needs attention has work for later, the report goes out with the board offer (Board offer below) instead,
 except in single-card mode: leave follow-ups in the report without offering or creating another card for this run.
 
@@ -184,9 +183,9 @@ Omit for a change of a few lines.
 consumers, from the flow map: `3 routes, 1 nightly job`); **Rollback**, how to undo it (`revert the commit`, or
 `⚠️ the migration cannot be undone: <why>`); **Confidence**, what the result rests on (`6 tests and QA on the
 running app`) and its weakest spot (`the export path is covered by tests only`), and the past record
-(`learning.md` beside `cpipe:run`, Confidence).
+(`learning.md`, Confidence).
 
-**Decided on my own**: every `Decided:` line of the run log (`cpipe:run`, Decide on your own), one plain
+**Decided on my own**: every `Decided:` line of the run log (`lifecycle.md`, Turn limits; `recovery.md`, Looping), one plain
 sentence each, in the user's terms: what you did, chose or skipped, and the fact that made it the call (`Skipped
 the security job: the workflow disables it for every pull request.`, `Opened the trigger to signed-in super
 administrators only: no client calls it.`, `Tested on synthetic data: the real service needs credentials.`).
@@ -271,7 +270,7 @@ answers). Otherwise the report is the final reply, as above.
 2. **Ask.** The report, word for word, is the text of the message that makes the clarify call, so the user reads
    it above the questions. One question per card, at most five per call (a second call for the rest), each
    standing alone: `Add to the board: <what, a few words> (<why it matters>)?` with the choices `Yes` and `No`.
-   The run is over, so waiting on the user here holds nothing up (`cpipe:run`, Unattended).
+   The run is over, so waiting on the user here holds nothing up (`lifecycle.md`, Unattended).
 3. **Add.** For each `Yes`, write the card's body to `<run dir>/todo-<n>.md`: what is wrong or missing, why it
    matters, the recommendation, the `file:line` places, the repository and base, and where it came from (the
    branch and pull request). Then

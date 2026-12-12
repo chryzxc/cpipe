@@ -110,9 +110,9 @@ picks the run up again."""
 NOT_RUNNING = "**cpipe** · no run is going in this chat"
 # Sent to the chat so the model stops what the run started; the registration is already gone (_stop).
 STOP = ("[cpipe] The user ended the cpipe run in this chat with /cpipe-stop, and it is closed. Kill the background "
-        "processes it started (its step, tick and limit commands) with your process tool, add a `stopped by the "
+        "processes it started (its step, check, wait and limit commands) with your process tool, add a `stopped by the "
         "user` row to its run log, and reply in one line. Do not continue, resume or report the run: later "
-        "messages are the user's own work (cpipe:run, The user ends the run).")
+        "messages are the user's own work (lifecycle.md, The user ends the run).")
 
 FEEDBACK = """**cpipe** · recording your findings
 
@@ -135,6 +135,8 @@ COMMANDS = {
 }
 
 STEPS = ("general", "plan", "design", "build", "qa", "review")
+# The delivery's steps in order (delivery.md, Flow): what `/cpipe-restart <step>` accepts, by name or number.
+FLOW_STEPS = ("setup", "explore", "design", "decide", "plan", "build", "verify", "qa", "review", "clean", "report")
 
 
 def register(ctx):
@@ -144,7 +146,7 @@ def register(ctx):
                              description="Deliver a coding task unattended: plan, tests, build, review, report",
                              args_hint="<task>", argument_mode="text")
         for name, (word, hint, description) in COMMANDS.items():
-            ctx.register_command(f"cpipe-{name}", _mode(ctx, word),
+            ctx.register_command(f"cpipe-{name}", _mode(ctx, name),
                                  description=description, args_hint=hint, argument_mode="text" if hint else None)
     if hasattr(ctx, "register_hook"):
         # The Codex app-server finishes without post_llm_call or pre_verify. It does run the final
@@ -179,8 +181,29 @@ def register(ctx):
         ctx.register_system_prompt_section("cpipe.run", _pinned, max_chars=PINNED_MAX)
 
 
-def _mode(ctx, word):
-    return lambda raw="": _start(ctx, f"{word} {raw}".strip())
+def _mode(ctx, name):
+    """/cpipe-<name>: its own arguments are checked here, so a typo never reaches the model as a new task
+    (`/cpipe-budget huge` would otherwise start a run named "budget huge")."""
+    word, hint, description = COMMANDS[name]
+
+    def run(raw=""):
+        arg = DASHED.sub("--", raw.strip())
+        usage = f"**cpipe** · `/cpipe-{name}{' ' + hint if hint else ''}`: {description}."
+        if name == "stop":  # a reason typed after it never keeps a run going
+            return _stop(ctx)
+        if not hint and arg:
+            return f"`/cpipe-{name}` takes no text, got: {_short(arg, 60)}\n\n{usage}"
+        if name == "budget" and arg.lower() not in ("", *BUDGETS, "off"):
+            return f"`{_short(arg, 30)}` is not a budget; use one of: {', '.join(BUDGETS)}, off\n\n{usage}"
+        if name == "restart" and arg:
+            step = arg.split()[0].lower().rstrip(".,:")
+            if step.isdigit() and 1 <= int(step) <= len(FLOW_STEPS):
+                step = FLOW_STEPS[int(step) - 1]
+            if step not in FLOW_STEPS:
+                return f"`{_short(step, 30)}` is not a step; use one of: {', '.join(FLOW_STEPS)}\n\n{usage}"
+            arg = " ".join([step, *arg.split()[1:]])
+        return _start(ctx, f"{word} {arg}".strip())
+    return run
 
 
 PINNED_MAX = 4000
@@ -305,11 +328,11 @@ def _pinned(info):
 
 
 STEERING = ("[cpipe] A cpipe run is going in this chat and this message arrived mid-run: it is steering, not a new "
-            "task (cpipe:run, A message from the user mid-run). Do what it asks as part of the run, answer it in one "
+            "task (lifecycle.md, Unattended). Do what it asks as part of the run, answer it in one "
             "line before the run's next action when it asks you to act. An answer to a ❓ question goes into spec.md and closes its item; while spec.md says drafting, the "
             "message is the user's reply to the planner: pass it on word for word (cpipe:run, spec.md). A message that "
             "tells you to stop or cancel the run, or not to use cpipe, is not steering: it ends the run now "
-            "(cpipe:run, The user ends the run).")
+            "(lifecycle.md, The user ends the run).")
 
 
 def _text(content):
@@ -339,7 +362,7 @@ def _steering(user_message=None, session_id="", **_):
 
 UNFINISHED = ("[cpipe] The run's gate still has work, so this turn cannot end here: {verdict}\n"
               "A turn ends only on a ⏳ wait line or the report; a ❓ question goes with the next tool call; a choice between fixes is never the user's while the "
-              "gate has work (cpipe:run, Limits). Do the next item now, and finish the goal.")
+              "gate has work (recovery.md, Limits). Do the next item now, and finish the goal.")
 
 
 IDLE_WAIT = ("[cpipe] This turn ends on a ⏳ wait, but nothing this chat started is running, so nothing will "
@@ -765,7 +788,7 @@ def _learnings():
 
 RULES_PINNED = ("The user's own rules for cpipe runs: their standing instructions, held like now.md's. Where two "
                 "differ, the project's win over the profile's, the profile's over everywhere's, and this task's "
-                "instructions over all of them (cpipe:run, The user's rules).")
+                "instructions over all of them (SKILL.md, Contract).")
 
 
 def _run_git(run):

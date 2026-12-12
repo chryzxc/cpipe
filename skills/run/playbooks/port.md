@@ -15,7 +15,7 @@ source shows.
 3. **Port** in the inventory's order: cherry-pick when it applies cleanly, otherwise apply each hunk by hand.
    Port the source's tests with the code.
 4. **Line check.** A hunk row says what the hunk does, so a line inside it (a tooltip, a label, a guard) can be
-   lost under a row marked ported. After each build round, run `port <source> <base>` (`cpipe:run`, Facts) to
+   lost under a row marked ported. After each build round, run `port <source> <base>` (`facts.md`) to
    `logs/port.txt`. Each line it prints is ported now, or gets its own row: ported in another form (where) or not
    applicable (why). The code's files come first; a test file rewritten for this base is one row naming the test
    that carries it.
