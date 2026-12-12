@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.77.0
+version: 4.78.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -68,7 +68,9 @@ Apply stricter user or project requirements. Bounded work is done in this chat t
 would, without specialist sessions, so it costs about what that prompt costs. A configured roster, an auth or
 data touch, a ready or merge request, or the word "security" is not by itself a big signal. Tell the user the
 size in one line with the signal behind it (`Route: bounded · one permission check, 2 files` or `Route: full ·
-new endpoint, schema and screen`). Save the trace (owner, callers, the change, the signal) under `## Trace` in
+cross-layer: new endpoint, schema and screen`). A full route names its signal first, one of `issues`,
+`open-requirement`, `cross-layer`, `contract`, `unknown-cause`, `new-flow`, `large-diff`, `release`,
+`user-asked`; without one, `step.sh` starts no specialist session. Save the trace (owner, callers, the change, the signal) under `## Trace` in
 `spec.md`: either route starts from it and nobody explores that ground again. When unsure, start bounded: the
 same signals are rechecked against the actual diff (`git diff --stat` against the base) after the first edit
 and before any commit or push. A

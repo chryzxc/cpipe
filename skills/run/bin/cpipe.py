@@ -1795,12 +1795,35 @@ def _launches(run_dir):
     return sorted(runs)
 
 
+# SKILL.md's big signals, one of which a full route names first: `Route: full · <signal>: <what was observed>`.
+BIG_SIGNALS = ("issues", "open-requirement", "cross-layer", "contract", "unknown-cause", "new-flow", "large-diff",
+               "release", "user-asked")
+NOT_BIG = ("ROUTE: {} names no big signal, so no specialist session starts. Security, auth, permission or data "
+           "work, sensitive values, a merge request or a configured roster is bounded on its own: do it in this "
+           "chat (lightweight.md, Bounded edit) and record `Route: bounded · <reason>`. Only when you observed one "
+           "of SKILL.md's big signals, name it first: `Route: full · <" + "|".join(BIG_SIGNALS) + ">: <what you "
+           "saw>`.")
+
+
+def _full_without_signal(run_dir):
+    """The full route's line when it names none of BIG_SIGNALS (ClimateRX #6086: "security-sensitive logging"
+    sent a 3-file fix through five specialist sessions), else ""."""
+    lines = re.findall(r'^Route: full · (.*)$', _execution_mode(run_dir), re.M)
+    if len(lines) != 1:
+        return ""  # none or several: _route already decides, and the plan check reports it
+    first = re.match(r'\s*([a-z-]+)\s*:', lines[0])
+    return "" if first and first[1] in BIG_SIGNALS else f"`Route: full · {lines[0].strip()}`"
+
+
 def cap(run_dir, role):
     """Why step.sh must refuse a new <role> launch, or "" to allow it. The caps hold over the whole run, so a
     round of review per fix (28 delta reviews for 4 builds) cannot happen: past them the fix is made and proved
     in this chat. A first QA, review or security round is never refused (a required gate)."""
     runs = _launches(run_dir)
     count = {r: sum(role_ == r for *_, role_ in runs) for r in ("plan", "build", "review", "security", "qa")}
+    unsized = _full_without_signal(run_dir)
+    if unsized and not runs:  # the first specialist launch; a run already under way keeps its route
+        return NOT_BIG.format(unsized)
     if role in ("review", "security") and count[role] >= ROUND_CAPS[role]:
         return (f"CAP: {role} has run {count[role]} times, its cap for the whole run is {ROUND_CAPS[role]}. "
                 "No further " + role + " session: fix the findings left in this chat, prove each with its focused "

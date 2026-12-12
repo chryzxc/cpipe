@@ -1328,3 +1328,15 @@ def test_over_budget_never_forbids_the_first_review(tmp_path):
     line = facts.rounds(tmp_path)
     assert "OVER BUDGET" in line and "Not yet run: review and qa" in line
     assert facts.cap(tmp_path, "review") == "" and facts.cap(tmp_path, "qa") == ""
+
+
+def test_a_full_route_needs_a_big_signal_before_any_specialist_starts(tmp_path):
+    """ClimateRX #6086: a 3-file log fix was routed full for "security-sensitive logging" and ran five roles."""
+    run = tmp_path
+    (run / "now.md").write_text("## Execution mode\nRoute: full · security-sensitive logging across two backend routes\n")
+    assert facts.cap(run, "plan").startswith("ROUTE:")
+    assert "bounded" in facts.cap(run, "build")
+    (run / "now.md").write_text("## Execution mode\nRoute: full · cross-layer: new endpoint, schema and screen\n")
+    assert facts.cap(run, "plan") == ""
+    (run / "now.md").write_text("## Execution mode\nRoute: bounded · two log lines, 3 files\n")
+    assert facts.cap(run, "build") == ""

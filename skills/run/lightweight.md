@@ -64,7 +64,7 @@ reads and checks the same way.
 
 ## Escalate without restarting
 
-If new instructions, repository rules, or the diff make this ineligible, record `Route: full · <reason>` in the
+If new instructions, repository rules, or the diff make this ineligible, record `Route: full · <signal>: <reason>` (`SKILL.md`) in the
 execution section and run log, then load `delivery.md`. Keep the delivery ID, worktree where appropriate, and
 tracking card. Carry forward still-valid evidence naming its exact revision/scope and recheck affected areas.
 Add the required independent role, focused baseline, or broader evidence before declaring completion; do not
