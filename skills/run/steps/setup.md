@@ -112,7 +112,7 @@ For a board-mode run on an explicitly named card, load `kanban.md` and resolve t
 
 When the background work ends, record each check's result in the run log: pass, fail (which tests), not finished
 (`exit 124`: it hit its time limit, so a test hangs or the suite is slower than its limit), or not run here (why).
-Before its baseline command, mark the normalized destination with `results <out.json> --begin`; use fresh raw reporter output and pass its `--log <check.sh log>` for that attempt. Save each check's results with `results <run dir>/results/<check>.base.json` (`cpipe:run`, Facts), run in the base
+Inside the same background command, before each baseline check, mark its normalized destination with `results <out.json> --begin` and collect it right after (`results <out.json> <format> …`), so nothing about the baseline costs a turn of its own; use fresh raw reporter output and pass its `--log <check.sh log>` for that attempt. Save each check's results with `results <run dir>/results/<check>.base.json` (`cpipe:run`, Facts), run in the base
 worktree so its paths are read from there, so verify compares by name, not by count. An error's id is its file, rule
 or code and message, without line or column, since lines move when code is added above them. A check that did not
 finish gets a line in `now.md` too. A check already red is the baseline, not your job, unless the task is to fix it.

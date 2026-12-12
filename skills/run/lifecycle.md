@@ -80,7 +80,7 @@ until it finishes, end the turn with exactly this line, the time being when its 
 `⏳ 8/11 QA · waiting on @tester's checks · done by 12:29 PM · resumes on its own`. Never a line of your own:
 without the time and the resume note a wait looks like a stop. Its notification starts the next turn.
 For a wait on background processes, add `Wake: <process id> [<process id> ...]`
-to `now.md` in the same write as the wait line. Use the process-tool IDs for the work being waited on, not PIDs,
+to `now.md` in the same reply as the wait line (`cpipe.py note <run dir> --wake <ids>`, chained onto the launch). Use the process-tool IDs for the work being waited on, not PIDs,
 and exclude progress ticks and unrelated jobs. Clear or replace that line at the next checkpoint. Delegated lane
 and board waits keep their own notification procedure. If the guard says those jobs cannot wake the chat, read
 the saved exit status and result before deciding what's next. Wait on the exact live process if it has no wake;
@@ -101,7 +101,9 @@ tick notification arriving after an upgrade is not a new completion and never sc
 one wake tied to the actual result, terminal failure or deadline, even if the host cannot display progress.
 
 **Turn limits.** A turn has a cap on replies that call tools, so a long run can end its turn mid-step. Spend
-replies, not calls: put independent tool calls (reads, ready checks to start) together in one reply. A batch may
+replies, not calls: put independent tool calls (reads, ready checks to start) together in one reply. Every
+reply resends the whole chat, so checkpoint writes never get a reply of their own: `cpipe.py note` rides on the
+command or reply that does the next piece of work. A batch may
 run concurrently: write a brief before launching its reader, and wait for any input a call depends on. Short
 facts and bookkeeping run in the foreground, without a background job and its completion wake. Long work
 (installs, checks, profiles, anything that can take over a minute: a tool call is cut off after a few minutes)

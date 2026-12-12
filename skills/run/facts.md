@@ -15,11 +15,16 @@ and prints data and a verdict, and you act on what it prints:
   the one routing policy (`route --help` lists tiers and signals). Judged signals carry what was observed;
   `--diff` measures `large-diff`, `contract` and `cross-layer` from the actual change. Writes the `Route:` line to
   `now.md`, logs it in `run.md`, prints it and the next read; `ESCALATE:` moves a run up, and a run whose
-  specialists already ran never steps down.
+  specialists already ran never steps down. A rule (`rules.md`, a policy) is never a signal: rules are checks
+  inside the route. `user-asked` quotes the user's words saved in `now.md`.
+- `note <run dir> [--step <text>] [--next <text>] [--wake <ids>|""] [--log <line>]`: the checkpoint in one
+  command: rewrites `now.md`'s `Step:`/`Next:`/`Wake:` lines and appends a `run.md` line. Chain it onto the
+  command whose result it records (`<check> ; cpipe.py note …`) or send it in the same reply as the next action;
+  a reply that only updates `now.md` or `run.md` resends the whole chat for nothing.
 - `results <run dir>/results/<check>.<tree>.json <junit|jest|tsc|eslint|lines> <files> --log <check.sh log>`: a check's results from
   the runner's machine-readable output (`<tree>` is `base`, `head`, `base-alone`, `head-alone`, `head-group` or `base-group`), so a cut-off
   log never decides anything (`steps/verify.md`, Names from the runner).
-- `results <out.json> --begin`: invalidate the previous result before starting a check (including isolated/group reruns), from the actual source worktree. Write raw and normalized artifacts and the check log outside source inputs or to ignored paths. Finish using `--log` from the same invocation; no tests, missing status, abnormal exits and mismatched evidence are not passes. A rerun belongs only to the primary attempt and source state on its side. Normalize only this attempt's raw output. If it is missing, stale or unreadable, the item stays incomplete.
+- `results <out.json> --begin`: invalidate the previous result before starting a check (including isolated/group reruns), from the actual source worktree, chained in the same command as the check (`cpipe.py results <out.json> --begin && sh check.sh …`), never a call of its own. Write raw and normalized artifacts and the check log outside source inputs or to ignored paths. Finish using `--log` from the same invocation; no tests, missing status, abnormal exits and mismatched evidence are not passes. A rerun belongs only to the primary attempt and source state on its side. Normalize only this attempt's raw output. If it is missing, stale or unreadable, the item stays incomplete.
 - `track <run dir> bind <id> <check> "<exact normalized test ID>"`: declare a test promised by a checklist item. Bind each promised test before marking it done. All bound tests must pass in `<check>.head.json`; an isolated rerun cannot replace a missing primary result. Unrelated skips are not acceptance failures. For manual proof, use the normal evidence field.
 - `track <run dir> miss <id> <attempt-id> "<observed result>"`: reopen the example and count each failed implementation attempt once. Use one attempt ID for all notifications of the same failure.
 - `compare <run dir> <check>`: every failing name on the delivery as **new**, **baseline**, **flaky** or a rerun

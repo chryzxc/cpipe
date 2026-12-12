@@ -1396,6 +1396,37 @@ def test_route_measures_the_diff_and_never_steps_down_after_specialists(tmp_path
     assert "contract: measured: changes server/migrations/002.js" in facts.route(run, diff=(schema, "HEAD~1"))
 
 
+def test_route_refuses_rules_as_signals_and_user_asked_needs_the_users_words(tmp_path):
+    """ClimateRX #6089 (5 files, +274): routed full on 'global cpipe rule requires it for security'."""
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "now.md").write_text("# Current checkpoint\n\n## Instructions (verbatim)\n"
+                                "Fix it, and have @sentry review it independently please\n")
+    with pytest.raises(SystemExit, match="cites a rule"):
+        facts.route(run, given=["user-asked=global cpipe rule requires it for security and persistence"])
+    with pytest.raises(SystemExit, match="user's own words"):
+        facts.route(run, given=["user-asked=the user surely wants an independent review"])
+    with pytest.raises(SystemExit, match="user's own words"):  # quoted, but not what they said
+        facts.route(run, given=['user-asked=they said "run every specialist on it"'])
+    out = facts.route(run, given=["user-asked=asked \u201chave @sentry review it\u201d in the request"])
+    assert out.startswith("Route: full · user-asked")
+
+
+def test_note_writes_the_checkpoint_in_one_command(tmp_path):
+    """ClimateRX #6089: 37 separate now.md patches, each resending the whole chat."""
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "now.md").write_text("# Current checkpoint\nStep: setup\n\n## Instructions (verbatim)\nDo it\n")
+    assert facts.note(run, step="2/11 Build · @forge", nxt="verify", wake="proc_a proc_b",
+                      log="build started") == "note: Step, Next, Wake, run.md"
+    text = (run / "now.md").read_text()
+    assert text.startswith("# Current checkpoint\nStep: 2/11 Build · @forge\nNext: verify\nWake: proc_a proc_b\n")
+    assert "## Instructions (verbatim)\nDo it" in text and text.count("Step:") == 1
+    facts.note(run, wake="")
+    assert "Wake:" not in (run / "now.md").read_text()
+    assert "build started" in (run / "run.md").read_text()
+
+
 def test_context_builds_one_shared_code_map_that_every_brief_names(tmp_path, monkeypatch):
     """ClimateRX #6086: six sessions each ran codegraph explore on the same two route files."""
     repo = _repo(tmp_path, {"server/routes/a.js": 20, "server/routes/b.js": 5, "README2.md": 3})

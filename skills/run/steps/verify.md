@@ -5,7 +5,7 @@ profile, because its states are what the report trusts.
 
 ## Run the checks
 
-Before launching each reporter command, mark its normalized destination with `results <out.json> --begin`. Pass `--log <check.sh log>` when collecting the result. Use a fresh raw reporter file for this attempt, not the normalized destination. Never overlap attempts writing the same check/side. A crash or missing report must not leave an older pass usable.
+Before launching each reporter command, mark its normalized destination with `results <out.json> --begin`, in the same command (`… --begin && sh check.sh …`), and collect it in that command too where it runs in the foreground. Pass `--log <check.sh log>` when collecting the result. Use a fresh raw reporter file for this attempt, not the normalized destination. Never overlap attempts writing the same check/side. A crash or missing report must not leave an older pass usable.
 
 Run the plan's checks on the current tree, in the worktree, as Fast checks below says. Read the output yourself. Record each check
 in the run log with one of four honest states:

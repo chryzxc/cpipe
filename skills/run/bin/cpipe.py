@@ -1879,6 +1879,12 @@ def route(run_dir, inspect=False, given=(), diff=None):
         if len(evidence.split()) < 3:
             raise SystemExit(f"route: {name} needs what you observed (file, behavior or the user's words), "
                              f"at least a few words: --signal {name}=<evidence>")
+        if _RULE_CITED.search(evidence):
+            raise SystemExit(f"route: {name} cites a rule, not an observation: rules apply as checks inside the "
+                             "route and never add specialists. Give what the code, the diff or the user's words show.")
+        if name == "user-asked" and not _quoted_instruction(run, evidence):
+            raise SystemExit("route: user-asked needs the user's own words, quoted (\"...\", 3+ words), as saved "
+                             "under '## Instructions (verbatim)' in now.md; a rule or an inference is not the user asking")
         signals[name] = evidence
     if diff:
         for name, evidence in _measured(*diff).items():
@@ -1900,6 +1906,52 @@ def route(run_dir, inspect=False, given=(), diff=None):
     read, part, _ = ROUTE_TIERS[tier]
     move = "ESCALATE: " if before in ("inspect", "bounded") and tier == "full" else ""
     return f"{move}{line}\nnext: {read} → {part}"
+
+
+_RULE_CITED = re.compile(r"\brules?\b|rules\.md|\bpolic(y|ies)\b", re.I)
+_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+
+
+def _quoted_instruction(run, evidence):
+    """True when a quoted span of the evidence (3+ words) is in now.md's verbatim instructions."""
+    text = (run / "now.md").read_text() if (run / "now.md").exists() else ""
+    section = re.search(r"(?ms)^## Instructions \(verbatim\)\s*\n(.*?)(?=^## |\Z)", text)
+    said = " ".join((section[1] if section else "").translate(_QUOTES).lower().split())
+    for quote in re.findall(r'"([^"]+)"', evidence.translate(_QUOTES)):
+        quote = " ".join(quote.lower().split())
+        if len(quote.split()) >= 3 and quote in said:
+            return True
+    return False
+
+
+def note(run_dir, step=None, nxt=None, wake=None, log=None):
+    """Update now.md's Step/Next/Wake lines and append one run.md line, so bookkeeping rides along with real work."""
+    run = Path(run_dir)
+    now = run / "now.md"
+    lines = now.read_text().splitlines() if now.exists() else ["# Current checkpoint"]
+    if not lines or not lines[0].startswith("# Current checkpoint"):
+        lines.insert(0, "# Current checkpoint")
+    changed = []
+    for key, value in (("Step", step), ("Next", nxt), ("Wake", wake)):
+        if value is None:
+            continue
+        at = next((i for i, l in enumerate(lines) if l.startswith(key + ": ")), None)
+        if at is not None and not value.strip():
+            del lines[at]
+        elif at is not None:
+            lines[at] = f"{key}: {value.strip()}"
+        elif value.strip():  # new lines go right after the checkpoint's existing Step/Next/Wake block
+            end = 1
+            while end < len(lines) and re.match(r"(Step|Next|Wake): ", lines[end]):
+                end += 1
+            lines.insert(end, f"{key}: {value.strip()}")
+        changed.append(key)
+    now.write_text("\n".join(lines).rstrip("\n") + "\n")
+    if log:
+        with open(run / "run.md", "a") as f:
+            f.write(f"\n- {time.strftime('%Y-%m-%dT%H:%M:%S')} {log.strip()}\n")
+        changed.append("run.md")
+    return "note: " + (", ".join(changed) or "nothing changed")
 
 
 def _write_route(run, line):
@@ -2500,6 +2552,19 @@ def main(argv):
             elif flag != "--inspect":
                 raise SystemExit(f"route: unknown argument {flag}")
         print(route(args[0], "--inspect" in args, given, diff))
+    elif cmd == "note":
+        if not args or args[0] in ("-h", "--help"):
+            print("note <run dir> [--step <text>] [--next <text>] [--wake <process ids>|\"\"] [--log <line>]\n"
+                  "  rewrites now.md's Step/Next/Wake lines (\"\" removes one) and appends a run.md line;\n"
+                  "  chain it onto the command whose result it records, or send it with the next action")
+            return
+        opts, rest = {}, args[1:]
+        while rest:
+            flag = rest.pop(0)
+            if flag not in ("--step", "--next", "--wake", "--log") or not rest:
+                raise SystemExit(f"note: unknown or empty argument {flag}")
+            opts[flag[2:]] = rest.pop(0)
+        print(note(args[0], opts.get("step"), opts.get("next"), opts.get("wake"), opts.get("log")))
     elif cmd == "reply":
         print(reply(args[0]), end="")
     elif cmd == "compacted":
