@@ -18,6 +18,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py rounds <run dir>
   python3 cpipe.py hosted <run dir> <pr>
   python3 cpipe.py cap <run dir> <role>
+  python3 cpipe.py route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]
   python3 cpipe.py plan-check <run dir> [<worktree>]
   python3 cpipe.py reply <role log>
   python3 cpipe.py compacted <profile> <role log>
@@ -1795,14 +1796,121 @@ def _launches(run_dir):
     return sorted(runs)
 
 
-# SKILL.md's big signals, one of which a full route names first: `Route: full · <signal>: <what was observed>`.
-BIG_SIGNALS = ("issues", "open-requirement", "cross-layer", "contract", "unknown-cause", "new-flow", "large-diff",
-               "release", "user-asked")
 NOT_BIG = ("ROUTE: {} names no big signal, so no specialist session starts. Security, auth, permission or data "
            "work, sensitive values, a merge request or a configured roster is bounded on its own: do it in this "
-           "chat (lightweight.md, Bounded edit) and record `Route: bounded · <reason>`. Only when you observed one "
-           "of SKILL.md's big signals, name it first: `Route: full · <" + "|".join(BIG_SIGNALS) + ">: <what you "
-           "saw>`.")
+           "chat (lightweight.md, Bounded edit): `route <run dir>`. Only when you observed one of the big signals: "
+           "`route <run dir> --signal <name>=<what you saw>` (names: `route --help`).")
+
+
+# ── Routing policy: the one place a route is decided (SKILL.md, Route) ──────────────────────────────────────────
+# Tiers, cheapest first. A run takes the cheapest tier its evidence allows and moves up only on observed evidence:
+# a judged signal needs its evidence written out, a measured one comes from the actual diff. The decision is made
+# by `route`, written to now.md and logged to run.md, never typed by hand.
+ROUTE_TIERS = {
+    "inspect": ("lightweight.md", "Inspect", "no edit, external write or independent gate"),
+    "bounded": ("lightweight.md", "Bounded edit", "a code change with no big signal; done in this chat"),
+    "full": ("delivery.md", "Full delivery", "a big signal; plan, build, QA, review and the roles it needs"),
+}
+ROUTE_SIGNALS = {  # name: (how it is established, what it means); every one of them routes full
+    "issues": ("judged", "several independent issues or outcomes, each needing its own proof"),
+    "open-requirement": ("judged", "a requirement the request, code and product leave open that changes what is built"),
+    "cross-layer": ("judged+measured", "new behavior across layers: an endpoint, its data and its screen"),
+    "contract": ("judged+measured", "a new or changed shared contract: API shape, schema, migration, shared component"),
+    "unknown-cause": ("judged", "the root cause is still unknown after the trace"),
+    "new-flow": ("judged", "a new screen or user flow that needs design"),
+    "large-diff": ("measured", "beyond ~8 source files or ~300 changed lines"),
+    "release": ("judged", "a release"),
+    "user-asked": ("judged", "the user asked for a spec, lanes, a Kanban card, independent review or a named bot"),
+}
+BIG_SIGNALS = tuple(ROUTE_SIGNALS)
+NOT_SIGNALS = ("security", "auth", "permission", "data", "sensitive", "merge", "ready", "roster")  # never on their own
+LARGE_FILES, LARGE_LINES = 8, 300
+_NOT_SOURCE = re.compile(r"(^|/)(tests?|__tests__|spec|cypress|e2e|docs?|fixtures?)/|\.(test|spec)\.[a-z]+$|"
+                         r"\.(md|txt|snap|lock)$|(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$", re.I)
+_CONTRACT = re.compile(r"(^|/)(migrations?|schemas?|models?|proto|openapi|graphql)/|\.(proto|graphql|gql|prisma)$|"
+                       r"(^|/)(openapi|swagger)\.(ya?ml|json)$", re.I)
+_LAYERS = {"client": re.compile(r"^(client|frontend|web|ui|app|mobile)/", re.I),
+           "server": re.compile(r"^(server|backend|api|services?)/", re.I),
+           "data": re.compile(r"(^|/)(migrations?|schemas?|models?)/", re.I)}
+
+
+def _measured(worktree, base):
+    """{signal: evidence} the actual diff establishes against <base>."""
+    out = subprocess.run(["git", "-C", str(worktree), "diff", "--numstat", f"{base}...HEAD"],
+                         capture_output=True, text=True)
+    if out.returncode:
+        raise SystemExit(f"route: cannot diff {worktree} against {base}: {out.stderr.strip()}")
+    rows = [line.split("\t", 2) for line in out.stdout.splitlines() if line.count("\t") >= 2]
+    source = [(a, d, f) for a, d, f in rows if not _NOT_SOURCE.search(f)]
+    lines = sum(int(a) + int(d) for a, d, _ in source if a.isdigit() and d.isdigit())
+    found = {}
+    if len(source) > LARGE_FILES or lines > LARGE_LINES:
+        found["large-diff"] = f"{len(source)} source files, {lines} changed lines against {base}"
+    if contract := sorted(f for *_, f in source if _CONTRACT.search(f)):
+        found["contract"] = "changes " + ", ".join(contract[:3]) + (" …" if len(contract) > 3 else "")
+    layers = sorted(n for n, rx in _LAYERS.items() if any(rx.search(f) for *_, f in source))
+    if len(layers) >= 3 or {"client", "server"} <= set(layers):
+        found["cross-layer"] = "touches " + ", ".join(layers)
+    return found
+
+
+def decide(edit, signals):
+    """(tier, signal, evidence) from the policy: the cheapest tier the evidence allows, in ROUTE_SIGNALS order."""
+    for name in ROUTE_SIGNALS:
+        if name in signals:
+            return "full", name, signals[name]
+    return ("bounded", "", "") if edit else ("inspect", "", "")
+
+
+def route(run_dir, inspect=False, given=(), diff=None):
+    """Decide the run's route, write it under now.md's ## Execution mode, log it in run.md and print it."""
+    run = Path(run_dir)
+    signals = {}
+    for item in given:
+        name, _, evidence = item.partition("=")
+        name, evidence = name.strip(), evidence.strip()
+        if name not in ROUTE_SIGNALS:
+            hint = " (never a big signal on its own)" if any(w in name.lower() for w in NOT_SIGNALS) else ""
+            raise SystemExit(f"route: unknown signal {name!r}{hint}; one of: {', '.join(ROUTE_SIGNALS)}")
+        if ROUTE_SIGNALS[name][0] == "measured":
+            raise SystemExit(f"route: {name} is measured from the diff: pass --diff <worktree> <base>")
+        if len(evidence.split()) < 3:
+            raise SystemExit(f"route: {name} needs what you observed (file, behavior or the user's words), "
+                             f"at least a few words: --signal {name}=<evidence>")
+        signals[name] = evidence
+    if diff:
+        for name, evidence in _measured(*diff).items():
+            signals.setdefault(name, "measured: " + evidence)
+    tier, signal, evidence = decide(not inspect or bool(diff), signals)
+    before = _route(run) if re.search(r"^Route: ", _execution_mode(run), re.M) else None
+    note = ""
+    if before == "full" and tier != "full" and _launches(run):
+        tier, signal, evidence = "full", "kept", "specialist sessions already ran; a route never steps down mid-run"
+        note = " (kept)"
+    reason = (f"{signal}: {evidence}" if signal else
+              ("no edit: " if tier == "inspect" else "no big signal: ") + (
+                  ("measured " + diff[1] + "...HEAD, within ~8 files and ~300 lines") if diff else "from the trace"))
+    line = f"Route: {tier} · {reason}"
+    _write_route(run, line)
+    with open(run / "run.md", "a") as log:
+        log.write(f"\n- route {time.strftime('%Y-%m-%dT%H:%M:%S')}: {line}"
+                  f"{'' if before in (None, tier) else f' (was {before})'}{note}\n")
+    read, part, _ = ROUTE_TIERS[tier]
+    move = "ESCALATE: " if before in ("inspect", "bounded") and tier == "full" else ""
+    return f"{move}{line}\nnext: {read} → {part}"
+
+
+def _write_route(run, line):
+    now = run / "now.md"
+    text = now.read_text() if now.exists() else ""
+    section = re.search(r"(?ms)^## Execution mode\s*\n(.*?)(?=^## |\Z)", text)
+    if not section:
+        text = text.rstrip("\n") + ("\n\n" if text.strip() else "") + "## Execution mode\n" + line + "\n"
+    else:
+        body = [l for l in section[1].splitlines() if not l.startswith("Route: ")]
+        body = "\n".join([line, *body]).rstrip("\n") + "\n"
+        text = text[:section.start(1)] + body + ("\n" if section.end(1) < len(text) else "") + text[section.end(1):]
+    now.write_text(text)
 
 
 def _full_without_signal(run_dir):
@@ -1812,7 +1920,7 @@ def _full_without_signal(run_dir):
     if len(lines) != 1:
         return ""  # none or several: _route already decides, and the plan check reports it
     first = re.match(r'\s*([a-z-]+)\s*:', lines[0])
-    return "" if first and first[1] in BIG_SIGNALS else f"`Route: full · {lines[0].strip()}`"
+    return "" if first and first[1] in (*BIG_SIGNALS, "kept") else f"`Route: full · {lines[0].strip()}`"
 
 
 def cap(run_dir, role):
@@ -2288,6 +2396,21 @@ def main(argv):
         if why := cap(args[0], args[1]):
             print(why)
             return 3
+    elif cmd == "route":
+        if not args or args[0] in ("-h", "--help"):
+            print("route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]\n"
+                  + "\n".join(f"  {n:<17} {how:<16} {what}" for n, (how, what) in ROUTE_SIGNALS.items()))
+            return
+        given, diff, rest = [], None, args[1:]
+        while rest:
+            flag = rest.pop(0)
+            if flag == "--signal" and rest:
+                given.append(rest.pop(0))
+            elif flag == "--diff" and len(rest) >= 2:
+                diff = (rest.pop(0), rest.pop(0))
+            elif flag != "--inspect":
+                raise SystemExit(f"route: unknown argument {flag}")
+        print(route(args[0], "--inspect" in args, given, diff))
     elif cmd == "reply":
         print(reply(args[0]), end="")
     elif cmd == "compacted":

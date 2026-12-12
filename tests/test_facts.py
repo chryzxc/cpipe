@@ -1340,3 +1340,55 @@ def test_a_full_route_needs_a_big_signal_before_any_specialist_starts(tmp_path):
     assert facts.cap(run, "plan") == ""
     (run / "now.md").write_text("## Execution mode\nRoute: bounded · two log lines, 3 files\n")
     assert facts.cap(run, "build") == ""
+
+
+def _repo(tmp_path, files):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+    git("init", "-q", "-b", "main"); git("config", "user.email", "t@t"); git("config", "user.name", "t")
+    (repo / "README.md").write_text("x\n"); git("add", "."); git("commit", "-qm", "base")
+    for name, n in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("line\n" * n)
+    git("add", "."); git("commit", "-qm", "change")
+    return repo
+
+
+def test_route_decides_from_one_policy_and_logs_the_decision(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "now.md").write_text("## Execution mode\nBoard: main\nRoute: full · security-sensitive logging\n")
+    out = facts.route(run)  # no big signal: the cheapest tier, replacing the hand-typed line
+    assert out.startswith("Route: bounded · no big signal") and "Bounded edit" in out
+    now = (run / "now.md").read_text()
+    assert now.count("Route: ") == 1 and "Board: main" in now and "security" not in now
+    assert "(was full)" in (run / "run.md").read_text()
+    assert facts.route(run, inspect=True).startswith("Route: inspect")
+    with pytest.raises(SystemExit, match="never a big signal"):
+        facts.route(run, given=["security=logs leak payloads"])
+    with pytest.raises(SystemExit, match="needs what you observed"):
+        facts.route(run, given=["issues=two"])
+    with pytest.raises(SystemExit, match="measured from the diff"):
+        facts.route(run, given=["large-diff=a big one surely"])
+    out = facts.route(run, given=["issues=three separate bugs in sync, export and login"])
+    assert out.startswith("ESCALATE: Route: full · issues: three separate") and "delivery.md" in out
+    assert facts.cap(run, "plan") == ""
+
+
+def test_route_measures_the_diff_and_never_steps_down_after_specialists(tmp_path):
+    small = _repo(tmp_path, {"server/routes/a.js": 20, "server/tests/a.test.js": 200})
+    run = tmp_path / "run"
+    run.mkdir()
+    assert facts.route(run, diff=(small, "HEAD~1")).startswith("Route: bounded · no big signal: measured")
+    (tmp_path / "repo").rename(tmp_path / "small")
+    big = _repo(tmp_path, {"client/src/A.jsx": 40, "server/routes/b.js": 40, "server/migrations/001.js": 10})
+    out = facts.route(run, diff=(big, "HEAD~1"))
+    assert out.startswith("ESCALATE: Route: full · cross-layer: measured: touches client, data, server")
+    (run / "logs").mkdir()
+    (run / "logs" / "query-plan-1.md").write_text("brief")
+    assert "Route: full · kept" in facts.route(run)  # specialists ran: the route holds
+    assert facts.cap(run, "build") == ""
+    (tmp_path / "repo").rename(tmp_path / "big")
+    schema = _repo(tmp_path, {"server/migrations/002.js": 10})
+    assert "contract: measured: changes server/migrations/002.js" in facts.route(run, diff=(schema, "HEAD~1"))

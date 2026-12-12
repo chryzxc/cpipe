@@ -7,8 +7,8 @@ independent evidence or a stricter check wins. A configured roster alone is not 
 
 ## A small record, kept from start to finish
 
-Record `Route: inspect · <observed reason>` or `Route: bounded · <observed reason>` under `## Execution mode`
-in `now.md` and in the run log; preserve board fields. Use the same private run record as full delivery:
+Decide the route with `route <run dir> --inspect` or `route <run dir>` (`SKILL.md`, Route); it writes the
+`Route:` line under `## Execution mode` in `now.md` and logs it in `run.md`; preserve board fields. Use the same private run record as full delivery:
 `now.md`, `run.md`, and the tracked acceptance items, with no artifact in the repository's tracked files.
 Register with `active`, then capture `cost --start`. Reopen a frozen window only for a new follow-up, not a
 resume. Keep the user's words verbatim; track each instruction and outcome. Keep the current step and next
@@ -64,8 +64,9 @@ reads and checks the same way.
 
 ## Escalate without restarting
 
-If new instructions, repository rules, or the diff make this ineligible, record `Route: full · <signal>: <reason>` (`SKILL.md`) in the
-execution section and run log, then load `delivery.md`. Keep the delivery ID, worktree where appropriate, and
+Before any commit or push run `route <run dir> --diff <worktree> <base>`. If it prints `ESCALATE:`, or new
+instructions or repository rules add a big signal (`route <run dir> --signal <name>=<evidence>`), load
+`delivery.md`. Keep the delivery ID, worktree where appropriate, and
 tracking card. Carry forward still-valid evidence naming its exact revision/scope and recheck affected areas.
 Add the required independent role, focused baseline, or broader evidence before declaring completion; do not
 repeat design, screenshots or handoffs already verified for an unaffected area. Never use a route change to

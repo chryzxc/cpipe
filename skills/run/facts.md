@@ -7,6 +7,11 @@ Questions with an exact answer are answered by `bin/cpipe.py` beside this file, 
 message names; `bin/` also holds the time limit and the role launcher); it reads files
 and prints data and a verdict, and you act on what it prints:
 
+- `route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]`: the run's route from
+  the one routing policy (`route --help` lists tiers and signals). Judged signals carry what was observed;
+  `--diff` measures `large-diff`, `contract` and `cross-layer` from the actual change. Writes the `Route:` line to
+  `now.md`, logs it in `run.md`, prints it and the next read; `ESCALATE:` moves a run up, and a run whose
+  specialists already ran never steps down.
 - `results <run dir>/results/<check>.<tree>.json <junit|jest|tsc|eslint|lines> <files> --log <check.sh log>`: a check's results from
   the runner's machine-readable output (`<tree>` is `base`, `head`, `base-alone`, `head-alone`, `head-group` or `base-group`), so a cut-off
   log never decides anything (`steps/verify.md`, Names from the runner).

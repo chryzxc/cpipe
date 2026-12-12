@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.78.0
+version: 4.79.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -67,18 +67,21 @@ before relying on it. The task is **big** when any of these is observed:
 Apply stricter user or project requirements. Bounded work is done in this chat the way an ordinary prompt
 would, without specialist sessions, so it costs about what that prompt costs. A configured roster, an auth or
 data touch, a ready or merge request, or the word "security" is not by itself a big signal. Tell the user the
-size in one line with the signal behind it (`Route: bounded · one permission check, 2 files` or `Route: full ·
-cross-layer: new endpoint, schema and screen`). A full route names its signal first, one of `issues`,
-`open-requirement`, `cross-layer`, `contract`, `unknown-cause`, `new-flow`, `large-diff`, `release`,
-`user-asked`; without one, `step.sh` starts no specialist session. Save the trace (owner, callers, the change, the signal) under `## Trace` in
+size in one line from what `route` prints. **The route is decided by `cpipe.py route`, never typed:** the policy
+(tiers and signals) lives in one table there, so every run routes the same way. After the trace run `route <run
+dir>` (bounded), `route <run dir> --inspect`, or `route <run dir> --signal <name>=<what you observed>` for each
+judged big signal (`route --help` lists them; an unknown or bare one is refused). It writes the `Route:` line to
+`now.md`, logs the decision in `run.md` and prints the next read. Without a big signal `step.sh` starts no
+specialist session. Save the trace (owner, callers, the change, the signal) under `## Trace` in
 `spec.md`: either route starts from it and nobody explores that ground again. When unsure, start bounded: the
-same signals are rechecked against the actual diff (`git diff --stat` against the base) after the first edit
-and before any commit or push. A
+same signals are rechecked against the actual diff with `route <run dir> --diff <worktree> <base>` after the
+first edit and before any commit or push; an `ESCALATE:` line moves the run up without restarting it. A route
+never steps down once a specialist session ran. A
 Kanban tracking card is not a reason to add specialists: load `kanban.md`,
 resolve the exact card first and preserve its saved ownership, dependencies and acceptance. On `--parallel`,
 load `parallel.md` too (a lane, whose brief names a lane folder, loads `lane.md` instead); separate issues retain separate deliveries. For `--spec`, load `spec.md` before work.
-Record the route and why in `now.md` and `run.md`. Recheck it on new instructions and against the actual diff;
-if scope grows, escalate before editing further or publishing. Carry forward only evidence still applicable.
+Rerun `route` on new instructions and against the actual diff; if scope grows, escalate before editing further
+or publishing. Carry forward only evidence still applicable.
 
 ## Work, wait, close
 
