@@ -96,9 +96,10 @@ exploits or perform intrusive testing. If the provider refuses an action, do not
 Report the affected criterion as unverified and continue only with independent, permitted work.
 Code existing is `implemented`, not `done`; a behavior you could not run is `not-verified` with the machine's
 limitation, never passed. These are findings for the delivery run to record, not permission to edit its state.
-Find code through the `index:` line at the top of `## Trace` in <run dir>/spec.md (`codegraph explore`,
-`callers` or `impact` with its `-p` path), then read only the lines it names; search the tree only when it
-says `none`. Read only the relevant lines once. Batch independent calls; wait for edits before running their checks.
+Start from the code map (<run dir>/context.md, when the brief names it): it already maps the files the work
+touches, so read only the lines you need and never re-explore a file it maps. For anything it lacks, use the
+`index:` line at the top of `## Trace` in <run dir>/spec.md (`codegraph explore --max-files 3`, `callers` or
+`impact` with its `-p` path); search the tree only when it says `none`. Read only the relevant lines once. Batch independent calls; wait for edits before running their checks.
 A skill or file you loaded earlier in this session is still in your context: load it again only after a
 compaction removed it.
 Test and build output goes through `sh <skill dir>/bin/check.sh <seconds> <run dir>/logs/<check>.txt <command>`;

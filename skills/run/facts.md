@@ -7,6 +7,10 @@ Questions with an exact answer are answered by `bin/cpipe.py` beside this file, 
 message names; `bin/` also holds the time limit and the role launcher); it reads files
 and prints data and a verdict, and you act on what it prints:
 
+- `context <run dir> <worktree> [--base <ref>] [<file or symbol>]...`: writes `<run dir>/context.md`, the run's
+  shared code map from the index (each file's symbols and line numbers, callers of named symbols, the files the
+  change touched with `--base`), about 1K characters a file. Every brief names it; a full route's first
+  specialist needs it.
 - `route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]`: the run's route from
   the one routing policy (`route --help` lists tiers and signals). Judged signals carry what was observed;
   `--diff` measures `large-diff`, `contract` and `cross-layer` from the actual change. Writes the `Route:` line to

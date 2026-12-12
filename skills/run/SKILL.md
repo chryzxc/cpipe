@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.79.0
+version: 4.80.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -47,7 +47,10 @@ lines it names; only when the line says `none` do searches stand in. Also reuse 
 same batch: earlier runs' traces (`grep -A8 '^## Trace' <git common dir>/worktrees/*/cpipe/spec.md`) and one
 `session_search` for the repository and area (past root causes, decisions, the user's corrections). Put what
 still holds under `## Trace` with its source, so the roles get it too, and confirm it against today's code
-before relying on it. The task is **big** when any of these is observed:
+before relying on it. On a full route, then run `context <run dir> <worktree> <the trace's files and symbols>`:
+it writes the run's shared code map (`context.md`, symbols and line numbers from the index), every brief names
+it, and `step.sh` starts no specialist without it. Rerun it with `--base <base>` before review so the changed
+files are mapped. The task is **big** when any of these is observed:
 
 - several independent issues or outcomes, each needing its own proof;
 - a requirement the request, code and product leave open, which changes what gets built;

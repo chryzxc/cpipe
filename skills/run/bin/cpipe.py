@@ -18,6 +18,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
   python3 cpipe.py rounds <run dir>
   python3 cpipe.py hosted <run dir> <pr>
   python3 cpipe.py cap <run dir> <role>
+  python3 cpipe.py context <run dir> <worktree> [--base <ref>] [<file or symbol>]...
   python3 cpipe.py route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]
   python3 cpipe.py plan-check <run dir> [<worktree>]
   python3 cpipe.py reply <role log>
@@ -28,6 +29,7 @@ every step and acts on what this prints (skills/run/SKILL.md). Standard library 
 """
 
 from collections import Counter
+import shutil
 import hashlib
 import importlib.util
 import json
@@ -1722,7 +1724,7 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
         _check_retry(Path(run_dir), role, round_, task)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    guidance = []
+    guidance = [line] if (line := _context_line(run_dir, worktree)) else []
     mode = _execution_mode(run_dir)
     boards = re.findall(r'^Board:[ \t]+([a-zA-Z0-9_-]+)[ \t]*$', mode, re.M)
     cards = re.findall(r'^Tracking card:[ \t]+(t[_-][a-zA-Z0-9_-]+)[ \t]*$', mode, re.M)
@@ -1913,6 +1915,78 @@ def _write_route(run, line):
     now.write_text(text)
 
 
+# ── Shared code map: the run explores once, every role reads the map (SKILL.md, Trace) ─────────────────────────
+CONTEXT_FILES = 15
+_MAP_SKIP = re.compile(r"\.(md|txt|snap|lock|json|ya?ml|svg|png|jpe?g|gif|css|scss)$|(^|/)\.", re.I)
+
+
+def _git_out(worktree, *args):
+    out = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def _codegraph(worktree, *args):
+    try:
+        out = subprocess.run(["codegraph", *args, "-p", str(worktree)], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def context(run_dir, worktree, base=None, targets=()):
+    """Write <run dir>/context.md: the code index's symbol map (names and line numbers, no source) of the files
+    the trace named and, with <base>, the files the change touched, plus callers of named symbols. One build,
+    about 1K characters a file, replaces each role's own `codegraph explore` (ClimateRX #6086: six sessions
+    explored the same two route files, about 200K characters)."""
+    run, wt = Path(run_dir), Path(worktree)
+    sha = _git_out(wt, "rev-parse", "--short", "HEAD") or "unknown"
+    files, symbols = [], []
+    for t in targets:
+        (files if (wt / t).is_file() else symbols).append(t)
+    if base:
+        changed = _git_out(wt, "diff", "--name-only", f"{base}...HEAD").splitlines()
+        changed += _git_out(wt, "diff", "--name-only", "HEAD").splitlines()  # uncommitted edits too
+        files += [f for f in changed if f and not _MAP_SKIP.search(f) and (wt / f).is_file()]
+    files = list(dict.fromkeys(files))
+    if not files and not symbols:
+        raise SystemExit("context: name the trace's files or symbols, or pass --base <ref> once the change exists")
+    rest, files = files[CONTEXT_FILES:], files[:CONTEXT_FILES]
+    indexed = bool(shutil.which("codegraph"))
+    out = [f"# Code map · {sha} · {wt}",
+           "Built once for every role from the code index: symbols and line numbers, no source. Read only the",
+           f"lines you need (`codegraph node -f <file> --offset <line> --limit <n> -p {wt}`, or read_file with",
+           "offset/limit); explore only what this map lacks, with `--max-files 3`. A file changed after this",
+           f"build shows in `git diff {sha}`.", ""]
+    for f in files:
+        body = _codegraph(wt, "node", "-f", f, "--symbols-only") if indexed else ""
+        body = "\n".join(l for l in body.splitlines() if not l.startswith("> Drop ")).strip()
+        if not body:
+            n = sum(1 for _ in open(wt / f, errors="ignore"))
+            body = f"**{f}** — {n} lines (not in the code index; read the lines the trace names)"
+        out += [body, ""]
+    for s in symbols:
+        body = _codegraph(wt, "callers", s, "-l", "10") if indexed else ""
+        out += [f"## Callers of `{s}`", body or "(none found in the code index)", ""]
+    if rest:
+        out += [f"Not mapped (over {CONTEXT_FILES} files): " + ", ".join(rest), ""]
+    path = run / "context.md"
+    path.write_text("\n".join(out).rstrip() + "\n")
+    return f"context: {path} · {len(files)} files, {len(symbols)} symbols · {sha}" + ("" if indexed else
+                                                                                       " · no code index")
+
+
+def _context_line(run_dir, worktree):
+    path = Path(run_dir) / "context.md"
+    if not path.is_file():
+        return ""
+    built = re.match(r"# Code map · (\S+)", path.read_text())
+    sha, now = built and built[1], _git_out(worktree, "rev-parse", "--short", "HEAD")
+    moved = f"; the tree moved since ({sha} → {now}): `git diff {sha}` shows what changed" if sha and now and \
+        not now.startswith(sha) and not sha.startswith(now) else ""
+    return (f"Code map: {path} is the run's shared map of the code (symbols, line numbers, callers). Read it before "
+            f"any search and read only the lines you need; never re-explore a file it maps{moved}.")
+
+
 def _full_without_signal(run_dir):
     """The full route's line when it names none of BIG_SIGNALS (ClimateRX #6086: "security-sensitive logging"
     sent a 3-file fix through five specialist sessions), else ""."""
@@ -1932,6 +2006,10 @@ def cap(run_dir, role):
     unsized = _full_without_signal(run_dir)
     if unsized and not runs:  # the first specialist launch; a run already under way keeps its route
         return NOT_BIG.format(unsized)
+    if not runs and re.search(r"^Route: full · ", _execution_mode(run_dir), re.M) and \
+            not (Path(run_dir) / "context.md").is_file():  # decided full (`route`), not a run from before it
+        return ("CONTEXT: build the run's shared code map before the first specialist starts, so no role explores "
+                "the code again: `context <run dir> <worktree> <the trace's files and symbols>`.")
     if role in ("review", "security") and count[role] >= ROUND_CAPS[role]:
         return (f"CAP: {role} has run {count[role]} times, its cap for the whole run is {ROUND_CAPS[role]}. "
                 "No further " + role + " session: fix the findings left in this chat, prove each with its focused "
@@ -2396,6 +2474,17 @@ def main(argv):
         if why := cap(args[0], args[1]):
             print(why)
             return 3
+    elif cmd == "context":
+        if len(args) < 2:
+            raise SystemExit("context <run dir> <worktree> [--base <ref>] [<file or symbol>]...")
+        rest, base, targets = args[2:], None, []
+        while rest:
+            item = rest.pop(0)
+            if item == "--base" and rest:
+                base = rest.pop(0)
+            else:
+                targets.append(item)
+        print(context(args[0], args[1], base, targets))
     elif cmd == "route":
         if not args or args[0] in ("-h", "--help"):
             print("route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]\n"

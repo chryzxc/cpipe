@@ -1337,6 +1337,8 @@ def test_a_full_route_needs_a_big_signal_before_any_specialist_starts(tmp_path):
     assert facts.cap(run, "plan").startswith("ROUTE:")
     assert "bounded" in facts.cap(run, "build")
     (run / "now.md").write_text("## Execution mode\nRoute: full · cross-layer: new endpoint, schema and screen\n")
+    assert facts.cap(run, "plan").startswith("CONTEXT:")  # a signal, then the shared code map
+    (run / "context.md").write_text("# Code map · abc · x\n")
     assert facts.cap(run, "plan") == ""
     (run / "now.md").write_text("## Execution mode\nRoute: bounded · two log lines, 3 files\n")
     assert facts.cap(run, "build") == ""
@@ -1373,7 +1375,7 @@ def test_route_decides_from_one_policy_and_logs_the_decision(tmp_path):
         facts.route(run, given=["large-diff=a big one surely"])
     out = facts.route(run, given=["issues=three separate bugs in sync, export and login"])
     assert out.startswith("ESCALATE: Route: full · issues: three separate") and "delivery.md" in out
-    assert facts.cap(run, "plan") == ""
+    assert facts.cap(run, "plan").startswith("CONTEXT:")
 
 
 def test_route_measures_the_diff_and_never_steps_down_after_specialists(tmp_path):
@@ -1392,3 +1394,30 @@ def test_route_measures_the_diff_and_never_steps_down_after_specialists(tmp_path
     (tmp_path / "repo").rename(tmp_path / "big")
     schema = _repo(tmp_path, {"server/migrations/002.js": 10})
     assert "contract: measured: changes server/migrations/002.js" in facts.route(run, diff=(schema, "HEAD~1"))
+
+
+def test_context_builds_one_shared_code_map_that_every_brief_names(tmp_path, monkeypatch):
+    """ClimateRX #6086: six sessions each ran codegraph explore on the same two route files."""
+    repo = _repo(tmp_path, {"server/routes/a.js": 20, "server/routes/b.js": 5, "README2.md": 3})
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "codegraph").write_text("#!/bin/sh\n[ \"$1\" = node ] && printf '**%s** - 2 symbols\\n- `POST /a` (route) - :3\\n> Drop symbolsOnly\\n' \"$3\"\n"
+                                    "[ \"$1\" = callers ] && echo \"router.post calls $2\"\nexit 0\n")
+    (bin_ / "codegraph").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "now.md").write_text("## Execution mode\nRoute: full · cross-layer: endpoint, schema and screen\n")
+    assert facts.cap(run, "plan").startswith("CONTEXT:")
+    out = facts.context(run, repo, "HEAD~1", ["saveBilling"])
+    assert "2 files, 1 symbols" in out
+    text = (run / "context.md").read_text()
+    assert "**server/routes/a.js**" in text and "**server/routes/b.js**" in text and "README2" not in text
+    assert "router.post calls saveBilling" in text and "> Drop" not in text
+    assert facts.cap(run, "plan") == ""
+    assert "Code map: " in facts._context_line(run, repo) and "moved" not in facts._context_line(run, repo)
+    (repo / "server/routes/a.js").write_text("x\n")
+    subprocess.run(["git", "-C", str(repo), "commit", "-qam", "edit"], check=True)
+    assert "the tree moved since" in facts._context_line(run, repo)
+    with pytest.raises(SystemExit, match="name the trace"):
+        facts.context(run, repo)
