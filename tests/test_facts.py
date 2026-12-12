@@ -1490,3 +1490,13 @@ def test_context_builds_one_shared_code_map_that_every_brief_names(tmp_path, mon
     assert "the tree moved since" in facts._context_line(run, repo)
     with pytest.raises(SystemExit, match="name the trace"):
         facts.context(run, repo)
+
+
+def test_a_launch_hermes_refused_is_no_round_and_no_earlier_attempt(tmp_path):
+    mod = facts
+    logs = tmp_path / 'logs'; logs.mkdir()
+    (logs / 'query-build-1.md').write_text('q'); (logs / 'build-1.txt').write_text('reply\nsession_id: a\nexit 0\n')
+    (logs / 'query-build-2.md').write_text('q')
+    (logs / 'build-2.txt').write_text('Session not found: local-typo\nUse a session ID from a previous CLI run.\nexit 1\n')
+    assert [r[1:] for r in mod._launches(tmp_path)] == [(1, 'build')]
+    assert mod._no_session(logs / 'build-2.txt') and not mod._no_session(logs / 'build-1.txt')

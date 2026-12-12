@@ -109,3 +109,60 @@ def test_a_profile_on_the_chats_model_gets_its_speed_and_role_criteria(tmp_path)
     assert result.returncode == 0, result.stderr
     assert 'tier=priority args=-p forge chat -m m1 --provider p1 -Q' in result.stdout
     assert 'Tests first' in (run / 'logs' / 'query-build-1.md').read_text()
+
+def _run(tmp_path):
+    run = tmp_path / 'run'; run.mkdir()
+    (run / 'now.md').write_text('## Instructions\n## Step\nBuild\n')
+    (run / 'brief-build-2.md').write_text('Test brief')
+    return run
+
+
+def _env(tmp_path, home):
+    env = dict(os.environ, PATH=f'{tmp_path}{os.pathsep}{os.environ["PATH"]}', HERMES_HOME=str(home))
+    for key in ('HERMES_SESSION_ID', 'CPIPE_RUN', 'CPIPE_STEP', 'HERMES_SERVICE_TIER'):
+        env.pop(key, None)
+    return env
+
+
+def test_resume_last_takes_the_runs_newest_session_of_that_profile(tmp_path):
+    run = _run(tmp_path)
+    (run / 'logs').mkdir()
+    (run / 'logs/build-1.txt').write_text('done\nsession_id: local-forge-long-id\ncpipe_profile: forge\nexit 0\n')
+    binary = tmp_path / 'hermes'
+    binary.write_text('#!/bin/sh\necho "args=$*"\necho session_id: local-forge-long-id\n'); binary.chmod(0o755)
+    result = subprocess.run(['sh', str(ROOT / 'skills/run/bin/step.sh'), str(run), str(tmp_path), 'build', '2', '10',
+                             '10', 'hermes', '-p', 'forge', 'chat', '--resume', 'last'],
+                            env=_env(tmp_path, tmp_path / 'home'), text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert '--resume local-forge-long-id' in (run / 'logs/build-2.txt').read_text()
+    assert 'cpipe_resume: local-forge-long-id' in result.stdout
+
+
+def test_a_mistyped_resume_id_is_refused_before_a_round_and_wait_reports_it(tmp_path):
+    import sqlite3
+    run = _run(tmp_path)
+    (run / 'logs').mkdir()
+    (run / 'logs/build-1.txt').write_text('done\nsession_id: local-5feae6d506ae8ea16ad144c1\ncpipe_profile: forge\nexit 0\n')
+    home = tmp_path / 'home'; (home / 'profiles/forge').mkdir(parents=True)
+    db = sqlite3.connect(home / 'profiles/forge/state.db')
+    db.execute('CREATE TABLE sessions (id TEXT, title TEXT)')
+    db.execute("INSERT INTO sessions VALUES ('local-5feae6d506ae8ea16ad144c1', NULL)"); db.commit(); db.close()
+    binary = tmp_path / 'hermes'
+    binary.write_text('#!/bin/sh\necho should-not-run\n'); binary.chmod(0o755)
+    result = subprocess.run(['sh', str(ROOT / 'skills/run/bin/step.sh'), str(run), str(tmp_path), 'build', '2', '10',
+                             '10', 'hermes', '-p', 'forge', 'chat', '--resume', 'local-5feae6d506ae8ea1c1'],
+                            env=_env(tmp_path, home), text=True, capture_output=True, timeout=20)
+    assert result.returncode == 2
+    assert 'did you mean local-5feae6d506ae8ea16ad144c1' in result.stderr
+    assert not (run / 'logs/build-2.txt').exists() and not (run / 'logs/query-build-2.md').exists()
+    waited = subprocess.run(['sh', str(ROOT / 'skills/run/bin/wait.sh'), str(run), '60', str(run / 'logs/build-2.txt')],
+                            text=True, capture_output=True, timeout=20)
+    assert waited.returncode == 4 and waited.stdout.startswith(f'not started: {run}/logs/build-2.txt: resume refused')
+
+
+def test_wait_stops_on_a_step_no_one_launched(tmp_path):
+    (tmp_path / 'logs').mkdir()
+    result = subprocess.run(['sh', str(ROOT / 'skills/run/bin/wait.sh'), str(tmp_path), '30',
+                             str(tmp_path / 'logs/build-4.txt')], env=dict(os.environ, CPIPE_WAIT_GRACE='1'),
+                            text=True, capture_output=True, timeout=20)
+    assert result.returncode == 4 and 'no launch of it is recorded' in result.stdout

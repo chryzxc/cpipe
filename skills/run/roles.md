@@ -188,7 +188,9 @@ pages to learn the command line.
    branch). A later run finds the ids in the earlier run's log (its `## Roles` or the `session_id:` its role logs
    end with), writes them in its own run log, and gives the resumed session its new run dir in the brief, which
    holds only the new request and what changed since. With deliveries in parallel, each lane has its own sessions.
-   `sh <skill dir>/bin/step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> --resume <session id> [--reasoning <effort>]`
+   `sh <skill dir>/bin/step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> --resume last [--reasoning <effort>]`
+   (`last` is this run's newest session of that role and profile; never copy a session id by hand. An id from
+   another run is checked before the launch, and a mistyped one is refused without costing a round.)
    Before a resumed role works in this run, run `cost <run dir> <worktree> --start` (Facts): it adds missing
    baselines without replacing existing ones. The launcher records the profile and resume identity beside
    the session footer, so reporting does not guess ownership from a working directory.

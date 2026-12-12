@@ -20,6 +20,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py rounds <run dir>
   python3 cpipe.py hosted <run dir> <pr>
   python3 cpipe.py cap <run dir> <role>
+  python3 cpipe.py session <run dir> <role> <profile> <session id | last>
   python3 cpipe.py context <run dir> <worktree> [--base <ref>] [<file or symbol>]...
   python3 cpipe.py route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]
   python3 cpipe.py plan-check <run dir> [<worktree>]
@@ -1691,6 +1692,8 @@ def _check_retry(run, role, round_, task):
         number = archived.stem.rsplit('-', 1)[-1]
         if not number.isdecimal() or int(number) >= int(round_):
             continue
+        if archived.parent.name == 'logs' and _no_session(archived.with_name(f'{role}-{number}.txt')):
+            continue  # Hermes refused it before a session started: nothing was tried, so a retry repeats nothing
         try:
             old = _retry_keys(archived.read_text())
         except (OSError, ValueError):
@@ -1794,12 +1797,73 @@ def rounds(run_dir):
 
 
 def _launches(run_dir):
-    """[(mtime, round, role)] of every role launch so far, oldest first (logs/query-<role>-<n>.md)."""
+    """[(mtime, round, role)] of every role launch so far, oldest first (logs/query-<role>-<n>.md). A launch
+    Hermes refused before any session started (`_no_session`) did no work, so it is no round."""
     runs = []
     for q in (Path(run_dir) / "logs").glob("query-*-*.md"):
-        if m := re.fullmatch(r"query-(\w+)-(\d+)\.md", q.name):
+        if (m := re.fullmatch(r"query-(\w+)-(\d+)\.md", q.name)) and not _no_session(q.with_name(f"{m[1]}-{m[2]}.txt")):
             runs.append((q.stat().st_mtime, int(m[2]), m[1]))
     return sorted(runs)
+
+
+def _no_session(log):
+    """True when a role log shows Hermes refused the launch before any session started: a resume of a session id
+    it does not know, with no session_id footer. Such a launch is no round and no earlier attempt (step.sh)."""
+    try:
+        text = Path(log).read_text(errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r"^Session not found: ", text, re.M)) and not re.search(r"^session_id: \S", text, re.M)
+
+
+def session(run_dir, role, profile, ident):
+    """The session step.sh resumes: `last` is the newest session_id a <role> launch of <profile> in this run ended
+    with, so no one copies a long id by hand; an id given is checked against every Hermes session store first, so
+    a mistyped one is refused before it costs a round. Unreadable stores do not block the launch."""
+    logs = Path(run_dir) / "logs"
+    known = []  # (round, id) of this run's <role> sessions for <profile>
+    for log in logs.glob(f"{role}-*.txt"):
+        if not (m := re.fullmatch(rf"{re.escape(role)}-(\d+)\.txt", log.name)):
+            continue
+        try:
+            text = log.read_text(errors="replace")
+        except OSError:
+            continue
+        owners = re.findall(r"^cpipe_profile: (\S+)\s*$", text, re.M)
+        ids = re.findall(r"^session_id: (\S+)\s*$", text, re.M)
+        if ids and (not owners or owners[-1] == profile):
+            known.append((int(m[1]), ids[-1]))
+    known.sort()
+    if ident == "last":
+        if not known:
+            raise SystemExit(f"no earlier {role} session of {profile} in this run: pass the session id from the "
+                             "earlier run's log (its session_id: line), or start a new session")
+        return known[-1][1]
+    root, found, readable = hermes_root(), False, False
+    for store in [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]:
+        if not store.is_file():
+            continue
+        try:
+            db = sqlite3.connect(store.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+            try:
+                columns = {r[1] for r in db.execute("PRAGMA table_info(sessions)")}
+                where = "id = ? OR title = ?" if "title" in columns else "id = ?"
+                args = (ident, ident) if "title" in columns else (ident,)
+                found = db.execute(f"SELECT 1 FROM sessions WHERE {where} LIMIT 1", args).fetchone() is not None
+                readable = True
+            finally:
+                db.close()
+        except sqlite3.Error:
+            continue
+        if found:
+            return ident
+    if not readable:
+        return ident
+    import difflib
+    near = difflib.get_close_matches(ident, [i for _, i in known], n=1, cutoff=0.6)
+    hint = f"; did you mean {near[0]}? (`--resume last` takes this run's newest {role} session)" if near else \
+        f"; `--resume last` takes this run's newest {role} session"
+    raise SystemExit(f"resume session not found: {ident}{hint}")
 
 
 NOT_BIG = ("ROUTE: {} names no big signal, so no specialist session starts. Security, auth, permission or data "
@@ -2578,6 +2642,7 @@ ARGS = {
               "brief <run dir> <worktree> <role> <round> [--resume] [--bare]"),
     "rounds": (1, 1, {}, "rounds <run dir>"),
     "cap": (2, 2, {}, "cap <run dir> <role>"),
+    "session": (4, 4, {}, "session <run dir> <role> <profile> <session id | last>"),
     "context": (2, None, {"--base": True}, "context <run dir> <worktree> [--base <ref>] [<file or symbol>]..."),
     "route": (0, None, None, "route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]"),
     "note": (0, None, None, "note <run dir> [--step <text>] [--next <text>] [--wake <ids>|\"\"] [--log <line>]"),
@@ -2591,7 +2656,7 @@ ARGS = {
               "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only]"),
 }
 # Commands whose first argument is a run or batch directory that must already exist.
-NEEDS_DIR = {"compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "context",
+NEEDS_DIR = {"compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
              "route", "note", "plan-check", "cost", "lanes"}
 
 
@@ -2720,6 +2785,8 @@ def main(argv):
         if why := cap(args[0], args[1]):
             print(why)
             return 3
+    elif cmd == "session":
+        print(session(*args[:4]))
     elif cmd == "context":
         if len(args) < 2:
             raise SystemExit("context <run dir> <worktree> [--base <ref>] [<file or symbol>]...")

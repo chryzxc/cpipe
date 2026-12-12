@@ -5,9 +5,19 @@
 # that session compacted (`cpipe.py compacted`) and the run's round counts (`cpipe.py rounds`). A launch past a round
 # cap (`cpipe.py cap`) exits 3 with the reason and starts no session.
 # <who>: hermes -p <profile> chat, or the output of `cpipe.py chat`.
+# --resume last resumes this run's newest <role> session of that profile; a given id is checked first
+# (`cpipe.py session`), so a mistyped one is refused before it costs a round.
+# A refused launch writes its reason to logs/.refused-<role>-<round>, so wait.sh reports it instead of waiting for a
+# log that never comes.
+mark=
+note_refusal() { [ -n "$mark" ] && mkdir -p "${mark%/*}" 2>/dev/null && printf '%s\n' "$1" >"$mark"; }
+refuse() {  # <exit code> <reason>: no session starts and no round is recorded
+  echo "step.sh: $2" >&2; note_refusal "$2"; exit "$1"
+}
 usage() {  # a malformed launch fails here, before any session starts or log is written, and costs no model turn
   echo "step.sh: $1" >&2
-  echo "usage: step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> [--resume <id>] [--reasoning <effort>]" >&2
+  echo "usage: step.sh <run dir> <worktree> <role> <round> <run budget> <limit> <who> [--resume <id>|last] [--reasoning <effort>]" >&2
+  note_refusal "$1"
   exit 2
 }
 [ $# -ge 7 ] || usage "needs at least 7 arguments, got $#"
@@ -40,6 +50,7 @@ validate_options() {
   done
 }
 validate_options "$@"
+mark="$r/logs/.refused-$role-$n"  # a malformed call writes nothing; wait.sh's grace period catches it
 # --service-tier (this chat's speed, `cpipe.py chat <profile>`) goes to Hermes as HERMES_SERVICE_TIER, which a Hermes
 # without the option ignores, so the step still runs there at its profile's own speed
 for arg in "$@"; do
@@ -54,17 +65,33 @@ for arg in "$@"; do
   [ "$previous" = --resume ] && resume=$arg
   previous=$arg
 done
+if [ "$resume" != new ]; then  # resolve `last` and check a given id before anything is recorded
+  found=$(python3 "$(dirname "$0")/cpipe.py" session "$r" "$role" "$profile" "$resume" 2>&1) ||
+    refuse 2 "resume refused before a session started: $found"
+  previous=
+  for arg in "$@"; do
+    shift
+    if [ "$previous" = --resume ]; then set -- "$@" "$found"; else set -- "$@" "$arg"; fi
+    previous=$arg
+  done
+  resume=$found
+fi
 case $role in build) turns=150 ;; plan) turns=120 ;; *) turns=60 ;; esac
 log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs" || exit 2
 # The round caps hold over the whole run (`cpipe.py cap`): past one, the launch is refused before a session starts
-python3 "$(dirname "$0")/cpipe.py" cap "$r" "$role" >&2; capped=$?
-[ "$capped" -eq 0 ] || exit "$capped"
+why=$(python3 "$(dirname "$0")/cpipe.py" cap "$r" "$role"); capped=$?
+[ "$capped" -eq 0 ] || refuse "$capped" "$why"
+mark_this=$mark mark=  # a round already launched is not refused: its own launch still writes its log
 [ ! -e "$log" ] && [ ! -e "$q" ] || usage "round already recorded: $role-$n; reconcile the existing launch"
+mark=$mark_this
 candidate=$(mktemp "$r/logs/.query-$role-$n.XXXXXX") || exit 2
-trap 'rm -f "$candidate"' 0
-python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$candidate" || exit 2
+trap 'rm -f "$candidate" "$candidate.why"' 0
+python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$candidate" 2>"$candidate.why" ||
+  refuse 2 "brief refused: $(cat "$candidate.why")"
+mark=
 ln "$candidate" "$q" || usage "round already recorded or unavailable: $role-$n; reconcile the existing launch"
-rm -f "$candidate"
+mark=$mark_this
+rm -f "$candidate" "$candidate.why" "$mark"
 HERMES_SERVICE_TIER=${tier:-$HERMES_SERVICE_TIER} CPIPE_RUN="$r" CPIPE_STEP="$role" perl "$(dirname "$0")/limit.pl" "$limit" hermes "$@" -Q \
   --query-file "$q" --in "$w" $run --max-turns "$turns" >"$log" 2>&1
 status=$?
