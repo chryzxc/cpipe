@@ -104,7 +104,8 @@ yourself:
 8. **Reproduce** (bug and hotfix). Before planning, prove the cause: write the failing test in the worktree (the
    playbook's steps 1 to 3), run it, and record the RED output and the cause it proves. The plan
    is built on that cause, not a guess; a cause you cannot prove yet is a risk in the plan with the check that
-   will prove it.
+   will prove it. When the user asked for a draft pull request first or for incremental pushes, this
+   test is the draft's first commit: commit and push it, and open the draft now (`steps/publish.md`, Early draft).
 
 ## 4. Decide the open questions
 

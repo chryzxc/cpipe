@@ -45,17 +45,33 @@ checks are enforced by the hosting service, not inferred from its status rollup.
 
 ## Early draft (when asked)
 
-When the user asks for a draft pull request on the first commit, early or first, or for incremental commits
-pushed as the work goes, do not wait for this step. As
-soon as the first verify passes its completion gate (step 7), commit as above, push, and open the draft with the
-body above, its verification marked in progress. Then QA and the review go on as usual; each later round is a
-new commit pushed to the same branch. Here, the last commit is pushed and the body updated to the final state. A
-push or draft that fails early is noted and tried again here; it never holds the flow.
+When the user asks for a draft pull request first, early or on the first commit, or for incremental commits
+pushed as the work goes, the draft is the run's first deliverable, not a late one. Open it from the run's first
+change, before any build round or verify:
+- the failing test the plan reproduced (`steps/plan.md`, Reproduce) is that first change: commit only the files
+  the plan wrote (`git commit -- <paths>`, a `test(...)` message), push, and open the draft at once. A red test on a
+  draft is expected; the body says so;
+- with no reproduction, it is the first build round's files, committed as soon as its narrow tests pass, without
+  waiting for verify.
+Never an empty or placeholder commit.
 
-Asked later in the run, it opens at once when nothing runs in the worktree, otherwise as soon as what runs there
-ends (a build round once its verify passes), before the next thing starts. Never pause, stop or signal a running
-profile for it, and never park it on a command that was blocked: say when in the reply,
-`⏳ 11/11 Report · draft pull request after this round's verify · by <clock time>`, and open it then.
+The body is complete from the first push, with the sections above: the problem and the cause the plan proved, with
+its RED evidence; the planned changes as a checklist, ticked as each lands; the references the user gave (an
+earlier pull request it builds on, a finding); what the pushed head does and does not do yet; each check with its
+state. Every later push updates it so it matches the pushed head exactly. Never describe unpushed local work as
+part of the pull request: push it, then describe it.
+
+Incremental commits: each build or fix round is committed and pushed as soon as its narrow tests pass, one
+commit per round in the commit style, and the body updated; verify and review read the same tree, so they never
+wait for this. Here, the last commit is pushed and the body updated to the final state. A push or draft that fails
+early is noted and tried again at the next round; it never holds the flow.
+
+Asked later in the run, open it at once from what is already finished in the worktree: a finished step's files
+(the plan's test, a finished round) are committed by path even while a profile edits other files. Only when every
+change is in files a running round is still editing, open it the moment that round's narrow tests pass, not after
+its verify. Never pause, stop or signal a running profile for it, and never park it on a command that was blocked:
+say when in the reply, `⏳ 11/11 Report · draft pull request after this round's narrow tests · by <clock time>`,
+and open it then.
 
 ## Merge or mark ready (only when asked)
 

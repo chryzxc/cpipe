@@ -83,9 +83,11 @@ replies (`steps/design.md`, Design check). Wait for all of them, then fix everyt
 findings, QA failures, the design check's fixes), verify, and re-run only the QA items that failed together with
 the delta review.
 
-When the user asks for a draft pull request on the first commit, early or first, it opens right after the first
-verify passes its gate, and later rounds push to it (`steps/publish.md`, Early draft); step 11 finishes it. Asked
-later, it opens once nothing runs in the worktree, never by pausing a profile.
+When the user asks for a draft pull request first, early or on the first commit, it opens from the run's first
+change: the plan's failing test, or the first build round once its narrow tests pass, never after a verify. Each
+later round is committed and pushed as its narrow tests pass, and the body always matches the pushed head
+(`steps/publish.md`, Early draft); step 11 finishes it. Asked later, it opens at once from what is finished, never
+by pausing a profile.
 
 Every step is accounted for. A step that does not apply is skipped with a one-line reason and no profile.
 Steps 7 and 11 are always yours: the checks and the final word are never handed off. Steps one session does in

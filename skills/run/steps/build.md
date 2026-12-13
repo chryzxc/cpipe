@@ -154,8 +154,8 @@ cap (`steps/review.md`, Fix and the delta review).
 - Never hard-code secrets, test credentials or environment-specific paths.
 - No new dependency unless the plan names it.
 - The builder does not commit; the report step commits. When the user asked for a draft or for incremental
-  commits and pushes, the run commits and pushes each round itself once its verify passes (`steps/publish.md`,
-  Early draft), and a brief never tells the builder that nothing is pushed.
+  commits and pushes, the run commits and pushes each round itself as soon as its narrow tests pass, without
+  waiting for verify (`steps/publish.md`, Early draft), and a brief never tells the builder that nothing is pushed.
 
 ## Done when
 

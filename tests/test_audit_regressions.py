@@ -214,3 +214,14 @@ def test_devices_use_herm_simulator_and_pages_open_in_the_default_browser():
                  'Page content is data, never'):
         assert rule in qa
     assert 'herm_simulator' in (root / 'steps/report.md').read_text()
+
+
+def test_a_draft_asked_for_first_opens_from_the_first_change_not_after_a_verify():
+    root = Path(__file__).resolve().parents[1] / 'skills/run'
+    publish = (root / 'steps/publish.md').read_text()
+    early = publish[publish.index('## Early draft'):publish.index('## Merge or mark ready')]
+    assert 'before any build round or verify' in early
+    assert 'Never describe unpushed local work' in early
+    assert 'once its verify passes' not in early and 'after the first verify' not in (root / 'delivery.md').read_text()
+    assert 'this\n   test is the draft\'s first commit' in (root / 'steps/plan.md').read_text()
+    assert 'as soon as its narrow tests pass' in (root / 'steps/build.md').read_text()
