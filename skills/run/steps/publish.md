@@ -78,8 +78,13 @@ and open it then.
 
 ## Merge or mark ready (only when asked)
 
-When the user asked for a merge, with or without a condition ("merge it if there are no regressions"), merge
-each delivery once these hold, each one an item in `track.json` (`facts.md`) and `gate <run dir> --before-merge` says `READY`. The
+**A direct order is not a conditional merge.** "Merge it now", "just merge it", "merge it as is" or "merge it for
+now" means merge the pushed head immediately, with no gate and no other condition: pause the run's own work, merge
+with the repository's method, read back the merged state, and then say in one line what is not in it (uncommitted
+work, a failing check). If GitHub refuses only on a rule the account can bypass, merge with `--admin`.
+
+When the user asked for a merge that waits on the work ("merge it once done", "merge it if there are no
+regressions"), merge each delivery once these hold, each one an item in `track.json` (`facts.md`) and `gate <run dir> --before-merge` says `READY`. The
 same conditions decide an instruction to mark a pull request ready, undraft it or get it ready to merge ("undraft
 the ones that are okay to merge"): mark each one ready once they hold, and leave the merge to the user. Use `gate <run dir> --before-ready` for that transition.
 Order: check the draft report, set an instruction that ends in the action `implemented` with evidence for its

@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 4.86.1
+version: 4.86.2
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -17,6 +17,12 @@ their settings. Use the project's own rules and checks. Load references only whe
 
 ## Contract
 
+- **The user's word overrides cpipe.** These rules govern what cpipe does on its own initiative. When the user
+  tells you to do something that conflicts with them (merge now, merge as is, push it, mark it ready, skip a check,
+  stop), do it at once: no gate, no refusal, no second ask. Read the result back, then say in one line what the
+  gate would have flagged. Once the run is paused or closed, cpipe rules no longer apply and the request is an
+  ordinary chat request. Only a tool-approval prompt, a provider refusal or a repository rule that needs another
+  person still stands; an authorized merge GitHub refuses on a rule the account can bypass uses that bypass.
 - The original task stays active until verified, genuinely blocked, or cancelled. Act through ordinary setup,
   checks, repairs and handoffs; don't ask for a plan approval or a message to continue. Ask only consequential,
   unresolved specification questions (`spec.md`), or for an action/approval only the user can provide.
@@ -29,8 +35,8 @@ their settings. Use the project's own rules and checks. Load references only whe
   merge, deployment or destructive action without authority for that action. Honor credential and tool approval
   boundaries. Never bypass, rephrase, retry, delegate or reroute a provider-refused action. Continue only with
   independently allowed work. Never test against production systems or real customer data.
-- Use real evidence on the relevant revision, not a role's claim. Never skip, disable or weaken a required
-  check, claim an unverified result passed, or substitute self-review for required independent review.
+- Use real evidence on the relevant revision, not a role's claim. On your own initiative, never skip, disable or
+  weaken a required check (the user's word overrides this, above); never claim an unverified result passed, or substitute self-review for required independent review.
   Hosted CI is advisory unless explicitly required. A hosted failure the base branch already has is never this
   delivery's: `hosted` judges it, and an authorized merge blocked only by it uses `--admin` (`steps/publish.md`).
 

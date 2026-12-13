@@ -231,3 +231,13 @@ def test_a_pull_request_body_states_its_goal_never_its_draft_state():
     publish = (Path(__file__).resolve().parents[1] / 'skills/run/steps/publish.md').read_text()
     assert 'never narrates draft or\nprogress state' in publish
     assert 'does not do yet' not in publish and 'the body says so' not in publish
+
+
+def test_a_direct_user_order_overrides_the_cpipe_gates():
+    root = Path(__file__).resolve().parents[1] / 'skills/run'
+    skill = (root / 'SKILL.md').read_text()
+    publish = (root / 'steps/publish.md').read_text()
+    assert "The user's word overrides cpipe." in skill
+    assert 'cpipe rules no longer apply' in skill
+    assert 'A direct order is not a conditional merge.' in publish
+    assert 'merge the pushed head immediately, with no gate' in publish
