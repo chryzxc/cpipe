@@ -21,6 +21,10 @@ Only if the user asked for one in this task: push the branch and open a **draft*
 base, one per delivery (`delivery.md`, One issue, one delivery). Title in the commit style. Body: any verified GitHub
 issue it resolves in the project's linking style (`Closes #123`), what changed and why, how it was verified (each check with its state),
 anything not run here and how to check it, open findings. No local paths, internal tool names or chat details.
+Write it for the pull request's goal, the same whether draft or ready: open with the problem it solves and the
+change it makes, stated directly. The draft flag already says it is not ready, so the body never narrates draft or
+progress state ("this draft", "current status", "in progress", "not yet pushed", "preliminary", "outstanding",
+"remaining work"). Marking it ready never needs a rewrite.
 Never merge, mark ready or request reviewers unless asked. If the push or the pull request fails, report the
 error and the exact command to retry; the work stays committed locally.
 
@@ -49,17 +53,16 @@ When the user asks for a draft pull request first, early or on the first commit,
 pushed as the work goes, the draft is the run's first deliverable, not a late one. Open it from the run's first
 change, before any build round or verify:
 - the failing test the plan reproduced (`steps/plan.md`, Reproduce) is that first change: commit only the files
-  the plan wrote (`git commit -- <paths>`, a `test(...)` message), push, and open the draft at once. A red test on a
-  draft is expected; the body says so;
+  the plan wrote (`git commit -- <paths>`, a `test(...)` message), push, and open the draft at once;
 - with no reproduction, it is the first build round's files, committed as soon as its narrow tests pass, without
   waiting for verify.
 Never an empty or placeholder commit.
 
-The body is complete from the first push, with the sections above: the problem and the cause the plan proved, with
-its RED evidence; the planned changes as a checklist, ticked as each lands; the references the user gave (an
-earlier pull request it builds on, a finding); what the pushed head does and does not do yet; each check with its
-state. Every later push updates it so it matches the pushed head exactly. Never describe unpushed local work as
-part of the pull request: push it, then describe it.
+The body is complete from the first push, with the sections above, written for the goal (Pull request): the
+problem and the cause the plan proved, with its RED evidence; the change the pull request makes; the references the
+user gave (an earlier pull request it builds on, a finding). Verification lists only checks observed on the pushed
+head; a check on local work waits until that work is pushed, and an unrun check is left out rather than listed as
+pending. Every later push refreshes the body so it matches the pushed head.
 
 Incremental commits: each build or fix round is committed and pushed as soon as its narrow tests pass, one
 commit per round in the commit style, and the body updated; verify and review read the same tree, so they never

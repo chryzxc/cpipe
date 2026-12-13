@@ -221,7 +221,13 @@ def test_a_draft_asked_for_first_opens_from_the_first_change_not_after_a_verify(
     publish = (root / 'steps/publish.md').read_text()
     early = publish[publish.index('## Early draft'):publish.index('## Merge or mark ready')]
     assert 'before any build round or verify' in early
-    assert 'Never describe unpushed local work' in early
+    assert 'observed on the pushed\nhead' in early
     assert 'once its verify passes' not in early and 'after the first verify' not in (root / 'delivery.md').read_text()
     assert 'this\n   test is the draft\'s first commit' in (root / 'steps/plan.md').read_text()
     assert 'as soon as its narrow tests pass' in (root / 'steps/build.md').read_text()
+
+
+def test_a_pull_request_body_states_its_goal_never_its_draft_state():
+    publish = (Path(__file__).resolve().parents[1] / 'skills/run/steps/publish.md').read_text()
+    assert 'never narrates draft or\nprogress state' in publish
+    assert 'does not do yet' not in publish and 'the body says so' not in publish
