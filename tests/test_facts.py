@@ -1500,3 +1500,17 @@ def test_a_launch_hermes_refused_is_no_round_and_no_earlier_attempt(tmp_path):
     (logs / 'build-2.txt').write_text('Session not found: local-typo\nUse a session ID from a previous CLI run.\nexit 1\n')
     assert [r[1:] for r in mod._launches(tmp_path)] == [(1, 'build')]
     assert mod._no_session(logs / 'build-2.txt') and not mod._no_session(logs / 'build-1.txt')
+
+
+def test_the_same_failure_matches_across_trees_despite_clock_values_and_file_named_tests(tmp_path):
+    def report(root, when):
+        xml = tmp_path / f'{root.name}.xml'
+        xml.write_text(f'''<testsuites><testsuite name="s">
+<testcase classname="test" name="{root}/server/a.test.js"><failure message="boom">at {root}/server/a.test.js:1</failure></testcase>
+<testcase classname="test" name="date"><failure message="x">expected 200, got 503 {{"date":"{when}"}} at 2026-12-12T17:11:08.123Z</failure></testcase>
+</testsuite></testsuites>''')
+        return facts._junit([xml], root)
+    base, head = tmp_path / 'base', tmp_path / 'head'
+    old, new = report(base, 'Sat, 12 Dec 2026 17:11:08 GMT'), report(head, 'Sat, 12 Dec 2026 17:10:57 GMT')
+    assert old['failed'] == new['failed'] == {'test::server/a.test.js', 'test::date'}
+    assert old['diagnostics'] == new['diagnostics']

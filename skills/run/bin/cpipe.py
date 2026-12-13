@@ -128,9 +128,23 @@ def _rel(path, root):
         return path
 
 
+# Clock values a failure message carries (an HTTP Date header, a logged timestamp) differ on every run, so the
+# same failure on the base and the delivery would otherwise never match.
+VOLATILE = re.compile(r"\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT\b"
+                      r"|\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b")
+
+
+def _unrooted(text, root):
+    """Text with the checked tree's own folder removed: the base and delivery trees live in different folders."""
+    text = str(text or '')
+    for prefix in {str(Path(root).resolve()) + '/', str(Path(root).absolute()) + '/'}:
+        text = text.replace(prefix, '')
+    return text
+
+
 def _signature(out, name, detail, root):
     if detail and detail.strip():
-        normalized = ' '.join(detail.replace(str(Path(root).resolve()) + '/', '').split())
+        normalized = ' '.join(VOLATILE.sub('<time>', _unrooted(detail, root)).split())
         out.setdefault('diagnostics', {}).setdefault(name, set()).add(hashlib.sha256(normalized.encode()).hexdigest())
 
 
@@ -139,7 +153,7 @@ def _junit(files, root):
     for f in files:
         for case in ET.parse(f).iter("testcase"):
             where = _rel(case.get("file") or case.get("classname") or "", root)
-            name = f"{where}::{case.get('name', '')}"
+            name = f"{where}::{_unrooted(case.get('name', ''), root)}"  # node names a failed file by its path
             kids = {child.tag for child in case}
             state = ("failed" if kids & {"failure", "error"} else "skipped" if "skipped" in kids else "passed")
             out[state].add(name)
@@ -162,7 +176,7 @@ def _jest(files, root):
             where = _rel(suite.get("name") or suite.get("testFilePath"), root)
             tests = suite.get("assertionResults") or suite.get("testResults") or []
             for t in tests:
-                name = f"{where}::{' '.join([*t.get('ancestorTitles', []), t.get('title', '')]).strip()}"
+                name = f"{where}::{_unrooted(' '.join([*t.get('ancestorTitles', []), t.get('title', '')]).strip(), root)}"
                 status = t.get("status")
                 if status == 'failed':
                     _signature(out, name, '\n'.join(t.get('failureMessages') or []), root)
