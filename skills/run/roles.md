@@ -236,7 +236,9 @@ The checks decide, not a reply, and with a build profile you check without readi
 First separate an explicit provider safety refusal from a timeout or launch error, even if the role command
 exited successfully. A local tool approval prompt, a denied or timed-out approval, or a command the host blocked
 is not a provider refusal: it is a technical failure. Resume the same session with a delta brief that uses the
-project's own commands instead of the blocked one (no inline scripts), or do that step in this chat.
+project's own commands instead of the blocked one (no inline scripts), or do that step in this chat. A command the
+guard calls too long or complex is split into short commands, or the probe becomes a test file in the worktree run
+by the project's runner; a worker writing "the guard refused …" or "approval needed" is reporting this kind of block.
 For a provider refusal, record the refused action and affected criterion as unverified. Never resend it with a
 shorter brief, resume it in a different session, or hand it to another profile, model or tool. Continue only
 work independent of the refusal. If only the refusal and its dependent steps remain, use the saved pause in

@@ -11,7 +11,9 @@ Use the current gate to choose the next permitted action; preserve evidence for 
 refusal is not an invitation to switch models or routes for the refused action. Finish independent permitted
 items first, then identify any remaining blocked criterion precisely. When only a provider-refused action and
 its dependent steps remain, keep a separate `Blocker: provider-refused` field under `## Current`
-in `now.md`, even when updating the handoff prose. Look for independently permitted outcomes (for example, verify unaffected behavior locally or prepare a handoff from already collected evidence). Do not treat provider enrollment as necessary for those outcomes. Reconcile outstanding checklist IDs against their evidence: finish independent work, record the dependency for each blocked item, then report the blocker once. Do not schedule another attempt at the refused action. New independent work or new admissible
+in `now.md`, even when updating the handoff prose, with a `Refusal evidence: <role log>` line naming the log that shows
+the provider's own refusal. A worker reporting that "the guard refused" a command, an approval prompt or any `BLOCKED:` host
+message is not that evidence: cpipe rejects such a blocker and the run goes on. Look for independently permitted outcomes (for example, verify unaffected behavior locally or prepare a handoff from already collected evidence). Do not treat provider enrollment as necessary for those outcomes. Reconcile outstanding checklist IDs against their evidence: finish independent work, record the dependency for each blocked item, then report the blocker once. Do not schedule another attempt at the refused action. New independent work or new admissible
 evidence can replace this current checkpoint; the pause itself never satisfies a checklist item. Never close it on a recap.
 
 When the user says "continue" (or `--continue`), a notification arrives mid-run, or the chat restarted mid-run: read `now.md`, run

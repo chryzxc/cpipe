@@ -360,6 +360,13 @@ def _steering(user_message=None, session_id="", **_):
     return {"context": STEERING} if _pending(session_id) else None
 
 
+REFUSAL_REJECTED = ("[cpipe] `now.md` records `Blocker: provider-refused`, but {reason}. That is not a provider "
+                    "refusal, so the run goes on (roles.md, When a role fails). Remove the blocker from `## Current`. "
+                    "For a command the guard found too long or complex, split it into short commands or add the probe "
+                    "as a test file in the worktree and run it with the project's own runner; for an approval prompt, "
+                    "follow recovery.md, Limits. Then do the next item.\n")
+
+
 UNFINISHED = ("[cpipe] The run's gate still has work, so this turn cannot end here: {verdict}\n"
               "A turn ends only on a ⏳ wait line or the report; a ❓ question goes with the next tool call; a choice between fixes is never the user's while the "
               "gate has work (recovery.md, Limits). Do the next item now, and finish the goal.")
@@ -436,20 +443,58 @@ def _verdict(session_id):
         return ""
 
 
-def _provider_pause(run):
-    """Use the saved current blocker, not the wording of a subsequent reply."""
+# A host approval or command guard block reads like a refusal ("the guard refused …") but is a technical
+# failure the run recovers from (roles.md, When a role fails). It never proves a provider refusal.
+HOST_BLOCK = re.compile(r"BLOCKED:|approval guard|\bguard (?:refused|blocked|rejected)|only a human may approve|"
+                        r"pending approval|approval (?:needed|required|prompt|denied|timed out)|needs? approval|"
+                        r"too long or complex", re.I)
+REFUSAL_CLAIM = re.compile(r'^Blocker: provider-refused[ \t]*$', re.M)
+REFUSAL_LINE = re.compile(r'\s*(?:Paused|Blocked):[ \t]*(?:the )?(?:model )?provider (?:refused|declined)\b', re.I)
+REFUSAL_EVIDENCE = re.compile(r'^Refusal evidence:[ \t]*(\S.*?)[ \t]*$', re.M)
+
+
+def _refusal_claim(run):
+    """(claimed, reason it is not accepted). A saved provider refusal stops the run's wakes, so it needs the
+    role log that shows the provider's refusal; a claim without it, or whose log shows a host block, is rejected."""
     if not run:
-        return False
+        return False, ""
     try:
         checkpoint = (run / 'now.md').read_text()
     except OSError:
-        return False
+        return False, ""
     current = re.search(r'^## Current(?: step)?[ \t]*\n(.*?)(?=^#{1,2} |\Z)', checkpoint, re.I | re.M | re.S)
     if not current:
-        return False
+        return False, ""
     body = current.group(1)
-    return bool(re.search(r'^Blocker: provider-refused[ \t]*$', body, re.M)
-                or re.match(r'\s*(?:Paused|Blocked):[ \t]*(?:the )?(?:model )?provider (?:refused|declined)\b', body, re.I))
+    if not (REFUSAL_CLAIM.search(body) or REFUSAL_LINE.match(body)):
+        return False, ""
+    cited = REFUSAL_EVIDENCE.search(body)
+    if not cited:
+        return True, "it names no `Refusal evidence:` role log"
+    path = Path(cited.group(1).strip('`"\''))
+    path = path if path.is_absolute() else run / path
+    try:
+        log = path.read_text(errors="replace")
+    except OSError:
+        return True, f"its evidence {cited.group(1)} cannot be read"
+    if not log.strip():
+        return True, f"its evidence {cited.group(1)} is empty"
+    block = HOST_BLOCK.search(log)
+    if block:
+        return True, (f"its evidence {cited.group(1)} shows a host approval or command-guard block "
+                      f"(\"{block.group(0)}\"), which is a technical failure, not a provider refusal")
+    return True, ""
+
+
+def _provider_pause(run):
+    """Use the saved current blocker, not the wording of a subsequent reply, and only when its evidence holds."""
+    claimed, rejected = _refusal_claim(run)
+    return claimed and not rejected
+
+
+def _refusal_rejected(run):
+    claimed, rejected = _refusal_claim(run)
+    return REFUSAL_REJECTED.format(reason=rejected) if claimed and rejected else ""
 
 
 def _unfinished(session_id="", final_response="", **_):
@@ -472,7 +517,7 @@ def _unfinished(session_id="", final_response="", **_):
         verdict = _gate(run, session_id)
         if not verdict.startswith("FIX"):
             return None
-        return {"action": "continue", "message": UNFINISHED.format(verdict=_short(verdict, 1500))}
+        return {"action": "continue", "message": _refusal_rejected(run) + UNFINISHED.format(verdict=_short(verdict, 1500))}
     except Exception:  # a hook never breaks a session
         return None
 
@@ -664,7 +709,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                 return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
             return  # the ordinary turn already saw the gate; preserve its answer
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
-        accepted = _queue(ctx, session_id, WATCH.format(verdict=_short(verdict, 1500), ask=hint))
+        accepted = _queue(ctx, session_id, _refusal_rejected(run) + WATCH.format(verdict=_short(verdict, 1500), ask=hint))
         if not accepted:
             logger.warning("cpipe completion watcher could not queue the next turn")
             return "cpipe could not queue its next turn in Hermes. The run is still open."

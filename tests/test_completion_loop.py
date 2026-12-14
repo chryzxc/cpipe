@@ -36,6 +36,7 @@ def run(tmp_path, monkeypatch):
     facts.track(path, 'add', ['verify', 'Keep the saved value'])
     facts.track(path, 'add', ['qa', 'Capture the requested screenshots'])
     facts.active(path)
+    (path / 'refusal.txt').write_text('I can\'t help with creating accounts on that service.\n')
     return path, facts
 
 
@@ -149,7 +150,7 @@ def test_saved_provider_blocker_ends_wakes_without_completing_run(run):
     chat = Chat()
     plugin.register(chat)
     reply = 'Current-base verification remains unverified after the provider refusal.'
-    (path / 'now.md').write_text('## Current\nPaused: provider refused account-creation verification; no rerouting.\n')
+    (path / 'now.md').write_text('## Current\nPaused: provider refused account-creation verification; no rerouting.\nRefusal evidence: refusal.txt\n')
     assert plugin._unfinished(session_id='owner', final_response=reply) is None
     chat.accept = False
     assert 'could not queue' in chat.turn('busy', reply, 'Continue')
@@ -160,7 +161,7 @@ def test_saved_provider_blocker_ends_wakes_without_completing_run(run):
     assert chat.turn('unchanged', 'That item is still blocked.', first) == 'That item is still blocked.'
     assert not chat.queued and facts.gate(path).startswith('FIX:')
     # Updating the human-readable handoff must not turn a refusal into a retry.
-    (path / 'now.md').write_text('## Current step\nWaiting for handoff.\nBlocker: provider-refused\n')
+    (path / 'now.md').write_text('## Current step\nWaiting for handoff.\nBlocker: provider-refused\nRefusal evidence: refusal.txt\n')
     assert chat.turn('handoff', reply, 'Continue') == reply
     assert not chat.queued
     facts.track(path, 'set', ['qa-1', 'done', 'Independent screenshot reviewed'])
@@ -168,7 +169,7 @@ def test_saved_provider_blocker_ends_wakes_without_completing_run(run):
     assert 'qa-1' not in chat.queued.pop()
     assert chat.turn('stop-loop', reply, 'Continue') == reply
     assert 'verify-1' in facts.gate(path) and not chat.queued
-    (path / 'now.md').write_text('## Current\nRun the independent checks.\n## History\nBlocker: provider-refused\nPaused: provider refused an earlier action.\n')
+    (path / 'now.md').write_text('## Current\nRun the independent checks.\n## History\nBlocker: provider-refused\nRefusal evidence: refusal.txt\nPaused: provider refused an earlier action.\n')
     assert 'continuing' in chat.turn('active', reply, 'Continue')
 
 
@@ -176,7 +177,7 @@ def test_new_independent_requirement_wakes_open_run_without_another_user_turn(ru
     path, facts = run
     chat = Chat()
     plugin.register(chat)
-    (path / 'now.md').write_text('## Current\nBlocker: provider-refused\n')
+    (path / 'now.md').write_text('## Current\nBlocker: provider-refused\nRefusal evidence: refusal.txt\n')
     # A checkpoint written by the previous release had already checked both open IDs.
     (path / 'watch-independent.json').write_text(json.dumps(['qa-1', 'verify-1']))
     review = facts.track(path, 'add', ['review', 'Review the finished diff independently'])
@@ -203,7 +204,7 @@ def test_checklist_repair_gets_a_turn_even_when_refusal_and_open_ids_are_unchang
     chat = Chat()
     plugin.register(chat)
     (path / 'now.md').write_text('## Instructions\n- [ ] Save the approved screenshots.\n\n'
-                                 '## Current\nBlocker: provider-refused\n')
+                                 '## Current\nBlocker: provider-refused\nRefusal evidence: refusal.txt\n')
     (path / 'watch-independent.json').write_text(json.dumps({'seen': ['qa-1', 'verify-1'], 'settled': []}))
     assert 'instruction not on the checklist' in facts.gate(path)
     chat.turn('recovery', 'The run is blocked.', '[cpipe watcher] Automatic continuation.')
@@ -218,7 +219,7 @@ def test_local_evidence_repair_continues_on_results_without_manual_steering(run)
     path, facts = run
     chat = Chat()
     plugin.register(chat)
-    (path / 'now.md').write_text('## Current\nBlocker: provider-refused\n')
+    (path / 'now.md').write_text('## Current\nBlocker: provider-refused\nRefusal evidence: refusal.txt\n')
     (path / 'watch-independent.json').write_text(json.dumps({'seen': ['qa-1', 'verify-1'], 'settled': []}))
     results = path / 'results'
     fresh = (results / 'check.head.json').read_text()
@@ -328,3 +329,26 @@ def test_finish_all_phrasings():
         assert plugin._finish_all(said), said
     for said in ('[cpipe watcher] finish all', 'what is left?', 'stop', 'The missing proof is still yours to obtain.'):
         assert not plugin._finish_all(said), said
+
+
+def test_a_guard_block_reported_as_a_refusal_does_not_stop_the_run(run):
+    path, facts = run
+    chat = Chat()
+    plugin.register(chat)
+    (path / 'qa.txt').write_text('Approval needed by coordinator: the guard refused `check.sh 100 node -` with the '
+                                 'probe on stdin. BLOCKED: this command is too long or complex for the approval guard.\n')
+    reply = 'Required independent verification is blocked by a provider refusal.'
+    for current in ('## Current\nBlocker: provider-refused\nRefusal evidence: qa.txt\n',
+                    '## Current\nBlocker: provider-refused\n',
+                    '## Current\nBlocker: provider-refused\nRefusal evidence: missing.txt\n'):
+        (path / 'now.md').write_text(current)
+        assert not plugin._provider_pause(path)
+        follow = plugin._unfinished(session_id='owner', final_response=reply)
+        assert follow and follow['action'] == 'continue'
+        assert 'not a provider refusal' in follow['message'] and 'split it into short commands' in follow['message']
+    (path / 'now.md').write_text('## Current\nBlocker: provider-refused\nRefusal evidence: qa.txt\n')
+    automatic = chat.turn('guard', reply, '[cpipe watcher] Automatic continuation.')
+    queued = chat.queued.pop()
+    assert 'not a provider refusal' in queued and 'never retry it' not in queued
+    (path / 'now.md').write_text('## Current\nBlocker: provider-refused\nRefusal evidence: refusal.txt\n')
+    assert plugin._provider_pause(path) and plugin._unfinished(session_id='owner', final_response=reply) is None
