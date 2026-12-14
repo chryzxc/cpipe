@@ -969,12 +969,88 @@ def test_review_cap_ends_the_review_loop_instead_of_reopening_coverage(tmp_path)
     for n in range(1, 3):
         (logs / f'query-review-{n}.md').write_text('Prior slice')
     line = facts.rounds(tmp_path)
-    assert 'review 2' in line and 'step.sh refuses another' in line and 'Changed after review' in line
+    assert 'review 2' in line and 'step.sh refuses another' in line and 'Every change is reviewed' in line
     assert 'remains open' not in line
     refusal = facts.cap(tmp_path, 'review')
     assert refusal.startswith('CAP: review has run 2 times') and 'in this chat' in refusal
+    assert 'delta review of exactly its diff' in refusal
     assert 'another round number or profile' in refusal
     assert facts.cap(tmp_path, 'security') == '' and facts.cap(tmp_path, 'qa') == ''
+
+
+def _git(tree, *args):
+    return subprocess.run(['git', '-C', str(tree), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _reviewed_run(tmp_path, reviews):
+    """A worktree with one commit, and a run dir whose <reviews> review rounds each looked at that commit."""
+    tree, run = tmp_path / 'wt', tmp_path / 'run'
+    tree.mkdir()
+    (run / 'logs').mkdir(parents=True)
+    _git(tree, 'init', '-q')
+    _git(tree, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base')
+    (tree / 'app.js').write_text('one\n')
+    _git(tree, 'add', '.')
+    _git(tree, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'fix: reviewed')
+    head = _git(tree, 'rev-parse', 'HEAD')
+    for n in range(1, reviews + 1):
+        (run / 'logs' / f'query-review-{n}.md').write_text('x')
+        (run / 'logs' / f'review-{n}.txt').write_text(f'session_id: s{n}\ncpipe_head: {head}\nexit 0\n')
+    return tree, run
+
+
+def _commit(tree, name, text):
+    (tree / name).parent.mkdir(parents=True, exist_ok=True)
+    (tree / name).write_text(text)
+    _git(tree, 'add', '.')
+    _git(tree, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', f'fix: {name}')
+
+
+def test_code_committed_after_the_last_review_is_reviewed_past_the_cap(tmp_path):
+    """A Linux run's last commit landed after its second, capped review and went into the PR unreviewed; a review
+    asked for later found the regression it brought. Unreviewed code reopens a delta review and blocks the gate."""
+    tree, run = _reviewed_run(tmp_path, 2)
+    assert facts.unreviewed(run, tree) is None
+    assert facts.cap(run, 'review', tree).startswith('CAP: review has run 2 times')  # nothing new: no round
+    _commit(tree, 'docs/notes.md', 'docs only\n')
+    assert facts.unreviewed(run, tree) is None  # docs are exempt
+    _commit(tree, 'server/config.js', 'optional in production\n')
+    reviewed, files = facts.unreviewed(run, tree)
+    assert files == ['server/config.js'] and len(reviewed) == 40
+    assert facts.cap(run, 'review', tree) == ''  # past the cap, the delta review is allowed
+    (tree / 'app.js').write_text('uncommitted edit\n')
+    assert facts.unreviewed(run, tree)[1] == ['app.js', 'server/config.js']
+
+
+def test_gate_blocks_on_code_changed_after_the_last_review(tmp_path, monkeypatch):
+    tree, run = _reviewed_run(tmp_path, 2)
+    monkeypatch.setattr(facts, '_run_worktree', lambda run_dir: tree)
+    _commit(tree, 'server/config.js', 'x\n')
+    assert 'UNREVIEWED: code changed after the last review' in facts.gate(run)
+    head = _git(tree, 'rev-parse', 'HEAD')
+    (run / 'logs' / 'query-review-3.md').write_text('x')
+    (run / 'logs' / 'review-3.txt').write_text(f'session_id: s3\ncpipe_head: {head}\nexit 0\n')
+    assert 'UNREVIEWED' not in facts.gate(run)
+
+
+def test_review_limit_asks_instead_of_shipping_unreviewed_code(tmp_path):
+    tree, run = _reviewed_run(tmp_path, facts.REVIEW_LIMIT)
+    _commit(tree, 'server/a.js', 'x\n')
+    refusal = facts.cap(run, 'review', tree)
+    assert refusal.startswith('CAP: 5 reviews and code still changed') and 'never' not in refusal
+    assert 'Do not report, mark ready or merge it unreviewed' in refusal
+
+
+def test_a_run_from_before_the_head_footer_uses_the_review_launch_time(tmp_path, monkeypatch):
+    tree, run = _reviewed_run(tmp_path, 2)
+    for n in (1, 2):
+        (run / 'logs' / f'review-{n}.txt').write_text(f'session_id: s{n}\nexit 0\n')
+        os.utime(run / 'logs' / f'query-review-{n}.md', (time.time() + 30, time.time() + 30))  # after the commit
+    assert facts.unreviewed(run, tree) is None
+    later = f'@{int(time.time()) + 120} +0000'  # committed after the last review launched
+    monkeypatch.setenv('GIT_COMMITTER_DATE', later)
+    _commit(tree, 'server/late.js', 'x\n')
+    assert facts.unreviewed(run, tree)[1] == ['server/late.js']
 
 
 def test_cap_refuses_a_fourth_plan_and_rounds_past_twice_the_speed_budget(tmp_path):

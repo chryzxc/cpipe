@@ -144,12 +144,18 @@ after the base moved (an update onto it, a merge from it), read what the base no
 calling anything a regression. Behavior the base already has is not one; a test this change added that expects
 otherwise is wrong, so fix the test to the base's behavior and say so in the report.
 
-After the delta review, rerun only affected checks. A later behavioral edit (a fix of the delta's findings,
-conflict resolution, cleanup) is proven by its focused check and affected QA and listed under Changed after review
-in the report (files and why), with no further review round; a security-sensitive edit returns once to the security
-reviewer while security is under its cap. Record which revision each result covers.
+After the delta review, rerun only affected checks. Record which revision each result covers.
 
-**The loop ends at the cap.** Every delta review counts against the review cap, and `step.sh` refuses a review
+**Every change is reviewed.** No code reaches a report, a ready PR or a merge that a reviewer has not seen. A
+later code edit (a fix of the delta's findings, conflict resolution, cleanup, a fix after QA) gets its own delta
+review of exactly the diff since the last reviewed commit, with its focused check and affected QA; a
+security-sensitive edit also returns once to the security reviewer while security is under its cap. The review cap
+bounds full rounds, never these: `step.sh` allows a delta review of unreviewed code past the cap, and `gate` refuses
+to pass while code changed after the last review (`UNREVIEWED`). Each round's log ends with `cpipe_head:`, the
+commit it looked at. Edits that only touch docs are exempt. Past five reviews with code still unreviewed, revert
+those edits to the reviewed commit or ask the user for another round with your advice; never ship them unreviewed.
+
+**Every change is reviewed.** Every delta review counts against the review cap, and `step.sh` refuses a review
 past it (`cpipe.py cap`). Once it is reached, fix the remaining **act** findings in this chat, prove each with its focused check, and stop handing
 off; a later finding is **act** only when it is a regression of this change or the goal is still unmet, and
 everything else goes to the report as a follow-up. A fresh round for the same finding is not progress.

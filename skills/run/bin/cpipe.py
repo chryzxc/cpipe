@@ -933,6 +933,10 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
             pass
         fix.append(f'{record.stem}: run pr-proof on the final published body, screenshots and QA')
     fix += _check_issues(d, run_dir, items, require_checks=not inspection)
+    if not inspection and (left := unreviewed(run_dir)):
+        fix.append(f"UNREVIEWED: code changed after the last review ({left[0][:9]}..HEAD: {', '.join(left[1][:8])}"
+                   f"{' …' if len(left[1]) > 8 else ''}); launch a delta review of exactly that diff before reporting, "
+                   "marking ready or merging (steps/review.md, Every change is reviewed)")
     action = before_ready or before_merge
     if action and not fix and not proofs:
         fix.append('capture pr-proof for the final PR head and base')
@@ -1765,6 +1769,43 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
 
 REPLANS = 2  # recovery.md, Looping: a third re-plan is a loop, not a new approach
 ROUND_CAPS = {"build": 3, "review": 2, "security": 3}  # recovery.md, Rounds: build since the last plan or review, the rest per run
+REVIEW_LIMIT = 5  # steps/review.md, Every change is reviewed: delta reviews of unreviewed code past the cap, then ask
+UNREVIEWED_EXEMPT = re.compile(r"(^|/)(docs?|\.github)/|\.(md|mdx|txt|rst)$|(^|/)(CHANGELOG|LICENSE)[^/]*$", re.I)
+
+
+def _run_worktree(run_dir):
+    """The worktree a run dir under <repo>/.git/worktrees/<name>/cpipe belongs to, or None."""
+    gitdir = _read(Path(run_dir).parent / "gitdir")
+    return Path(gitdir.strip()).parent if gitdir and gitdir.strip() else None
+
+
+def _reviewed_head(run_dir, tree):
+    """The commit the newest review round that started a session looked at: its `cpipe_head:` footer (step.sh), or
+    for a run from before the footer, the newest commit made before that review launched."""
+    runs = [(t, n) for t, n, role in _launches(run_dir) if role == "review"]
+    if not runs:
+        return None
+    t, n = runs[-1]
+    text = _read(Path(run_dir) / "logs" / f"review-{n}.txt") or ""
+    if heads := re.findall(r"^cpipe_head: ([0-9a-f]{7,40})\s*$", text, re.M):
+        return heads[-1]
+    return _git_out(tree, "rev-list", "-1", f"--before={int(t)}", "HEAD") or None
+
+
+def unreviewed(run_dir, tree=None):
+    """(reviewed commit, [files]) with code changed since the newest review round, or None when nothing is: no
+    review yet (the first review is its own gate), docs-only edits, or an unreadable worktree."""
+    tree = tree or _run_worktree(run_dir)
+    if not tree or not Path(tree).is_dir():
+        return None
+    reviewed = _reviewed_head(run_dir, tree)
+    head = _git_out(tree, "rev-parse", "HEAD")
+    if not reviewed or not head or head.startswith(reviewed) or reviewed.startswith(head):
+        return None
+    changed = _git_out(tree, "diff", "--name-only", reviewed, "HEAD").splitlines()
+    dirty = _git_out(tree, "diff", "--name-only", "HEAD").splitlines()  # edits not committed yet
+    files = sorted({f for f in changed + dirty if f and not UNREVIEWED_EXEMPT.search(f)})
+    return (reviewed, files) if files else None
 SPEED_LAUNCHES = 10  # recovery.md, Speed budget: role launches in a whole run
 SPEED_MINUTES = 90  # recovery.md, Speed budget: from the first role launch to the latest
 
@@ -1804,9 +1845,9 @@ def rounds(run_dir):
     if full:
         line += " Repeated-attempt limits (recovery.md): " + "; ".join(full) + "."
     if any(count[role] >= ROUND_CAPS[role] for role in ("review", "security")):
-        line += (" The review gate is met by the reviews that ran: step.sh refuses another. Fix what is left in this "
-                 "chat, prove each edit with its focused check, and list edits made after the last review under "
-                 "Changed after review in the report (steps/review.md, The loop ends at the cap).")
+        line += (" The review cap is reached: step.sh refuses another full round. Code changed after the last review "
+                 "still gets a delta review of exactly that diff before the run reports, is marked ready or merges "
+                 "(steps/review.md, Every change is reviewed).")
     return line
 
 
@@ -2131,7 +2172,7 @@ def _full_without_signal(run_dir):
     return "" if first and first[1] in (*BIG_SIGNALS, "kept") else f"`Route: full · {lines[0].strip()}`"
 
 
-def cap(run_dir, role):
+def cap(run_dir, role, tree=None):
     """Why step.sh must refuse a new <role> launch, or "" to allow it. The caps hold over the whole run, so a
     round of review per fix (28 delta reviews for 4 builds) cannot happen: past them the fix is made and proved
     in this chat. A first QA, review or security round is never refused (a required gate)."""
@@ -2144,11 +2185,18 @@ def cap(run_dir, role):
             not (Path(run_dir) / "context.md").is_file():  # decided full (`route`), not a run from before it
         return ("CONTEXT: build the run's shared code map before the first specialist starts, so no role explores "
                 "the code again: `context <run dir> <worktree> <the trace's files and symbols>`.")
+    if role == "review" and count["review"] >= ROUND_CAPS["review"] and (left := unreviewed(run_dir, tree)):
+        if count["review"] < REVIEW_LIMIT:
+            return ""  # a delta review of code no reviewer has seen is never refused (steps/review.md)
+        return (f"CAP: {count['review']} reviews and code still changed after the last one ({left[0][:9]}..HEAD: "
+                f"{', '.join(left[1][:8])}). Do not report, mark ready or merge it unreviewed: revert those edits to "
+                "the reviewed commit, or ask the user for another review round with your advice (spec.md, "
+                "Permission).")
     if role in ("review", "security") and count[role] >= ROUND_CAPS[role]:
         return (f"CAP: {role} has run {count[role]} times, its cap for the whole run is {ROUND_CAPS[role]}. "
-                "No further " + role + " session: fix the findings left in this chat, prove each with its focused "
-                "check, and list the edits under Changed after review in the report (steps/review.md, The loop "
-                "ends at the cap). Do not relaunch it under another round number or profile. If the goal still is "
+                "No further full " + role + " session. Fix the findings left in this chat and prove each with its "
+                "focused check; a code edit then gets a delta review of exactly its diff, which step.sh allows "
+                "(steps/review.md, Every change is reviewed). Do not relaunch it under another round number or profile. If the goal still is "
                 "not met, ask for another round as a permission with your advice (spec.md, Permission); never end "
                 "on the cap.")
     if role == "plan" and count["plan"] > REPLANS:
@@ -2655,7 +2703,7 @@ ARGS = {
     "brief": (4, 4, {"--resume": False, "--bare": False, "--card": False},
               "brief <run dir> <worktree> <role> <round> [--resume] [--bare]"),
     "rounds": (1, 1, {}, "rounds <run dir>"),
-    "cap": (2, 2, {}, "cap <run dir> <role>"),
+    "cap": (2, 3, {}, "cap <run dir> <role> [<worktree>]"),
     "session": (4, 4, {}, "session <run dir> <role> <profile> <session id | last>"),
     "context": (2, None, {"--base": True}, "context <run dir> <worktree> [--base <ref>] [<file or symbol>]..."),
     "route": (0, None, None, "route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]"),
@@ -2796,7 +2844,7 @@ def main(argv):
     elif cmd == "rounds":
         print(rounds(args[0]))
     elif cmd == "cap":
-        if why := cap(args[0], args[1]):
+        if why := cap(args[0], args[1], args[2] if len(args) > 2 else None):
             print(why)
             return 3
     elif cmd == "session":

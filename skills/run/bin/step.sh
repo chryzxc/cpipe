@@ -79,7 +79,7 @@ fi
 case $role in build) turns=150 ;; plan) turns=120 ;; *) turns=60 ;; esac
 log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs" || exit 2
 # The round caps hold over the whole run (`cpipe.py cap`): past one, the launch is refused before a session starts
-why=$(python3 "$(dirname "$0")/cpipe.py" cap "$r" "$role"); capped=$?
+why=$(python3 "$(dirname "$0")/cpipe.py" cap "$r" "$role" "$w"); capped=$?
 [ "$capped" -eq 0 ] || refuse "$capped" "$why"
 mark_this=$mark mark=  # a round already launched is not refused: its own launch still writes its log
 [ ! -e "$log" ] && [ ! -e "$q" ] || usage "round already recorded: $role-$n; reconcile the existing launch"
@@ -92,11 +92,13 @@ mark=
 ln "$candidate" "$q" || usage "round already recorded or unavailable: $role-$n; reconcile the existing launch"
 mark=$mark_this
 rm -f "$candidate" "$candidate.why" "$mark"
+head=$(git -C "$w" rev-parse HEAD 2>/dev/null)  # the commit this round looks at (cpipe.py unreviewed)
 HERMES_SERVICE_TIER=${tier:-$HERMES_SERVICE_TIER} CPIPE_RUN="$r" CPIPE_STEP="$role" perl "$(dirname "$0")/limit.pl" "$limit" hermes "$@" -Q \
   --query-file "$q" --in "$w" $run --max-turns "$turns" >"$log" 2>&1
 status=$?
 printf 'cpipe_profile: %s\n' "$profile" >>"$log"
 printf 'cpipe_resume: %s\n' "$resume" >>"$log"
+[ -n "$head" ] && printf 'cpipe_head: %s\n' "$head" >>"$log"
 echo "exit $status" >>"$log"; preview "$log"
 python3 "$(dirname "$0")/cpipe.py" compacted "$profile" "$log"
 python3 "$(dirname "$0")/cpipe.py" rounds "$r"
