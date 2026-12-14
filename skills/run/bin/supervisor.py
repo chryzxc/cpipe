@@ -896,6 +896,7 @@ def detach(run_dir):
             "AbandonProcessGroup": True, "ThrottleInterval": 10, "WorkingDirectory": str(run_dir),
             "StandardOutPath": log, "StandardErrorPath": log, "EnvironmentVariables": env}))
         dom = f"gui/{os.getuid()}"
+        _sweep_launchd(dom)
         sh(["launchctl", "bootout", f"{dom}/{label}"], check=False)
         sh(["launchctl", "bootstrap", dom, str(plist)])
         return f"launchd {label}"
@@ -916,6 +917,16 @@ def detach(run_dir):
     return "setsid (no restart after a crash or reboot on this host)"
 
 
+def _sweep_launchd(dom):
+    """A finished supervisor exits 0 and deletes its plist, but a job cannot unload its own label; unload those of
+    finished runs (no plist, not running) here so they do not pile up until logout."""
+    for line in sh(["launchctl", "list"], check=False).stdout.splitlines():
+        pid, _, label = (line.split("\t") + ["", ""])[:3]
+        if label.startswith("com.hermes.cpipe.") and pid == "-" and \
+                not (Path.home() / "Library/LaunchAgents" / f"{label}.plist").exists():
+            sh(["launchctl", "bootout", f"{dom}/{label}"], check=False)
+
+
 def undetach(run_dir):
     rid = run_id(run_dir)
     plist = Path.home() / "Library/LaunchAgents" / f"com.hermes.cpipe.{rid}.plist"
@@ -925,6 +936,7 @@ def undetach(run_dir):
     if unit.exists():
         sh(["systemctl", "--user", "disable", f"cpipe-{rid}"], check=False)
         unit.unlink()
+        sh(["systemctl", "--user", "daemon-reload"], check=False)  # forget the unit; it exits 0 right after
 
 
 def start(argv):

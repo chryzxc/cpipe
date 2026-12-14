@@ -319,3 +319,22 @@ def test_notify_finds_hermes_top_level_modules_from_any_directory(tmp_path):
             'import sqlite_support; print(sqlite_support.OK)') % (str(site), str(ROOT / 'skills/run/bin/notify.py'))
     out = subprocess.run([sys.executable, '-I', '-c', code], cwd=tmp_path, capture_output=True, text=True)
     assert out.stdout.strip() == '1', out.stderr
+
+
+def test_start_unloads_only_finished_supervisor_labels(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / 'skills/run/bin'))
+    import supervisor
+    agents = tmp_path / 'Library/LaunchAgents'
+    agents.mkdir(parents=True)
+    (agents / 'com.hermes.cpipe.live.plist').write_text('')
+    listing = ('PID\tStatus\tLabel\n-\t0\tcom.hermes.cpipe.done\n123\t0\tcom.hermes.cpipe.running\n'
+               '-\t0\tcom.hermes.cpipe.live\n-\t0\tcom.apple.other\n')
+    calls = []
+
+    def sh(argv, **_):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, listing if argv[1] == 'list' else '', '')
+    monkeypatch.setattr(supervisor, 'sh', sh)
+    monkeypatch.setattr(supervisor.Path, 'home', staticmethod(lambda: tmp_path))
+    supervisor._sweep_launchd('gui/1')
+    assert [c for c in calls if c[1] == 'bootout'] == [['launchctl', 'bootout', 'gui/1/com.hermes.cpipe.done']]
