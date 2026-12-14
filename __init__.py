@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import sys
 import sqlite3
 import time
 from pathlib import Path
@@ -31,6 +32,18 @@ START = ("Load the skill cpipe:run with skill_view (without skill_view, read {sk
          "it to deliver this task: its files decide how the work is done, whichever profile this chat is. The "
          "Hermes root: {root}. Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), "
          "keep working while they are open, and wait on them only when nothing else is left. " + SCOPE + "\n\n")
+# The default engine (cpipe 5): the chat only sets up and starts a detached supervisor (supervised.md).
+SUPERVISED_START = ("Start this cpipe task as a supervised run: read {supervised} with your file tool (or "
+                    "skill_view(name='cpipe:run', file_path='supervised.md')) and follow only it, not the rest of "
+                    "the cpipe:run skill. The Hermes root: {root}. " + SCOPE + "\n\n")
+SUPERVISED_STARTED = """**cpipe** · {task}
+
+Setting it up here, then a supervisor outside the gateway runs it: pushes and a PR only as you asked for this
+task; one builder session does every round; reviewers stay independent; the full suite runs once,
+compared with the base. You hear back here when it needs you or is done.
+
+Your word wins at any time: `/cpipe merge`, `/cpipe push`, `/cpipe ready`, `/cpipe skip <gate>`, `/cpipe pause`,
+`/cpipe resume`, `/cpipe stop`, `/cpipe note <text>`, `/cpipe status`."""
 # --spec: the spec is worked out with the user first, so the unattended wording above must not reach the planner.
 SPEC_START = START.replace(
     "Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), keep working while "
@@ -59,7 +72,9 @@ USAGE = f"""**cpipe** delivers a coding task unattended in this chat and reports
 
 | Command | What it does |
 |---|---|
-| `/cpipe <task>` | start a run |
+| `/cpipe <task>` | start a supervised run: it survives gateway restarts, pushes as it goes, reports here |
+| `/cpipe merge\\|push\\|ready\\|skip <gate>\\|pause\\|resume\\|stop\\|status\\|note <text>` | your order to this chat's run, executed at once |
+| `/cpipe --classic <task>` | the previous in-chat engine |
 | `/cpipe-spec <task>` | first work out the spec with you (choices to pick from), then it delivers on its own |
 | `/cpipe-parallel <issues>` | several issues, each in a sub-agent of this chat, reporting here |
 | `/cpipe-kanban [--parallel] <task>` | one Kanban tracking card for the entire run; specialists work in separate profile sessions under it |
@@ -909,7 +924,8 @@ def _flags(task):
     """Leading mode flags and --budget <tier>, in any order; returns (flags, budget,
     rest, error)."""
     flags, budget, words = set(), None, task.split()
-    while words and words[0] in ("--parallel", "--kanban", "--role-cards", "--spec", "--inherit", "--budget"):
+    while words and words[0] in ("--parallel", "--kanban", "--role-cards", "--spec", "--inherit", "--budget",
+                                 "--classic"):
         flag = words.pop(0)
         if flag == "--role-cards":
             return flags, budget, "", "--role-cards is no longer supported. /cpipe-kanban uses one tracking card."
@@ -958,9 +974,44 @@ def _short(text, n=100):
 DASHED = re.compile(r"(?<!\S)[—–](?=(parallel|kanban|role-cards|spec|inherit|budget|continue|restart|rules)\b)")
 
 
+CTL_VERBS = ("merge", "merge-now", "push", "ready", "skip", "pause", "resume", "stop", "status", "note")
+
+
+def _v5_run(key):
+    """This chat's newest supervised (cpipe 5) run that is still open, else None."""
+    best = None
+    for f in (_root() / "cpipe" / "runs5").glob("*.json"):
+        try:
+            reg = json.loads(f.read_text())
+            state = json.loads((Path(reg["run_dir"]) / "run.json").read_text()).get("state")
+        except (OSError, ValueError, KeyError):
+            continue
+        if key and reg.get("session_key") == key and state != "closed" and \
+                (best is None or reg["started"] > best["started"]):
+            best = reg
+    return best
+
+
+def _v5_ctl(reg, verb, arg):
+    """Christian's order to a supervised run, executed by the supervisor, never judged by a model."""
+    import subprocess
+    sup = Path(__file__).resolve().parent / "skills" / "run" / "bin" / "supervisor.py"
+    verb = "merge-now" if verb == "merge" else verb
+    argv = [sys.executable, str(sup), "status" if verb == "status" else "ctl", reg["run_dir"]]
+    if verb != "status":
+        argv += [verb, *([arg] if arg else []), "--wait", "60"]
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    return (p.stdout + p.stderr).strip() or f"cpipe: {verb} sent"
+
+
 def _start(ctx, raw):
     task = DASHED.sub("--", raw.strip())
     first, _, rest = task.partition(" ")
+    if first.lower() in CTL_VERBS:
+        from gateway.session_context import get_session_env
+        reg = _v5_run(get_session_env("HERMES_SESSION_KEY") or "")
+        if reg:
+            return _v5_ctl(reg, first.lower(), rest.strip())
     if first.lower() == "learnings" and not rest.strip():
         return _learnings()
     if first.lower() == "--rules":
@@ -981,14 +1032,21 @@ def _start(ctx, raw):
         first, _, rest = brief.partition(" ")
         resume = first.lower().rstrip(".!") in ("continue", "resume", "--continue", "--restart")
         sid = get_session_env("HERMES_SESSION_ID") or ""
+        # supervised unless a mode needs the in-chat engine: the spec dialogue, lanes, a Kanban card, an inherited
+        # model, a classic continue/restart, or --classic
+        supervised = not resume and not flags & {"--spec", "--parallel", "--kanban", "--inherit", "--classic"} \
+            and first.lower() != "feedback"
         text = (CONTINUE.format(skill=SKILL, root=_root(), version=_version(), verdict=_verdict(sid)) if resume
-                else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
+                else SUPERVISED_START.format(supervised=Path(SKILL).parent / "supervised.md", root=_root())
+                if supervised else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
         if not resume and kanban:
             text += ("Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
                      "run, including parallel lanes. Do not create role cards; spawn specialists through direct profile sessions "
                      "under that card. Only the coordinator updates the card.\n\n")
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
+            if supervised:
+                return SUPERVISED_STARTED.format(task=_short(brief))
             if not resume and first.lower() != "feedback" and "--parallel" not in flags and sid:
                 _register_pending(sid)
             if first.lower() == "feedback":

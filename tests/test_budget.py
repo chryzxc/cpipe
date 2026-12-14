@@ -102,7 +102,9 @@ def test_continue_reuses_the_loaded_skill():
     assert cpipe._start(ctx, "continue merge it").startswith("**cpipe** · resuming")
     assert ctx.text.startswith("Continue the cpipe run") and f"has its version {cpipe._version()}" in ctx.text
     assert cpipe.SCOPE in ctx.text  # the user's answer to "may I go beyond the named fix?" travels with the run
-    cpipe._start(ctx, "fix the date filter")
+    cpipe._start(ctx, "fix the date filter")  # the default: the chat only starts a detached supervisor
+    assert ctx.text.startswith("Start this cpipe task as a supervised run") and cpipe.SCOPE in ctx.text
+    cpipe._start(ctx, "--classic fix the date filter")
     assert ctx.text.startswith("Load the skill cpipe:run") and cpipe.SCOPE in ctx.text
     assert "Lanes" in cpipe._start(ctx, "--parallel fix #1 and #2") and ctx.text.endswith("--parallel fix #1 and #2")
     assert "one tracking card" in cpipe._start(ctx, "—kanban --parallel fix #1 and #2")
@@ -354,10 +356,12 @@ def test_a_run_that_skips_registration_is_still_pinned_and_watched(tmp_path, mon
     monkeypatch.delenv("CPIPE_STEP", raising=False)
     monkeypatch.setattr(cpipe, "_waiting", lambda _: False)
     chat = _Chat()
-    cpipe._start(chat, "fix the clock audit")
+    cpipe._start(chat, "fix the clock audit")  # supervised: the chat carries no in-chat run contract
+    assert cpipe._pinned({"session_id": "chat1"}) == ""
+    cpipe._start(chat, "--classic fix the clock audit")
     assert "cpipe.py active <run dir>" in cpipe._pinned({"session_id": "chat1"})
     assert cpipe._pinned({"session_id": "other"}) == ""
-    history = [{"role": "user", "content": chat.sent[0]}]
+    history = [{"role": "user", "content": chat.sent[-1]}]
     cpipe._watch(chat, session_id="chat1", user_message="x", assistant_response="Both changes are merged.",
                  conversation_history=history)
     assert "no run folder is registered" in chat.sent[-1]

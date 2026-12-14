@@ -1,0 +1,1062 @@
+#!/usr/bin/env python3
+"""cpipe 5 supervisor: one detached process per run owns its mechanics; workers own every judgment.
+
+  supervisor.py start <run dir> --worktree W --base <ref> --branch B --repo <owner/name> --task <task.md> [options]
+                                         [--push each|end|none] [--draft-pr]   (from Christian's instruction)
+  supervisor.py run <run dir>            the loop launchd/systemd keeps alive (never run it from a chat turn)
+  supervisor.py ctl <run dir> <verb> [arg] [--wait <s>]   merge-now [method] | push | ready | skip <gate> | pause |
+                                         resume | stop | note <text>      (Christian's word, executed at once)
+  supervisor.py status <run dir>
+
+Design: docs/specs/2026-12-14-supervised-run-design.md. The loop is a reconciler, not a script: every tick it reads
+the facts (git HEAD, pushed head, worker results, ctl orders) from disk and takes the next mechanical step, so a
+restarted supervisor continues where the last one stopped. State is written before the action it records.
+Publishing is not cpipe's policy: when and whether commits are pushed and a PR opens come only from the instruction
+the run was started with (--push, --draft-pr, --ready-when-done, --merge-when-done) or a later ctl order. By default
+nothing is pushed and no PR opens. A review starts only on a green, quick-checked head (pushed too, with --push
+each), and `ready` needs review + security (when triggered) + a full-suite comparison with no new failures on that
+same head. Any ctl order from Christian overrides those gates.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from string import Template
+
+BIN = Path(__file__).resolve().parent
+BRIEFS = BIN.parent / "briefs5"
+TICK = float(os.environ.get("CPIPE_TICK", "5"))
+ROOT = Path(os.environ.get("CPIPE_HOME") or Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes"))) / "cpipe")
+CACHE = Path(os.environ.get("CPIPE_CACHE", str(ROOT / "cache")))
+ROLES = {"build": ("green", "red", "needs_input", "plan_wrong"), "review": ("approve", "changes", "blocked"),
+         "security": ("approve", "changes", "blocked"), "plan": ("plan", "blocked")}
+GATES = ("quick", "review", "security", "full")
+VERBS = ("merge-now", "push", "ready", "skip", "pause", "resume", "stop", "note")
+REVIEW_CAP = 3
+DEFAULT_SECURITY = r"(^|/)(routes?|middlewares?|models?|auth\w*|polic\w*|permissions?|controllers?|quer\w*|acl)(/|\.|$)"
+LIMITS = {"build": 2700, "review": 1200, "security": 1200, "plan": 1200}
+TURNS = {"build": 150, "review": 60, "security": 60, "plan": 60}
+
+
+# ---------------------------------------------------------------- small helpers
+
+def now():
+    return time.time()
+
+
+def sh(argv, cwd=None, check=True, timeout=600, env=None):
+    p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+    if check and p.returncode:
+        raise RuntimeError(f"{shlex.join(map(str, argv))}: exit {p.returncode}: {(p.stderr or p.stdout).strip()[-800:]}")
+    return p
+
+
+def atomic_write(path, text):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def pstart(pid):
+    try:
+        return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except Exception:
+        return ""
+
+
+def alive(rec):
+    pid = rec.get("pid")
+    if not pid:
+        return False
+    try:  # reap our own exited child first; os.kill succeeds on a zombie
+        if os.waitpid(pid, os.WNOHANG)[0] == pid:
+            return False
+    except ChildProcessError:
+        pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return not rec.get("start") or pstart(pid) == rec["start"]
+
+
+def exit_code(log):
+    try:
+        lines = Path(log).read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines[-20:]):
+        if m := re.fullmatch(r"exit (-?\d+)", line.strip()):
+            return int(m.group(1))
+    return None
+
+
+def session_of(log):
+    try:
+        ids = re.findall(r"^session_id: (\S+)\s*$", Path(log).read_text(errors="replace"), re.M)
+    except OSError:
+        return None
+    return ids[-1] if ids else None
+
+
+def hermes_python():
+    if os.environ.get("CPIPE_HERMES_PYTHON"):
+        return os.environ["CPIPE_HERMES_PYTHON"]
+    home = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
+    for c in (home / "hermes-agent/.venv/bin/python", home / "hermes-agent/venv/bin/python"):
+        if c.exists():
+            return str(c)
+    launcher = shutil.which("hermes")
+    if launcher:
+        first = Path(launcher).read_text(errors="replace").splitlines()[:1]
+        if first and first[0].startswith("#!") and "python" in first[0]:
+            return first[0][2:].strip().split()[0]
+    raise SystemExit("cpipe: cannot find Hermes' Python (set CPIPE_HERMES_PYTHON)")
+
+
+def run_id(run_dir):
+    return hashlib.sha256(str(Path(run_dir).resolve()).encode()).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------- the run
+
+class Run:
+    def __init__(self, run_dir):
+        self.dir = Path(run_dir).resolve()
+        self.file = self.dir / "run.json"
+        self.r = json.loads(self.file.read_text())
+        self.wt = self.r["worktree"]
+
+    # -- persistence and reporting
+    def save(self):
+        self.r["updated"] = now()
+        atomic_write(self.file, json.dumps(self.r, indent=2, sort_keys=True))
+
+    def event(self, kind, **data):
+        rec = {"t": round(now(), 1), "kind": kind, **data}
+        with open(self.dir / "logs" / "supervisor-events.jsonl", "a") as f:
+            f.write(json.dumps(rec) + "\n")
+        print(json.dumps(rec), flush=True)
+
+    def mark(self, key):
+        self.r.setdefault("times", {}).setdefault(key, now())
+
+    def git(self, *args, check=True):
+        return sh(["git", "-C", self.wt, *args], check=check).stdout.strip()
+
+    def head(self):
+        return self.git("rev-parse", "HEAD")
+
+    def notify(self, kind, title, text):
+        f = self.dir / "logs" / f"notify-{int(now() * 1000)}.txt"
+        atomic_write(f, text)
+        argv = list(self.r["notify_cmd"]) + ["send", str(self.dir / "notify-target.json"), kind, title, str(f)]
+        p = sh(argv, check=False, timeout=120)
+        card = (p.stdout.strip().splitlines() or [""])[-1]
+        self.event("notify", how=kind, ok=p.returncode == 0, card=card, err=p.stderr.strip()[-300:])
+        if p.returncode == 0 and kind == "ask":
+            self.r.setdefault("open_asks", []).append(card)
+        return p.returncode == 0
+
+    def close_asks(self):
+        for card in self.r.pop("open_asks", []) or []:
+            sh(list(self.r["notify_cmd"]) + ["close", card], check=False, timeout=60)
+
+    def ask(self, question):
+        """Stop and ask Christian; the run waits in needs_input until a ctl order answers."""
+        if self.r["state"] == "needs_input" and self.r.get("question") == question:
+            return
+        self.r.update(state="needs_input", question=question)
+        self.save()
+        self.event("ask", question=question)
+        self.notify("ask", f"cpipe needs you: {self.r['title']}"[:200],
+                    f"{question}\n\nAnswer in chat; the agent relays it with `cpipe ctl {self.dir} note \"…\"` "
+                    f"(or skip <gate> / merge-now / stop).\nRun: {self.dir}")
+
+    # -- tracked processes (workers, checks); detached from us so a supervisor restart never kills them
+    def spawn(self, name, argv, log, cwd, **meta):
+        log = Path(log)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("")
+        q = shlex.quote(str(log))
+        script = f'{shlex.join(map(str, argv))} >>{q} 2>&1; echo "exit $?" >>{q}'
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_SESSION")}
+        env.update(CPIPE_RUN=str(self.dir), CPIPE_STEP=name)
+        p = subprocess.Popen(["sh", "-c", script], cwd=cwd, start_new_session=True, env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.r.setdefault("procs", {})[name] = {"pid": p.pid, "start": pstart(p.pid), "log": str(log),
+                                                 "began": now(), **meta}
+        self.save()
+        self.event("spawn", name=name, pid=p.pid, log=str(log))
+
+    def running(self, name):
+        rec = self.r.get("procs", {}).get(name)
+        return bool(rec) and alive(rec)
+
+    def kill(self, name):
+        rec = self.r.get("procs", {}).get(name)
+        if rec and alive(rec):
+            rec["killed"] = True  # its result is void; reap() skips the handler
+            self.save()
+            try:
+                os.killpg(rec["pid"], signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+            self.event("kill", name=name)
+
+    # -- workers
+    def launch(self, role, fresh=False, query=None, extra=None):
+        """One role session; the build role keeps one warm session and is resumed with feedback."""
+        n = self.r.setdefault("rounds", {}).get(role, 0) + 1
+        self.r["rounds"][role] = n
+        out = self.dir / "out" / f"{role}-{n}.json"
+        out.parent.mkdir(exist_ok=True)
+        session = None if fresh else self.r.setdefault("sessions", {}).get(role)
+        brief = self.dir / "briefs" / f"{role}-{n}.md"
+        atomic_write(brief, query or self.brief(role, out, resumed=bool(session), extra=extra or {}))
+        profile = self.r["profiles"][role]
+        argv = ["perl", str(BIN / "limit.pl"), str(self.r.get("limits", {}).get(role, LIMITS[role])),
+                *self.r["hermes_cmd"], "-p", profile, "chat", "-Q", "--query-file", str(brief), "--in", self.wt]
+        if session:
+            argv += ["--resume", session]
+        argv += ["--max-turns", str(TURNS[role])]
+        self.spawn(role, argv, self.dir / "logs" / f"{role}-{n}.txt", self.wt, out=str(out), round=n,
+                   session=session, role=role, **({"range": extra["range"]} if extra and "range" in extra else {}))
+        self.mark(f"first_{role}")
+
+    def brief(self, role, out, resumed, extra):
+        r = self.r
+        fields = dict(title=r["title"], task=(self.dir / "task.md").read_text().strip(), worktree=self.wt,
+                      branch=r["branch"], base=r["base"], base_sha=r["base_sha"], out=str(out),
+                      checks=str(self.dir / "checks.json"), pr_body=str(self.dir / "out" / "pr.md"),
+                      pr_title=str(self.dir / "out" / "pr-title.txt"), publish=self.publish_note(),
+                      feedback="\n\n".join(r.get("feedback", [])) or "None.", head=extra.get("head", ""),
+                      range=extra.get("range", ""), prior=extra.get("prior", "None."),
+                      reason=extra.get("reason", ""))
+        name = f"{role}-resume.md" if resumed and (BRIEFS / f"{role}-resume.md").exists() else f"{role}.md"
+        return Template((BRIEFS / name).read_text()).safe_substitute(fields)
+
+    def result(self, rec):
+        role = rec["role"]
+        try:
+            res = json.loads(Path(rec["out"]).read_text())
+        except (OSError, ValueError):
+            return None, "no result file"
+        if not isinstance(res, dict) or res.get("status") not in ROLES[role]:
+            return None, f"status must be one of {', '.join(ROLES[role])}"
+        return res, None
+
+    # ------------------------------------------------------------ ctl: Christian's orders, no gates
+    def orders(self):
+        inbox = self.dir / "ctl"
+        done = inbox / "done"
+        done.mkdir(parents=True, exist_ok=True)
+        for f in sorted(inbox.glob("*.json")):
+            try:
+                order = json.loads(f.read_text())
+            except ValueError:
+                order = {"verb": "?"}
+            try:
+                outcome = self.order(order.get("verb"), order.get("arg"))
+            except Exception as exc:  # an order that fails is reported, never retried behind his back
+                outcome = f"failed: {exc}"
+            self.event("order", verb=order.get("verb"), arg=order.get("arg"), outcome=outcome)
+            atomic_write(done / f.name, json.dumps({**order, "outcome": outcome, "t": now()}))
+            f.unlink()
+            self.save()
+
+    def order(self, verb, arg):
+        r = self.r
+        if verb == "note":
+            r.setdefault("feedback", []).append(f"Christian: {arg}")
+            return self.answered("note queued for the builder's next round")
+        if verb == "skip":
+            if arg not in GATES:
+                return f"unknown gate {arg!r}; gates: {', '.join(GATES)}"
+            r.setdefault("skipped", []).append(arg) if arg not in r.get("skipped", []) else None
+            if arg == "review":
+                r["review_cycles"] = 0
+            return self.answered(f"{arg} gate skipped on Christian's order")
+        if verb == "pause":
+            r["paused_from"], r["state"] = r["state"], "paused"
+            return "paused: no new worker or push starts; running ones finish"
+        if verb == "resume":
+            r["state"] = "active"
+            return self.answered("resumed")
+        if verb == "push":
+            return self.push(force_order=True)
+        if verb == "ready":
+            self.ensure_pr(order=True)
+            if not r.get("pr"):
+                return "no PR to mark ready (nothing pushed)"
+            self.gh("pr", "ready", str(r["pr"]["number"]))
+            r["pr"]["draft"] = False
+            return f"PR #{r['pr']['number']} marked ready for review"
+        if verb == "merge-now":
+            return self.merge(arg)
+        if verb == "stop":
+            for name in list(r.get("procs", {})):
+                self.kill(name)
+            self.finish("stopped on Christian's order")
+            return "stopped"
+        return f"unknown verb {verb!r}; verbs: {', '.join(VERBS)}"
+
+    def answered(self, text):
+        if self.r["state"] == "needs_input":
+            self.r["state"], self.r["question"] = "active", None
+            self.close_asks()
+        return text
+
+    # ------------------------------------------------------------ git, push, PR
+    def gh(self, *args, check=True):
+        return sh([*self.r["gh_cmd"], *args, "--repo", self.r["repo"]], cwd=self.wt, check=check)
+
+    def push(self, force_order=False):
+        r = self.r
+        if r["state"] == "paused" and not force_order:
+            return "paused"
+        h = self.head()
+        if h == r.get("pushed") or h == r["base_sha"]:
+            return "nothing new to push"
+        p = sh(["git", "-C", self.wt, "push", r["remote"], f"{h}:refs/heads/{r['branch']}"], check=False)
+        if p.returncode:
+            msg = (p.stderr or p.stdout).strip()[-600:]
+            self.event("push_failed", head=h, err=msg)
+            if not force_order:
+                self.ask(f"Pushing {h[:10]} to {r['branch']} was refused (never forced):\n{msg}")
+            return f"push refused: {msg}"
+        r["pushed"] = h
+        r.setdefault("pushes", []).append({"head": h, "t": now()})
+        self.mark("first_push")
+        self.save()
+        self.event("pushed", head=h)
+        self.ensure_pr()
+        return f"pushed {h[:10]}"
+
+    def publish_note(self):
+        """What the builder is told about publishing: only what the run's instruction asked for."""
+        r = self.r
+        wants_pr = r.get("draft_pr") or r.get("ready_when_done") or r.get("merge_when_done") or r.get("pr")
+        push = {"each": "the supervisor pushes each commit you make", "end": "the supervisor pushes once the run is "
+                "reviewed and checked", "none": "nothing is pushed unless Christian orders it"}[r.get("push", "none")]
+        pr = ("a pull request is part of this task" + (" and opens as a draft at the first push" if r.get("draft_pr")
+              else "")) if wants_pr else "no pull request is opened unless Christian orders it"
+        return f"Publishing for this run, from Christian's instruction: {push}; {pr}."
+
+    def pr_text(self):
+        body, title = self.dir / "out" / "pr.md", self.dir / "out" / "pr-title.txt"
+        if not body.is_file() or not title.is_file() or not title.read_text().strip():
+            return None, None, "out/pr.md and out/pr-title.txt are not written yet"
+        return title.read_text().strip().splitlines()[0], body, None
+
+    def ensure_pr(self, order=False):
+        """Open the PR (as a draft) only when the run's instruction asked for one (--draft-pr) or Christian orders a
+        ready/merge; refresh title/body whenever the builder rewrites them."""
+        r = self.r
+        if not r.get("pushed") or not (order or r.get("draft_pr") or r.get("pr")):
+            return
+        files = [self.dir / "out" / "pr-title.txt", self.dir / "out" / "pr.md"]
+        raw = hashlib.sha256(b"\0".join(f.read_bytes() if f.is_file() else b"" for f in files)).hexdigest()
+        if not order and raw == r.get("pr_seen") and (r.get("pr") or r.get("pr_refusal")):
+            return  # nothing changed since the last publish: no gh call
+        r["pr_seen"] = raw
+        title, body, why = self.pr_text()
+        if why:
+            if order:  # his order: publish what exists
+                body = self.dir / "out" / "pr.md"
+                if not body.is_file():
+                    atomic_write(body, (self.dir / "task.md").read_text())
+                tf = self.dir / "out" / "pr-title.txt"
+                title = tf.read_text().strip().splitlines()[0] if tf.is_file() and tf.read_text().strip() \
+                    else r["title"]
+            else:
+                if r.get("pr_refusal") != why:
+                    r["pr_refusal"] = why
+                    r.setdefault("feedback", []).append(f"Supervisor: the PR is not open/updated because {why}")
+                    self.event("pr_refused", why=why[:300])
+                return
+        r.pop("pr_refusal", None)
+        digest = hashlib.sha256((title + "\0" + Path(body).read_text()).encode()).hexdigest()
+        if not r.get("pr"):
+            p = self.gh("pr", "create", "--draft", "--base", r["base_branch"], "--head", r["branch"],
+                        "--title", title, "--body-file", str(body))
+            url = p.stdout.strip().splitlines()[-1]
+            m = re.search(r"/pull/(\d+)", url)
+            r["pr"] = {"number": int(m.group(1)) if m else None, "url": url, "draft": True, "digest": digest}
+            self.mark("draft")
+            self.event("pr_opened", url=url)
+        elif r["pr"].get("digest") != digest:
+            self.gh("pr", "edit", str(r["pr"]["number"]), "--title", title, "--body-file", str(body))
+            r["pr"]["digest"] = digest
+            self.event("pr_updated")
+        self.save()
+
+    def merge(self, method):
+        """Christian's merge order: executed now, around every cpipe gate; GitHub's own rules still apply, with
+        --admin when his account can bypass them. Reports in one line what the merge does not contain."""
+        r = self.r
+        missing = []
+        if self.running("build"):
+            missing.append("the builder was still working (stopped; its unfinished edits are not merged)")
+            self.kill("build")
+        if self.git("status", "--porcelain", "--untracked-files=no"):
+            missing.append("uncommitted changes in the worktree")
+        self.push(force_order=True)
+        self.ensure_pr(order=True)
+        if not r.get("pr"):
+            return "nothing to merge: no commit beyond the base"
+        n = str(r["pr"]["number"])
+        if r["pr"].get("draft", True):
+            self.gh("pr", "ready", n, check=False)
+            r["pr"]["draft"] = False
+        method = method or r.get("merge_method") or self.merge_method()
+        p = self.gh("pr", "merge", n, f"--{method}", check=False)
+        admin = False
+        if p.returncode:
+            admin = True
+            p = self.gh("pr", "merge", n, f"--{method}", "--admin", check=False)
+        if p.returncode:
+            err = (p.stderr or p.stdout).strip()[-600:]
+            self.event("merge_failed", err=err)
+            return f"merge refused by GitHub (also with --admin): {err}"
+        view = json.loads(self.gh("pr", "view", n, "--json", "state,mergeCommit,headRefOid").stdout or "{}")
+        if view.get("state") != "MERGED":
+            return f"merge command returned but PR #{n} reads back as {view.get('state')}"
+        h = r.get("pushed") or self.head()
+        gates = self.gate_state(h)
+        missing += [f"{g} not passed on {h[:10]}" for g, ok in gates.items() if not ok]
+        sha = (view.get("mergeCommit") or {}).get("oid", "")
+        r["merged"] = {"sha": sha, "admin": admin, "method": method}
+        line = f"Merged PR #{n} ({method}{', --admin' if admin else ''}) at {sha[:10]}."
+        if missing:
+            line += " Not in it / not verified: " + "; ".join(missing) + "."
+        self.finish(line)
+        return line
+
+    def merge_method(self):
+        try:
+            s = json.loads(sh([*self.r["gh_cmd"], "repo", "view", self.r["repo"], "--json",
+                               "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed"]).stdout)
+        except Exception:
+            return "squash"
+        for key, m in (("squashMergeAllowed", "squash"), ("mergeCommitAllowed", "merge"),
+                       ("rebaseMergeAllowed", "rebase")):
+            if s.get(key):
+                return m
+        return "squash"
+
+    # ------------------------------------------------------------ checks
+    def checks(self):
+        f = self.dir / "checks.json"
+        try:
+            return json.loads(f.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def changed(self, h):
+        out = self.git("diff", "--name-only", f"{self.r['base_sha']}...{h}")
+        return [x for x in out.splitlines() if x]
+
+    def start_quick(self, h):
+        c = self.checks() or {}
+        cmds = c.get("quick") or []
+        files = " ".join(shlex.quote(f) for f in self.changed(h))
+        script = self.dir / "logs" / f"quick-{h[:10]}.sh"
+        lines = ["set -e"] + [Template(cmd).safe_substitute(files=files) if "$files" in cmd
+                              else cmd.replace("{files}", files) for cmd in cmds]
+        atomic_write(script, "\n".join(lines) + "\n")
+        self.spawn("quick", ["sh", str(BIN / "check.sh"), str(c.get("quick_timeout", 600)),
+                             str(self.dir / "logs" / f"quick-{h[:10]}.check.txt"), "sh", str(script)],
+                   self.dir / "logs" / f"quick-{h[:10]}.txt", self.wt, head=h)
+
+    def baseline_key(self):
+        c = self.checks() or {}
+        r = self.r
+        parts = [r["repo"], r["base_sha"], json.dumps(c.get("full", {}), sort_keys=True)]
+        for lf in c.get("lockfiles", []):
+            parts.append(self.git("show", f"{r['base_sha']}:{lf}", check=False) or "")
+        if c.get("runtime"):
+            parts.append(sh(["sh", "-c", c["runtime"]], cwd=self.wt, check=False).stdout.strip())
+        return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:20]
+
+    def start_baseline(self):
+        """The base result once per (repo, base, lockfiles, runtime, command), shared by every run; computed while
+        the builder works, never at verify. Dependencies are cloned copy-on-write from the worktree when the
+        lockfile matches, else installed."""
+        c = self.checks()
+        key = self.baseline_key()
+        cached = CACHE / "baselines" / f"{key}.json"
+        dest = self.dir / "results" / "full.base.json"
+        dest.parent.mkdir(exist_ok=True)
+        if cached.is_file():
+            shutil.copyfile(cached, dest)
+            self.r["baseline"] = {"key": key, "state": "cached"}
+            self.event("baseline", how="cached", key=key)
+            return
+        tree = CACHE / "trees" / key
+        full = c["full"]
+        cow = "cp -c -R" if sys.platform == "darwin" else "cp -R --reflink=auto"
+        lines = ["set -e", f"git -C {shlex.quote(self.wt)} worktree remove --force {shlex.quote(str(tree))} "
+                           f"2>/dev/null || rm -rf {shlex.quote(str(tree))}",
+                 f"mkdir -p {shlex.quote(str(tree.parent))}",
+                 f"git -C {shlex.quote(self.wt)} worktree add --detach {shlex.quote(str(tree))} {self.r['base_sha']}"]
+        for dep, lock in zip(c.get("deps", []), c.get("lockfiles", [])):
+            same = (self.git("show", f"{self.r['base_sha']}:{lock}", check=False)
+                    == (Path(self.wt, lock).read_text() if Path(self.wt, lock).is_file() else None))
+            src, dst = shlex.quote(str(Path(self.wt, dep))), shlex.quote(str(tree / dep))
+            if same and Path(self.wt, dep).is_dir():
+                lines.append(f"{cow} {src} {dst} || cp -R {src} {dst}")
+        if c.get("install") and not all(Path(self.wt, d).is_dir() for d in c.get("deps", [])):
+            inst = c["install"]
+            lines.append(f"(cd {shlex.quote(str(tree / inst.get('cwd', '.')))} && {inst['cmd']})")
+        raw = tree / full["report"]
+        lines += [f"rm -f {shlex.quote(str(raw))}",  # --begin fingerprints its cwd: the base tree, as --root does
+                  f"(cd {shlex.quote(str(tree))} && python3 {shlex.quote(str(BIN / 'cpipe.py'))} results "
+                  f"{shlex.quote(str(dest))} --begin)",
+                  f"(cd {shlex.quote(str(tree / full.get('cwd', '.')))} && sh {shlex.quote(str(BIN / 'check.sh'))} "
+                  f"-h {full.get('timeout', 3600)} {shlex.quote(str(self.dir / 'logs' / 'full-base.check.txt'))} "
+                  f"sh -c {shlex.quote(full['cmd'])}) || true",
+                  f"python3 {shlex.quote(str(BIN / 'cpipe.py'))} results {shlex.quote(str(dest))} {full['format']} "
+                  f"{shlex.quote(str(raw))} --root {shlex.quote(str(tree))} "
+                  f"--log {shlex.quote(str(self.dir / 'logs' / 'full-base.check.txt'))}",
+                  f"mkdir -p {shlex.quote(str(cached.parent))} && cp {shlex.quote(str(dest))} {shlex.quote(str(cached))}",
+                  f"git -C {shlex.quote(self.wt)} worktree remove --force {shlex.quote(str(tree))} || true"]
+        script = self.dir / "logs" / "full-base.sh"
+        atomic_write(script, "\n".join(lines) + "\n")
+        self.r["baseline"] = {"key": key, "state": "running"}
+        self.spawn("baseline", ["sh", str(script)], self.dir / "logs" / "full-base.txt", self.wt)
+
+    def start_full(self, h):
+        c = self.checks()
+        full = c["full"]
+        dest = self.dir / "results" / "full.head.json"
+        raw = Path(self.wt, full["report"])
+        log = self.dir / "logs" / f"full-head-{h[:10]}.check.txt"
+        lines = ["set -e", f"rm -f {shlex.quote(str(raw))}",
+                 f"python3 {shlex.quote(str(BIN / 'cpipe.py'))} results {shlex.quote(str(dest))} --begin",
+                 f"(cd {shlex.quote(str(Path(self.wt, full.get('cwd', '.'))))} && sh "
+                 f"{shlex.quote(str(BIN / 'check.sh'))} -h {full.get('timeout', 3600)} {shlex.quote(str(log))} "
+                 f"sh -c {shlex.quote(full['cmd'])}) || true",
+                 f"python3 {shlex.quote(str(BIN / 'cpipe.py'))} results {shlex.quote(str(dest))} {full['format']} "
+                 f"{shlex.quote(str(raw))} --root {shlex.quote(self.wt)} --log {shlex.quote(str(log))}"]
+        script = self.dir / "logs" / f"full-head-{h[:10]}.sh"
+        atomic_write(script, "\n".join(lines) + "\n")
+        self.spawn("full", ["sh", str(script)], self.dir / "logs" / f"full-head-{h[:10]}.txt", self.wt, head=h)
+
+    def compare_full(self):
+        p = sh(["python3", str(BIN / "cpipe.py"), "compare", str(self.dir), "full"], check=False)
+        out = {}
+        for line in p.stdout.splitlines():
+            k, _, v = line.partition(": ")
+            out[k.strip()] = [] if v.strip() in ("-", "") else [x.strip() for x in v.split(", ")]
+        return p.returncode, out, (p.stderr or "").strip()
+
+    def security_triggered(self, h, res):
+        if res and res.get("security"):
+            return True
+        pattern = (self.checks() or {}).get("security_paths") or DEFAULT_SECURITY
+        return any(re.search(pattern, f) for f in self.changed(h))
+
+    def gate_state(self, h):
+        r, sk = self.r, set(self.r.get("skipped", []))
+        g = {"quick": "quick" in sk or r.get("quick_ok") == h,
+             "review": "review" in sk or r.get("review_ok") == h}
+        if r.get("security_needed"):
+            g["security"] = "security" in sk or r.get("security_ok") == h
+        g["full"] = "full" in sk or not (self.checks() or {}).get("full") or r.get("full_ok") == h
+        return g
+
+    # ------------------------------------------------------------ the reconciler
+    def reap(self):
+        r = self.r
+        for name, rec in list(r.get("procs", {}).items()):
+            if alive(rec):
+                continue
+            del r["procs"][name]
+            code = exit_code(rec["log"])
+            self.event("exited", name=name, code=code, killed=bool(rec.get("killed")))
+            if rec.get("killed"):
+                self.save()
+                continue
+            handler = getattr(self, f"done_{name}")
+            handler(rec, code)
+            self.save()
+
+    def done_build(self, rec, code):
+        r = self.r
+        sid = session_of(rec["log"])
+        if sid:
+            r.setdefault("sessions", {})["build"] = sid
+        res, why = self.result(rec)
+        if res is None:
+            r["build_misses"] = r.get("build_misses", 0) + 1
+            miss = r["build_misses"]
+            self.event("build_no_result", why=why, code=code, miss=miss)
+            if miss == 1 and sid:  # same warm session, told only to finish
+                self.launch("build", query=f"Your session ended (exit {code}) without a valid result: {why}. "
+                            f"Finish the round and write {self.dir}/out/build-{r['rounds']['build'] + 1}.json now "
+                            "with the schema from your brief, then stop.")
+            elif miss == 2:
+                r.setdefault("feedback", []).append(f"Supervisor: the previous session ended without a result "
+                                                    f"({why}); continue from the repository state.")
+                self.launch("build", fresh=True)
+            else:
+                self.ask(f"The builder ended {miss} times without a valid result ({why}). See {rec['log']}.")
+            return
+        r["build_misses"] = 0
+        r["build_result"] = {**res, "round": rec["round"]}
+        st = res["status"]
+        if st == "green":
+            h = self.head()
+            problems = []
+            if res.get("head") and res["head"] != h:
+                problems.append(f"result head {res['head'][:10]} is not HEAD {h[:10]}")
+            if h == r["base_sha"]:
+                problems.append("no commit beyond the base")
+            if self.git("status", "--porcelain", "--untracked-files=no"):
+                problems.append("tracked changes are not committed")
+            if problems:
+                r["build_result"]["status"] = "invalid"
+                r.setdefault("feedback", []).append("Supervisor: your green result was not accepted: "
+                                                    + "; ".join(problems) + ".")
+                return
+            r["green"] = h
+            r["red_rounds"] = 0
+            if (self.dir / "checks.json").is_file():  # the next run on this repo starts with them
+                Path(r["repo_checks"]).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(self.dir / "checks.json", r["repo_checks"])
+            r["security_needed"] = r.get("security_needed") or self.security_triggered(h, res)
+            self.mark("first_green")
+        elif st == "red":
+            r["red_rounds"] = r.get("red_rounds", 0) + 1
+            if r["red_rounds"] >= 3:
+                self.ask(f"The builder could not reach green in {r['red_rounds']} rounds:\n{res.get('summary', '')}")
+            else:
+                r.setdefault("feedback", []).append("Supervisor: continue to green; your last summary: "
+                                                    + res.get("summary", ""))
+        elif st == "needs_input":
+            self.ask(res.get("summary") or "The builder needs a decision.")
+        elif st == "plan_wrong":
+            self.launch("plan", fresh=True, extra={"reason": res.get("summary", "")})
+
+    def done_plan(self, rec, code):
+        res, why = self.result(rec)
+        if res is None or res["status"] == "blocked":
+            self.ask(f"Archon could not plan ({why or res.get('summary')}). Builder said: "
+                     f"{self.r.get('build_result', {}).get('summary', '')}")
+            return
+        self.r.setdefault("feedback", []).append("Archon's plan (follow it):\n" + (res.get("plan") or res["summary"]))
+
+    def _review_done(self, role, rec):
+        r = self.r
+        res, why = self.result(rec)
+        h = rec.get("head") or (rec.get("range", "").split("..")[-1])
+        if res is None or res["status"] == "blocked":
+            miss = r[f"{role}_misses"] = r.get(f"{role}_misses", 0) + 1
+            if miss >= 2:
+                self.ask(f"The {role} reviewer failed twice ({why or res.get('summary')}); see {rec['log']}.")
+            return
+        r[f"{role}_misses"] = 0
+        if res["status"] == "approve":
+            r[f"{role}_ok"] = h
+            if role == "review":
+                r["last_reviewed"] = h
+                self.mark("first_approve")
+        else:
+            r["review_cycles"] = r.get("review_cycles", 0) + 1
+            r["last_reviewed"] = h if role == "review" else r.get("last_reviewed")
+            text = "\n".join(f"- {f.get('id', '')} {f.get('file', '')}:{f.get('line', '')} {f.get('text', '')}"
+                             for f in res.get("findings", [])) or res.get("summary", "")
+            r[f"{role}_findings"] = text
+            r.setdefault("feedback", []).append(f"{role.capitalize()} findings on {h[:10]} (fix all, then commit):\n{text}")
+
+    def done_review(self, rec, code):
+        self._review_done("review", rec)
+
+    def done_security(self, rec, code):
+        self._review_done("security", rec)
+
+    def done_quick(self, rec, code):
+        if code == 0:
+            self.r["quick_ok"] = rec["head"]
+        else:
+            tail = Path(rec["log"]).read_text(errors="replace")[-2500:]
+            self.r.setdefault("feedback", []).append(f"Supervisor: quick checks failed on {rec['head'][:10]}:\n{tail}")
+            self.r["green"] = None
+
+    def done_baseline(self, rec, code):
+        ok = (self.dir / "results" / "full.base.json").is_file() and code == 0
+        self.r["baseline"]["state"] = "done" if ok else "failed"
+        if not ok:
+            self.r.setdefault("residual", []).append(f"base full-suite run failed (see {rec['log']})")
+
+    def done_full(self, rec, code):
+        r = self.r
+        h = rec["head"]
+        rc, cmp_, err = self.compare_full()
+        r["full_result"] = {"head": h, "rc": rc, **{k: len(v) for k, v in cmp_.items()}, "err": err[:300]}
+        bad = cmp_.get("new", []) + cmp_.get("rerun-head", []) + cmp_.get("rerun-group", [])
+        if rc == 0 and not bad and cmp_:
+            r["full_ok"] = h
+            self.mark("full_ok")
+        else:
+            r["full_fails"] = r.get("full_fails", 0) + 1
+            listing = "\n".join(f"- {n}" for n in bad[:60]) or err
+            if r["full_fails"] >= 3:
+                self.ask(f"The full suite still shows failures absent on the base after 3 rounds:\n{listing}")
+            else:
+                r.setdefault("feedback", []).append(
+                    f"Supervisor: the full suite on {h[:10]} has failures that do not fail on the base (fix them; "
+                    f"never weaken a test):\n{listing}")
+            r["green"] = None
+
+    def step(self):
+        r = self.r
+        self.reap()
+        if r["state"] in ("paused", "closed"):
+            return
+        # publishing only as the run's instruction says (--push, --draft-pr); never cpipe's own default
+        if r.get("push") == "each" and (not self.running("build") or r.get("push_while_building", True)):
+            self.push()
+        if r.get("pushed") and (r.get("draft_pr") or r.get("pr")):
+            self.ensure_pr()
+        if self.checks() and (self.checks() or {}).get("full") and "full" not in r.get("skipped", []) \
+                and not r.get("baseline") and not self.running("baseline"):
+            self.start_baseline()
+        if r["state"] == "needs_input":
+            return
+        if self.running("build") or self.running("plan"):
+            return
+        h = self.head()
+        if r.get("feedback") and not self.running("quick"):
+            fb = r["feedback"]
+            self.kill("full")  # the builder is about to change the tree under it; the next head gets a new run
+            self.launch("build", extra={})
+            r["feedback"] = []
+            r["green"] = None
+            self.event("build_resumed", items=len(fb))
+            return
+        if not r.get("rounds", {}).get("build"):
+            self.launch("build", fresh=True)
+            return
+        if not r.get("green") or r["green"] != h:
+            # nothing running, no green on this head and no queued feedback: an answered question, a resume, or a
+            # commit made outside the builder. The warm builder continues from the repository as it stands.
+            r.setdefault("feedback", []).append("Supervisor: continue from the current repository state "
+                                                f"(HEAD {h[:10]}) and finish the round.")
+            return
+        if r.get("push") == "each" and r.get("pushed") != h:
+            return  # push refused; ask() already raised it
+        gates = self.gate_state(h)
+        if not gates["quick"]:
+            if not self.running("quick"):
+                self.start_quick(h)
+            return
+        if not gates["review"] and not self.running("review"):
+            if r.get("review_cycles", 0) >= REVIEW_CAP:
+                self.ask(f"{REVIEW_CAP} review cycles on this task and the reviewer still has findings:\n"
+                         f"{r.get('review_findings', '')}\nReply with a note to continue, skip review, or merge-now.")
+                r["review_cycles"] = 0
+                return
+            start = r.get("last_reviewed") or r["base_sha"]
+            self.launch("review", fresh=True, extra={"range": f"{start}..{h}", "head": h,
+                                                     "prior": r.get("review_findings") or "None."})
+            r["procs"]["review"]["head"] = h
+        if not gates.get("security", True) and not self.running("security"):
+            self.launch("security", fresh=True, extra={"range": f"{r['base_sha']}..{h}", "head": h,
+                                                       "prior": r.get("security_findings") or "None."})
+            r["procs"]["security"]["head"] = h
+        if not gates["full"] and not self.running("full"):
+            b = (r.get("baseline") or {}).get("state")
+            if b in ("done", "cached"):
+                self.start_full(h)
+            elif b == "failed":
+                r.setdefault("skipped", []).append("full")
+                r.setdefault("residual", []).append("full-suite comparison not run: the base run failed")
+        if all(self.gate_state(h).values()):
+            self.ready(h)
+
+    def ready(self, h):
+        r = self.r
+        self.mark("ready")
+        if r.get("push") == "end" or (r.get("ready_when_done") and r.get("push") != "none"):
+            self.push(force_order=True)
+        if r.get("ready_when_done"):
+            self.ensure_pr(order=True)
+        if r.get("ready_when_done") and r.get("pr", {}).get("draft"):
+            self.gh("pr", "ready", str(r["pr"]["number"]))
+            r["pr"]["draft"] = False
+        if r.get("merge_when_done"):
+            self.merge(None)
+            return
+        self.finish(f"Reviewed and checked at {h[:10]}.")
+
+    def finish(self, line):
+        r = self.r
+        r["state"] = "closed"
+        self.mark("closed")
+        self.close_asks()
+        self.save()
+        self.notify("report", f"cpipe done: {r['title']}"[:200], self.report(line))
+        self.event("closed", line=line)
+
+    def report(self, line):
+        r, t = self.r, self.r.get("times", {})
+        t0 = t.get("start", now())
+
+        def at(k):
+            return f"{(t[k] - t0) / 60:.1f} min" if k in t else "—"
+        h = r.get("pushed") or self.head() or ""
+        g = self.gate_state(h) if h else {}
+        fr = r.get("full_result") or {}
+        rows = [line, "",
+                f"PR: {r.get('pr', {}).get('url', 'none')}{' (draft)' if r.get('pr', {}).get('draft') else ''}",
+                f"Head: {h[:10]}{'' if h == r.get('pushed') else ' (not pushed)'}  Branch: {r['branch']}  Base: {r['base']} ({r['base_sha'][:10]})",
+                "Gates on that head: " + (", ".join(f"{k} {'ok' if v else 'NOT passed'}" for k, v in g.items()) or "—"),
+                f"Full suite vs base: new {fr.get('new', '—')}, baseline {fr.get('baseline', '—')}, "
+                f"fixed {fr.get('fixed', '—')}" if fr else "Full suite vs base: not run",
+                f"Skipped on order: {', '.join(r.get('skipped', [])) or 'none'}",
+                f"Timeline: PR {at('draft')}, first green {at('first_green')}, reviewed {at('first_approve')}, "
+                f"full check {at('full_ok')}, ready {at('ready')}, closed {at('closed')}",
+                f"Rounds: {json.dumps(r.get('rounds', {}))}"]
+        if r.get("residual"):
+            rows.append("Residual: " + "; ".join(r["residual"]))
+        if r.get("build_result", {}).get("summary"):
+            rows += ["", "Builder: " + r["build_result"]["summary"][:1500]]
+        return "\n".join(rows)
+
+
+# ---------------------------------------------------------------- commands
+
+def loop(run_dir):
+    run_dir = Path(run_dir).resolve()
+    lock = open(run_dir / "supervisor.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("cpipe: another supervisor owns this run", file=sys.stderr)
+        return 0
+    lock.write(str(os.getpid()))
+    lock.flush()
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    while not stop:
+        run = Run(run_dir)
+        if run.r["state"] == "closed":
+            undetach(run_dir)
+            return 0
+        try:
+            run.orders()
+            if run.r["state"] != "closed":
+                run.step()
+            run.save()
+        except Exception as exc:  # a failing tick is logged and retried; launchd restarts a crashed process
+            run.event("tick_error", err=f"{type(exc).__name__}: {exc}"[:800])
+            errs = run.r["tick_errors"] = run.r.get("tick_errors", 0) + 1
+            if errs == 20:
+                run.ask(f"The supervisor failed 20 ticks in a row; last error: {exc}")
+            run.save()
+        else:
+            run.r["tick_errors"] = 0
+        time.sleep(TICK)
+    return 0
+
+
+def detach(run_dir):
+    """Keep the supervisor alive outside the gateway: a per-run LaunchAgent (macOS) or user unit (Linux); both
+    restart it after a crash or reboot and leave its workers running (AbandonProcessGroup / KillMode=process)."""
+    run_dir = Path(run_dir).resolve()
+    rid = run_id(run_dir)
+    argv = [sys.executable, str(Path(__file__).resolve()), "run", str(run_dir)]
+    log = str(run_dir / "logs" / "supervisor.txt")
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "SHELL", "TMPDIR", "HERMES_HOME")
+           if k in os.environ}
+    env.update({k: v for k, v in os.environ.items() if k.startswith("CPIPE_")})
+    mode = os.environ.get("CPIPE_DETACH", "auto")
+    if mode in ("auto", "launchd") and sys.platform == "darwin" and shutil.which("launchctl"):
+        label = f"com.hermes.cpipe.{rid}"
+        plist = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+        import plistlib
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_bytes(plistlib.dumps({
+            "Label": label, "ProgramArguments": argv, "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
+            "AbandonProcessGroup": True, "ThrottleInterval": 10, "WorkingDirectory": str(run_dir),
+            "StandardOutPath": log, "StandardErrorPath": log, "EnvironmentVariables": env}))
+        dom = f"gui/{os.getuid()}"
+        sh(["launchctl", "bootout", f"{dom}/{label}"], check=False)
+        sh(["launchctl", "bootstrap", dom, str(plist)])
+        return f"launchd {label}"
+    if mode in ("auto", "systemd") and sys.platform.startswith("linux") and shutil.which("systemctl") and \
+            sh(["systemctl", "--user", "is-system-running"], check=False).stdout.strip() in ("running", "degraded"):
+        unit = f"cpipe-{rid}"
+        path = Path.home() / ".config/systemd/user" / f"{unit}.service"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        envs = "\n".join(f"Environment={shlex.quote(f'{k}={v}')}" for k, v in env.items())
+        path.write_text(f"[Unit]\nDescription=cpipe supervisor {run_dir}\n\n[Service]\nExecStart={shlex.join(argv)}\n"
+                        f"WorkingDirectory={run_dir}\n{envs}\nRestart=on-failure\nRestartSec=5\nKillMode=process\n"
+                        f"StandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n")
+        sh(["systemctl", "--user", "daemon-reload"])
+        sh(["systemctl", "--user", "enable", "--now", unit])
+        return f"systemd --user {unit}"
+    with open(log, "a") as f:
+        subprocess.Popen(argv, start_new_session=True, stdout=f, stderr=f, stdin=subprocess.DEVNULL, env=env)
+    return "setsid (no restart after a crash or reboot on this host)"
+
+
+def undetach(run_dir):
+    rid = run_id(run_dir)
+    plist = Path.home() / "Library/LaunchAgents" / f"com.hermes.cpipe.{rid}.plist"
+    if plist.exists():
+        plist.unlink()  # exit 0 is not restarted (SuccessfulExit false); the label unloads at logout
+    unit = Path.home() / ".config/systemd/user" / f"cpipe-{rid}.service"
+    if unit.exists():
+        sh(["systemctl", "--user", "disable", f"cpipe-{rid}"], check=False)
+        unit.unlink()
+
+
+def start(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog="cpipe start")
+    ap.add_argument("run_dir")
+    ap.add_argument("--worktree", required=True)
+    ap.add_argument("--base", required=True, help="base ref, e.g. origin/IC-develop")
+    ap.add_argument("--branch", required=True)
+    ap.add_argument("--repo", required=True, help="GitHub owner/name")
+    ap.add_argument("--task", required=True, help="task.md written in the chat")
+    ap.add_argument("--title")
+    ap.add_argument("--remote", default="origin")
+    for role, default in (("build", "forge"), ("review", "sentry"), ("security", "cypher"), ("plan", "archon")):
+        ap.add_argument(f"--{role}", default=default, help=f"profile for the {role} role")
+    ap.add_argument("--checks", help="checks.json to start from (else the repo cache, else the builder writes it)")
+    ap.add_argument("--push", choices=("each", "end", "none"), default="none",
+                    help="only what Christian asked for: push each commit, push once at the end, or not at all")
+    ap.add_argument("--draft-pr", action="store_true", help="Christian asked for a draft PR: open it at the first push")
+    ap.add_argument("--ready-when-done", action="store_true")
+    ap.add_argument("--merge-when-done", action="store_true")
+    ap.add_argument("--merge-method", choices=("squash", "merge", "rebase"))
+    ap.add_argument("--pr", type=int, help="adopt an open PR for this branch")
+    ap.add_argument("--no-detach", action="store_true", help="tests: write the run, start nothing")
+    a = ap.parse_args(argv)
+    d = Path(a.run_dir).resolve()
+    if (d / "run.json").exists():
+        raise SystemExit(f"cpipe: {d} already has a run; use status/ctl")
+    wt = str(Path(a.worktree).resolve())
+    base_sha = sh(["git", "-C", wt, "rev-parse", f"{a.base}^{{commit}}"]).stdout.strip()
+    for sub in ("logs", "out", "briefs", "ctl", "results"):
+        (d / sub).mkdir(parents=True, exist_ok=True)
+    task = Path(a.task).read_text()
+    atomic_write(d / "task.md", task)
+    title = a.title or next((l.lstrip("# ").strip() for l in task.splitlines() if l.strip()), "cpipe task")[:120]
+    repo_cache = CACHE / "repos" / a.repo.replace("/", "__") / "checks.json"
+    src = Path(a.checks) if a.checks else repo_cache if repo_cache.is_file() else None
+    if src:
+        shutil.copyfile(src, d / "checks.json")
+    hp = None if os.environ.get("CPIPE_NOTIFY_CMD") else hermes_python()
+    notify_cmd = shlex.split(os.environ["CPIPE_NOTIFY_CMD"]) if os.environ.get("CPIPE_NOTIFY_CMD") \
+        else [hp, str(BIN / "notify.py")]
+    tgt = sh([*notify_cmd, "target"]).stdout.strip()
+    atomic_write(d / "notify-target.json", tgt)
+    os.chmod(d / "notify-target.json", 0o600)
+    r = {"engine": 5, "state": "active", "title": title, "worktree": wt, "base": a.base, "base_sha": base_sha,
+         "base_branch": a.base.split("/", 1)[1] if a.base.startswith(f"{a.remote}/") else a.base,
+         "branch": a.branch, "repo": a.repo, "remote": a.remote,
+         "profiles": {"build": a.build, "review": a.review, "security": a.security, "plan": a.plan},
+         "push": a.push, "draft_pr": a.draft_pr, "ready_when_done": a.ready_when_done, "merge_when_done": a.merge_when_done,
+         "merge_method": a.merge_method, "notify_cmd": notify_cmd,
+         "hermes_cmd": shlex.split(os.environ.get("CPIPE_HERMES_CMD", "hermes")),
+         "gh_cmd": shlex.split(os.environ.get("CPIPE_GH_CMD", "gh")), "repo_checks": str(repo_cache),
+         "times": {"start": now()}, "procs": {}, "rounds": {}, "feedback": []}
+    if a.pr:
+        r["pr"] = {"number": a.pr, "url": f"https://github.com/{a.repo}/pull/{a.pr}", "draft": True}
+    atomic_write(d / "run.json", json.dumps(r, indent=2, sort_keys=True))
+    # the chat's own runs, so `/cpipe merge` etc. find this run without the model in between
+    atomic_write(ROOT / "runs5" / f"{run_id(d)}.json", json.dumps({
+        "run_dir": str(d), "title": title, "started": now(),
+        "session_key": os.environ.get("HERMES_SESSION_KEY", ""), "session_id": os.environ.get("HERMES_SESSION_ID", "")}))
+    how = "not started (--no-detach)" if a.no_detach else detach(d)
+    print(f"cpipe 5 run started: {d}\nsupervisor: {how}\nstatus: python3 {__file__} status {d}")
+
+
+def ctl(argv):
+    if len(argv) < 2:
+        raise SystemExit(__doc__)
+    wait = 0.0
+    if "--wait" in argv:
+        i = argv.index("--wait")
+        wait, argv = float(argv[i + 1]), argv[:i] + argv[i + 2:]
+    d, verb, arg = Path(argv[0]).resolve(), argv[1], " ".join(argv[2:]) or None
+    if verb not in VERBS:
+        raise SystemExit(f"cpipe ctl: verbs are {', '.join(VERBS)}")
+    name = f"{time.time_ns()}-{os.getpid()}.json"
+    atomic_write(d / "ctl" / name, json.dumps({"verb": verb, "arg": arg, "from": "christian"}))
+    if not supervisor_alive(d):
+        print("cpipe: supervisor was not running; restarted it: " + detach(d))
+    done = d / "ctl" / "done" / name
+    end = time.time() + wait
+    while time.time() < end and not done.exists():
+        time.sleep(0.5)
+    print(json.loads(done.read_text())["outcome"] if done.exists() else f"queued: {verb} (supervisor applies it "
+                                                                          f"within {TICK:.0f}s)")
+
+
+def supervisor_alive(d):
+    try:
+        with open(Path(d) / "supervisor.lock", "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return False
+    except BlockingIOError:
+        return True
+
+
+def status(argv):
+    run = Run(argv[0])
+    r = run.r
+    h = run.head()
+    print(f"{r['title']}\nstate: {r['state']}{' — ' + r['question'] if r.get('question') else ''}")
+    print(f"supervisor: {'alive' if supervisor_alive(run.dir) else 'NOT running'}")
+    print(f"head {h[:10]} pushed {str(r.get('pushed'))[:10]} green {str(r.get('green'))[:10]}")
+    print(f"PR: {r.get('pr', {}).get('url', 'none')}")
+    print("gates: " + ", ".join(f"{k} {'ok' if v else '…'}" for k, v in run.gate_state(h).items()))
+    for name, rec in r.get("procs", {}).items():
+        print(f"running: {name} pid {rec['pid']} {(now() - rec['began']) / 60:.1f} min  log {rec['log']}")
+    if r.get("baseline"):
+        print(f"baseline: {r['baseline']}")
+    if r.get("full_result"):
+        print(f"full: {r['full_result']}")
+
+
+def main(argv):
+    if not argv:
+        raise SystemExit(__doc__)
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "start":
+        start(rest)
+    elif cmd == "run":
+        return loop(rest[0])
+    elif cmd == "ctl":
+        ctl(rest)
+    elif cmd == "status":
+        status(rest)
+    elif cmd == "detach":
+        print(detach(rest[0]))
+    else:
+        raise SystemExit(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]) or 0)

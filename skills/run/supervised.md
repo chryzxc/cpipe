@@ -1,0 +1,57 @@
+# cpipe: supervised run (default)
+
+The chat sets the run up and hands it to a supervisor that runs outside the gateway. The supervisor pushes and
+opens a PR only as Christian's instruction for this run says, resumes one warm builder session for every round, starts the
+independent reviewers, runs the full test suite once against a cached base result, and writes to this chat (a
+notification and a wake) when it needs Christian or when it is done. A gateway restart does not stop it.
+
+Do only the steps below in this turn; do not load delivery.md or the step files.
+
+## 1. Set up (one pass, no questions unless the repository is genuinely ambiguous)
+
+1. Repository, base and branch: follow `steps/setup.md` items 1–3 only (repository and base, branch name,
+   worktree). Fetch the base first. A task on an existing PR or branch continues that branch (pass `--pr <n>`).
+2. Write the task to `<run dir>/task.md` before starting: Christian's words verbatim first, then (under
+   "## Notes") only facts he gave in this chat that the task needs (issue text, links, decisions). The run dir is
+   `$(git -C <worktree> rev-parse --path-format=absolute --git-common-dir)/worktrees/<worktree name>/cpipe5`
+   (create it).
+3. Ready the worktree's dependencies when the lockfile's install is missing (`worktree-gateway` covers env files
+   and installs). Do not run any test suite here: the supervisor computes the base result itself.
+
+## 2. Start it
+
+```sh
+python3 <skill dir>/bin/supervisor.py start <run dir> --worktree <worktree> --base <remote>/<base> \
+  --branch <branch> --repo <owner/name> --task <run dir>/task.md [--title "<short title>"] \
+  [--build <profile>] [--review <profile>] [--security <profile>] [--plan <profile>] \
+  [--push each|end|none] [--draft-pr] [--ready-when-done] [--merge-when-done] [--merge-method squash|merge|rebase] [--pr <n>]
+```
+
+- Profiles come from `~/.hermes/cpipe.yaml` `roles:` (build, review, security, plan); the defaults are forge,
+  sentry, cypher, archon. A role the file removes still needs a profile here: use the chat's own profile.
+- Publishing comes only from what Christian said for this task (or his standing instruction in memory), never
+  from cpipe: `--push each` when he asked for incremental pushes, `--push end` when he asked for the branch pushed
+  once done, `--draft-pr` when he asked for a draft PR (with `--push each` it opens at the first push). Nothing
+  said about pushing or a PR: leave both out, and nothing is pushed.
+- `--ready-when-done` when Christian asked for the PR to be ready for review at the end; `--merge-when-done`
+  when he asked for it to be merged once done (`--merge-method` if he named one).
+- Run it from this chat's terminal so the run is bound to this chat (it reads the chat's session from the
+  environment). It prints the supervisor's mode (launchd, systemd or setsid). Check it with
+  `supervisor.py status <run dir>` a few seconds later: the supervisor is `alive` and the builder is running.
+
+Reply to Christian in three lines: the branch and worktree, what will be pushed or opened as he asked, and
+that he will hear back here when it needs him or is done. Then end the turn. Do not wait, poll or sleep.
+
+## 3. Later turns
+
+- **Christian's word is executed, never judged.** Merge, push, mark ready, skip a gate, pause, resume, stop or a
+  note for the builder go through `supervisor.py ctl <run dir> <verb> [arg] --wait 60` (verbs: merge-now
+  [squash|merge|rebase], push, ready, skip quick|review|security|full, pause, resume, stop, note <text>), or he
+  types `/cpipe merge` (etc.) and the plugin sends it without a model. Relay its one-line result exactly; the
+  supervisor itself reports what a merge does not contain. Do not refuse, re-ask or add a gate.
+- **A "cpipe needs you" notification** is a question from the run: show it to Christian. His answer goes back as
+  `ctl ... note "<his words>"` (or the verb he chose).
+- **A "cpipe done" notification** is the final report: relay it as is (PR, head, gates, full-suite comparison,
+  timeline). Do not re-run checks.
+- **Status:** `supervisor.py status <run dir>`; logs are in `<run dir>/logs/`.
+- A supervisor that is not alive is restarted by any `ctl` call, or `supervisor.py detach <run dir>`.
