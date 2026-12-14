@@ -362,9 +362,9 @@ def _steering(user_message=None, session_id="", **_):
 
 REFUSAL_REJECTED = ("[cpipe] `now.md` records `Blocker: provider-refused`, but {reason}. That is not a provider "
                     "refusal, so the run goes on (roles.md, When a role fails). Remove the blocker from `## Current`. "
-                    "For a command the guard found too long or complex, split it into short commands or add the probe "
-                    "as a test file in the worktree and run it with the project's own runner; for an approval prompt, "
-                    "follow recovery.md, Limits. Then do the next item.\n")
+                    "For a command the guard found too long or complex, do what its message says: split it into "
+                    "smaller commands it can read (never move it into a file to get past the check); for an approval "
+                    "prompt, follow recovery.md, Limits. Then do the next item.\n")
 
 
 UNFINISHED = ("[cpipe] The run's gate still has work, so this turn cannot end here: {verdict}\n"

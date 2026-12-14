@@ -345,7 +345,8 @@ def test_a_guard_block_reported_as_a_refusal_does_not_stop_the_run(run):
         assert not plugin._provider_pause(path)
         follow = plugin._unfinished(session_id='owner', final_response=reply)
         assert follow and follow['action'] == 'continue'
-        assert 'not a provider refusal' in follow['message'] and 'split it into short commands' in follow['message']
+        assert 'not a provider refusal' in follow['message'] and 'smaller commands it can read' in follow['message']
+        assert 'never move it into a file' in follow['message']
     (path / 'now.md').write_text('## Current\nBlocker: provider-refused\nRefusal evidence: qa.txt\n')
     automatic = chat.turn('guard', reply, '[cpipe watcher] Automatic continuation.')
     queued = chat.queued.pop()
