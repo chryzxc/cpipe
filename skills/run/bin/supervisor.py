@@ -282,6 +282,14 @@ class Run:
         r = self.r
         if verb == "note":
             r.setdefault("feedback", []).append(f"Christian: {arg}")
+            if r["state"] == "closed":
+                # follow-up work on a finished run goes through the same gates: build, then a delta review of
+                # exactly the new commits (from last_reviewed), checks, and a new report
+                r["state"] = "active"
+                for k in ("ready", "closed", "merged"):
+                    r.get("times", {}).pop(k, None)
+                self.event("reopened", note=arg)
+                return "run reopened: the note goes to the builder, and its commits are reviewed before the next report"
             return self.answered("note queued for the builder's next round")
         if verb == "skip":
             if arg not in GATES:
@@ -855,11 +863,14 @@ def loop(run_dir):
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     while not stop:
         run = Run(run_dir)
+        try:
+            run.orders()  # before the closed check: Christian's order to a finished run (a follow-up note) reopens it
+        except Exception as exc:
+            run.event("tick_error", err=f"{type(exc).__name__}: {exc}"[:800])
         if run.r["state"] == "closed":
             undetach(run_dir)
             return 0
         try:
-            run.orders()
             if run.r["state"] != "closed":
                 run.step()
             run.save()
@@ -991,6 +1002,8 @@ def start(argv):
          "hermes_cmd": shlex.split(os.environ.get("CPIPE_HERMES_CMD", "hermes")),
          "gh_cmd": shlex.split(os.environ.get("CPIPE_GH_CMD", "gh")), "repo_checks": str(repo_cache),
          "times": {"start": now()}, "procs": {}, "rounds": {}, "feedback": []}
+    if a.no_detach:
+        r["no_detach"] = True  # tests run the loop themselves; ctl must not start a service for this run
     if a.pr:
         r["pr"] = {"number": a.pr, "url": f"https://github.com/{a.repo}/pull/{a.pr}", "draft": True}
     atomic_write(d / "run.json", json.dumps(r, indent=2, sort_keys=True))
@@ -1014,7 +1027,7 @@ def ctl(argv):
         raise SystemExit(f"cpipe ctl: verbs are {', '.join(VERBS)}")
     name = f"{time.time_ns()}-{os.getpid()}.json"
     atomic_write(d / "ctl" / name, json.dumps({"verb": verb, "arg": arg, "from": "christian"}))
-    if not supervisor_alive(d):
+    if not supervisor_alive(d) and not json.loads((d / "run.json").read_text()).get("no_detach"):
         print("cpipe: supervisor was not running; restarted it: " + detach(d))
     done = d / "ctl" / "done" / name
     end = time.time() + wait

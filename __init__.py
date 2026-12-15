@@ -173,6 +173,10 @@ def register(ctx):
                 if len(turns) >= 128:
                     turns.pop(next(iter(turns)), None)
                 turns[session_id] = (turn_id, _text(user_message)[:240])
+            if session_id and not os.environ.get("CPIPE_STEP"):
+                if len(_SAID) >= 128:
+                    _SAID.pop(next(iter(_SAID)), None)
+                _SAID[session_id] = _text(user_message)[:4000]
             return _steering(user_message=user_message, session_id=session_id)
 
         def finish(session_id="", turn_id="", response_text="", **_):
@@ -192,6 +196,7 @@ def register(ctx):
         ctx.register_hook("pre_llm_call", before)
         ctx.register_hook("pre_verify", verify)
         ctx.register_hook("transform_llm_output", finish)
+        ctx.register_hook("pre_tool_call", _ship_guard)
     if hasattr(ctx, "register_system_prompt_section"):
         ctx.register_system_prompt_section("cpipe.run", _pinned, max_chars=PINNED_MAX)
 
@@ -434,6 +439,117 @@ def _facts():
 def _gate(run, session_id):
     """`cpipe.py gate` on the run: the facts decide what is left, not the chat's last reply."""
     return _facts().gate(run, str(session_id or "") or None)
+
+
+# Shipping a PR: marking it ready or merging it, from this chat (gh, the GitHub API, or a supervised run's ctl).
+SHIP = re.compile(r"\bgh\s+pr\s+(?:ready|merge)\b(?![^;&|\n]*--undo)|\bgh\s+api\b[^;&|\n]*/pulls/\d+/merge\b"
+                  r"|\bsupervisor\.py\s+ctl\s+\S+\s+(?:ready|merge-now)\b")
+# Christian's own word in the current turn decides, never the model's judgment: an order to merge or undraft now,
+# or to skip the review, ships as he says. "Once done" / "when it passes" leaves the review part of "done".
+SHIP_ORDER = re.compile(r"\b(?:merge|undraft|mark\b[^.\n]{0,20}\bready|ready for review)\b", re.I)
+SHIP_LATER = re.compile(r"\b(?:once|when|after|if|as soon as)\b[^.\n]{0,25}\b(?:done|finish\w*|complete\w*|review\w*|"
+                        r"pass\w*|green|fixed|ready)\b|\b(?:then|and)\b[^.\n]{0,15}\b(?:merge|undraft|mark)\b", re.I)
+SKIP_REVIEW = re.compile(r"\b(?:skip|without|no|ignore|bypass|don'?t\s+(?:need|wait\s+for|run))\b[^.\n]{0,25}\breview",
+                         re.I)
+_SAID = {}  # session id -> the user's message of its current turn (pre_llm_call)
+
+SHIP_BLOCKED = ("[cpipe] Not shipped: code changed after the last review ({reviewed}..HEAD: {files}). One cpipe run "
+                "ships only reviewed code (steps/review.md, Every change is reviewed), including work done after "
+                "the run reported. First {route}; fix its **act** findings the same way, then run this command "
+                "again. This check yields only to Christian's own words in his current message (an order to merge "
+                "or undraft now, or to skip review), never to your judgment.")
+
+
+def _ordered(message):
+    m = _text(message)
+    return bool(SKIP_REVIEW.search(m) or (SHIP_ORDER.search(m) and not SHIP_LATER.search(m)))
+
+
+def _git_lines(tree, *args):
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", str(tree), *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return p.stdout.split("\n") if p.returncode == 0 else []
+
+
+def _ship_dirs(args):
+    """The directories the command works in: its workdir and any `cd <dir>` / `git -C <dir>` it runs."""
+    cmd = str(args.get("command") or "")
+    dirs = [args.get("workdir")] + re.findall(r"(?:^|[;&|(]\s*)cd\s+([^\s;&|)]+)", cmd) + \
+        re.findall(r"\bgit\s+-C\s+([^\s;&|)]+)", cmd)
+    return [Path(os.path.expanduser(d.strip("'\""))) for d in dirs if d]
+
+
+def _v5_unreviewed(run_dir):
+    """A supervised run's (reviewed, [files]) changed since its last review, or None (no review yet, skipped)."""
+    try:
+        r = json.loads((Path(run_dir) / "run.json").read_text())
+    except (OSError, ValueError):
+        return None
+    reviewed, wt = r.get("last_reviewed"), r.get("worktree")
+    if not reviewed or not wt or "review" in r.get("skipped", []):
+        return None
+    head = "".join(_git_lines(wt, "rev-parse", "HEAD")).strip()
+    if not head or head == reviewed:
+        return None
+    exempt = _facts().UNREVIEWED_EXEMPT
+    files = sorted({f for f in _git_lines(wt, "diff", "--name-only", reviewed, "HEAD") +
+                    _git_lines(wt, "diff", "--name-only", "HEAD") if f and not exempt.search(f)})
+    return (reviewed, files) if files else None
+
+
+def _ship_runs(session_id, args):
+    """(kind, run dir) of each cpipe run the command could ship: this chat's registered run, the run that owns the
+    command's worktree (also after it reported), and this chat's supervised runs (closed ones too)."""
+    found, trees = [], set()
+    if (run := _run_dir({"session_id": session_id})) and run.is_dir():
+        found.append(("classic", run))
+    for d in _ship_dirs(args):
+        top = "".join(_git_lines(d, "rev-parse", "--show-toplevel")).strip()
+        gitdir = "".join(_git_lines(d, "rev-parse", "--absolute-git-dir")).strip()
+        if top:
+            trees.add(str(Path(top).resolve()))
+        if gitdir and (Path(gitdir) / "cpipe" / "spec.md").is_file():
+            found.append(("classic", Path(gitdir) / "cpipe"))
+    ids = set(_lineage(str(session_id or "")))
+    for f in (_root() / "cpipe" / "runs5").glob("*.json"):
+        try:
+            reg = json.loads(f.read_text())
+            wt = json.loads((Path(reg["run_dir"]) / "run.json").read_text()).get("worktree")
+        except (OSError, ValueError, KeyError):
+            continue
+        if reg.get("session_id") in ids or (wt and str(Path(wt).resolve()) in trees):
+            found.append(("supervised", Path(reg["run_dir"])))
+    return list(dict.fromkeys(found))
+
+
+def _ship_guard(tool_name="", args=None, session_id="", **_):
+    """pre_tool_call: a PR is marked ready or merged only at a reviewed head (steps/review.md, Every change is
+    reviewed). Covers the chat's own commands after a run's last review, which the run's gate never sees."""
+    args = args if isinstance(args, dict) else {}
+    if tool_name != "terminal" or os.environ.get("CPIPE_STEP") or not SHIP.search(str(args.get("command") or "")):
+        return None
+    if _ordered(_SAID.get(session_id, "")):
+        return None
+    for kind, run in _ship_runs(session_id, args):
+        try:
+            left = _facts().unreviewed(run) if kind == "classic" else _v5_unreviewed(run)
+        except Exception:
+            left = None
+        if not left:
+            continue
+        files = ", ".join(left[1][:8]) + (" …" if len(left[1]) > 8 else "")
+        if kind == "classic":
+            route = (f"launch a delta review of exactly `{left[0][:9]}..HEAD` with step.sh on the run {run} (past the "
+                     f"review cap too)")
+        else:
+            sup = Path(__file__).resolve().parent / "skills" / "run" / "bin" / "supervisor.py"
+            route = (f"send the change back through its supervised run, which reviews it: `python3 {sup} ctl {run} "
+                     f"note \"<Christian's request>\"` (this reopens a closed run)")
+        return {"action": "block", "message": SHIP_BLOCKED.format(reviewed=left[0][:9], files=files, route=route)}
+    return None
 
 
 def _lanes_line():

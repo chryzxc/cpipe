@@ -224,6 +224,34 @@ def test_every_commit_is_reviewed_before_the_report(world):
     assert reviewed[-1] == head
 
 
+def test_a_note_after_the_report_reopens_the_run_and_reviews_the_follow_up(world):
+    """The #6101 miss: after the run reported, Christian asked for another fix; it was committed and the PR shipped
+    without a review, and a review he asked for later found regressions. A note to a closed run reopens it: the
+    builder does the work and the reviewer sees exactly the new commits before the run reports again."""
+    run = _start(world, {'review': ['approve', 'approve']})
+    tmp, fake, wt, env = world
+    _finish(world, run)
+    first = _git(wt, 'rev-parse', 'HEAD')
+    assert _state(run)['review_ok'] == first
+    out = subprocess.run([sys.executable, str(SUP), 'ctl', str(run), 'note', 'also fix the export'], env=env,
+                         capture_output=True, text=True, timeout=60).stdout
+    assert 'queued: note' in out and 'restarted' not in out  # a --no-detach run never starts a service
+    p = _loop(world, run)  # as the service ctl restarts would
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'closed' and _state(run)['rounds']['build'] == 2)
+    finally:
+        p.kill()
+    done = [json.loads(f.read_text()) for f in (run / 'ctl' / 'done').glob('*.json')]
+    assert 'reopened' in done[0]['outcome']
+    head = _git(wt, 'rev-parse', 'HEAD')
+    assert head != first and _state(run)['review_ok'] == head
+    reviews = [c['range'] for c in _lines(fake / 'calls.jsonl') if c['role'] == 'review']
+    assert reviews[-1] == f'{first}..{head}'  # a delta of the follow-up, not the whole PR again
+    n = _state(run)['rounds']['build']
+    assert 'Christian: also fix the export' in (run / 'briefs' / f'build-{n}.md').read_text()
+    assert len([x for x in _lines(fake / 'notify.jsonl') if x['kind'] == 'report']) == 2
+
+
 def test_a_new_full_suite_failure_goes_back_to_the_builder(world):
     tmp, fake, wt, env = world
     (wt / 'broken').write_text('yes')  # untracked: the head fails a test the base passes
