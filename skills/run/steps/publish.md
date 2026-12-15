@@ -58,7 +58,9 @@ change, before any build round or verify:
   waiting for verify.
 Never an empty or placeholder commit.
 
-The body is complete from the first push, with the sections above, written for the goal (Pull request): the
+The body is complete from the first push, with the sections above, written for the goal (Pull request). Even
+when only the failing test is pushed, it describes the whole pull request as it will read when ready, never what is
+done so far ("Adds regression coverage. The fix is in progress." is wrong): the
 problem and the cause the plan proved, with its RED evidence; the change the pull request makes; the references the
 user gave (an earlier pull request it builds on, a finding). Verification lists only checks observed on the pushed
 head; a check on local work waits until that work is pushed, and an unrun check is left out rather than listed as

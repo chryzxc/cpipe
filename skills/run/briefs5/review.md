@@ -13,7 +13,8 @@ ${task}
 ${prior}
 
 Check correctness against the task, callers and sibling paths the change misses, tests that prove the behavior
-(and were not weakened), error handling, and the PR text in `${pr_body}` against the diff. Run the tests that
+(and were not weakened), error handling, and the PR text in `${pr_body}` against the diff
+(it states the goal and the change directly, never the work's progress). Run the tests that
 cover the change if you need evidence. Report every finding in this one verdict.
 
 Write `${out}`: `{"status": "approve|changes|blocked", "head": "${head}", "summary": "<one paragraph>",

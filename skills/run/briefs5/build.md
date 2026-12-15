@@ -21,7 +21,10 @@ ${task}
    project root differs. Leave `full` out only when the project has no test suite.
 3. When this run includes a pull request (see Publishing below), write its title to `${pr_title}` (Conventional
    Commits style) and the body to `${pr_body}` before your first commit, and update both whenever the change
-   grows. Follow Christian's instructions for the PR text; the run does not impose its own.
+   grows. Christian's own PR-writing skill decides the text: find it among the installed skills (for example
+   `write-pr`), load it, and run its lint on the body if it has one. Without one, open with the goal and the change
+   the PR makes, stated directly, and describe the whole PR from the first push: never its progress ("the fix is in
+   progress", "verification is pending"); the draft flag already says it is not ready.
 4. For a bug: commit a failing test that reproduces it first, then the fix. Commit in small, working steps with
    Conventional Commits messages. Run the tests related to what you
    changed (never the whole suite: the supervisor runs it once at the end against the base) and the linter.
