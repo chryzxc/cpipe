@@ -106,13 +106,26 @@ def test_codex_completion_loop_uses_open_proof_not_status_prose(run, monkeypatch
     assert not chat.queued
 
 
-def test_finish_does_not_trigger_stop_and_explicit_stop_does(run):
+def test_the_users_stop_is_read_by_the_model_not_a_word_list(run):
+    """Any wording: the push after his turn puts his message first, and once the model holds the run
+    (`active --hold`), nothing pushes it until he lifts it. Only /stop is read without the model."""
+    path, _ = run
     chat = Chat()
     plugin.register(chat)
-    assert chat.turn('stop', 'Stopping now.', 'Please stop the run.', post=True) == 'Stopping now.'
+    for said in ('Please stop the run.', 'hang on, let me look at this first', 'Wait'):
+        chat.queued.clear()
+        chat.turn(f'stop-{said}', 'Stopping now.', said)
+        assert said in chat.queued[-1] and '--hold' in chat.queued[-1]  # the model judges it, with his words
+    (path / 'hold.json').write_text(json.dumps({'words': 'hang on, let me look at this first'}))
+    chat.queued.clear()
+    assert chat.turn('held', 'Held.', 'hang on, let me look at this first') == 'Held.'
+    assert not chat.queued
+    (path / 'hold.json').unlink()
+    assert chat.turn('slash', 'Stopping now.', '/cpipe-stop', post=True) == 'Stopping now.'
     assert not chat.queued
     assert 'continuing' in chat.turn('finish', 'There is still work to do.', 'Finish everything. Do not stop on a partial fix.')
-    assert len(chat.queued) == 1
+    assert len(chat.queued) == 1 and 'Finish everything' in chat.queued[-1]
+    assert 'Finish everything' not in plugin._their_word(path, '[cpipe watcher] automatic recovery') + 'x'
 
 
 def test_real_approval_or_armed_wait_do_not_restart_the_loop(run, monkeypatch):
@@ -292,7 +305,8 @@ def test_unchanged_gate_pause_gives_user_turn_context_without_restarting_wakes(r
     assert chat.turn('resume', 'Still incomplete.', prompt) == 'Still incomplete.'
     assert len(chat.queued) == plugin.GIVE_UP
     assert (path / 'watch.txt').read_text() == stamp
-    assert chat.hooks['pre_llm_call'](session_id='owner', user_message='stop') is None
+    assert chat.hooks['pre_llm_call'](session_id='owner', user_message='/stop') is None
+    assert '--hold' in chat.hooks['pre_llm_call'](session_id='owner', user_message='stop')['context']
 
 
 def test_exact_valid_report_ends_wakes_even_without_shell_session_id(run, monkeypatch):
@@ -309,7 +323,8 @@ def test_exact_valid_report_ends_wakes_even_without_shell_session_id(run, monkey
     assert not chat.queued and not plugin._run_dir({'session_id':'owner'})
 
 def test_users_finish_all_restarts_paused_recovery(run, monkeypatch):
-    """Linux report #4: "finish all the remaining" after a pause got one turn, then eight [SILENT] wakes."""
+    """Linux report #4: "finish all the remaining" after a pause got one turn, then eight [SILENT] wakes. The model
+    reads his words and records `active --resume`, which starts the recovery budget over; no phrase list decides."""
     path, _ = run
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: RESUME 1, RESUME 2')
     chat = Chat()
@@ -317,18 +332,18 @@ def test_users_finish_all_restarts_paused_recovery(run, monkeypatch):
     for n in range(plugin.GIVE_UP + 1):
         chat.turn(f'wake-{n}', '[SILENT]', '[cpipe watcher] automatic recovery')
     assert len(chat.queued) == plugin.GIVE_UP
-    said = 'Finish the task, all of the remaining work'
+    said = 'ok now get all of it over the line'
+    chat.turn('ignored', 'Lane 1 resumed.', said)
+    assert len(chat.queued) == plugin.GIVE_UP  # the model has not recorded what he meant
+    (path / 'now.md').write_text(f'## Instructions\n- [ ] "{said}"\n## Next\nx\n')
+    (path / 'hold.json').write_text('{"words": "wait"}')
+    print(plugin._facts().active(str(path), resume=said))
+    assert not (path / 'hold.json').exists() and not (path / 'watch.txt').exists()
     chat.turn('finish', 'Lane 1 resumed.', said)
     assert len(chat.queued) == plugin.GIVE_UP + 1
     assert 'never answer [SILENT]' in chat.queued[-1]
-
-
-def test_finish_all_phrasings():
-    for said in ('complete all of it', 'Finish the remaining lanes', 'continue with the rest', 'do all of them',
-                 'all remaining work must be done'):
-        assert plugin._finish_all(said), said
-    for said in ('[cpipe watcher] finish all', 'what is left?', 'stop', 'The missing proof is still yours to obtain.'):
-        assert not plugin._finish_all(said), said
+    with pytest.raises(SystemExit):
+        plugin._facts().active(str(path), resume='words he never said')
 
 
 def test_a_guard_block_reported_as_a_refusal_does_not_stop_the_run(run):

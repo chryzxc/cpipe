@@ -161,7 +161,9 @@ same finding is not progress. A fix you make for an **act** finding past the cap
 its delta review before it ships. The same holds after the report: work the user asks for on this branch (a
 follow-up fix, another review's findings) goes through the run again, a delta review of the new commits included,
 before the PR is marked ready or merged. The plugin refuses `gh pr ready` and `gh pr merge` while the run's
-worktree has unreviewed code, unless the user's own message orders it now or says to skip review.
+worktree has unreviewed code, unless the user's message in this turn (typed or answered in a clarify form) tells you to ship it anyway, as you
+read their words: then put their exact words on the command (`CPIPE_ORDER='<their words>' gh pr merge …`), and the
+plugin checks only that the words are theirs.
 
 ## Rules
 

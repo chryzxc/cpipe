@@ -89,8 +89,8 @@ When the user asked for a merge that waits on the work ("merge it once done", "m
 regressions"), merge each delivery once these hold, each one an item in `track.json` (`facts.md`) and `gate <run dir> --before-merge` says `READY`. The
 same conditions decide an instruction to mark a pull request ready, undraft it or get it ready to merge ("undraft
 the ones that are okay to merge"): mark each one ready once they hold, and leave the merge to the user. Use `gate <run dir> --before-ready` for that transition.
-Order: check the draft report, set an instruction that ends in the action `implemented` with evidence for its
-other parts, run the gate, do the action and read it back, set that instruction `done`, then write and post the
+Order: check the draft report; an instruction whose only part left, as you read the user's words, is the action
+itself is set `implemented` with evidence for its other parts and `--after merge` (or `--after ready`), run the gate, do the action and read it back, set that instruction `done`, then write and post the
 final report with the action's outcome. The gate never asks for what comes after the action. The conditions:
 - every check is pass or baseline on the committed tree (`compare` for each check: no new name, no rerun left);
 - every must-not-change item has its proof;
@@ -117,7 +117,7 @@ Mark the draft ready (`gh pr ready`) only when authorized and the action gate ho
 use the method the repository uses (`gh pr merge --squash`, `--merge` or `--rebase`), then read back its state.
 Hosted CI is judged against its base branch, never as a bare red or green: run `hosted <run dir> <pr>` once the
 checks finish. `PASS` and `BASELINE` mean the change adds no hosted failure; `WAIVED` means the user said not to wait for or be held by
-hosted CI (their words are quoted): merge as soon as the gate says `READY`, without waiting for running checks; `NEW` names the only failures this
+hosted CI, recorded with `grant <run dir> ci "<their words>"` once you read their words that way (they are quoted): merge as soon as the gate says `READY`, without waiting for running checks; `NEW` names the only failures this
 change owns (fix those, in scope, and nothing else); `RERUN` gives the one rerun of a cancelled job; `WAIT` is a
 wait line. A failure the base branch already has is never this delivery's problem: do not diagnose it, fix it,
 reproduce it locally, or hold the report, PR or merge for it. Say it once in the report as a baseline failure on

@@ -178,6 +178,7 @@ def register(ctx):
                     _SAID.pop(next(iter(_SAID)), None)
                 _SAID[session_id] = _text(user_message)[:4000]
                 _ASKED.pop(session_id, None)
+                _ANSWERED.pop(session_id, None)
             return _steering(user_message=user_message, session_id=session_id)
 
         def finish(session_id="", turn_id="", response_text="", **_):
@@ -191,8 +192,9 @@ def register(ctx):
             return f"{reply}\n\n{notice}" if reply and notice else notice
 
         def verify(session_id="", **kw):
-            if not _halt(turns.get(session_id, (None, ""))[1]):
-                return _unfinished(session_id=session_id, **kw)
+            said = turns.get(session_id, (None, ""))[1]
+            if not _halt(said):
+                return _unfinished(session_id=session_id, user_message=said, **kw)
 
         ctx.register_hook("pre_llm_call", before)
         ctx.register_hook("pre_verify", verify)
@@ -366,7 +368,12 @@ def _text(content):
 RUN_CONTEXT = ("Interpret the user's message in light of the open run, not by matching a command. If it asks for "
                "the outcome, adds evidence, or settles a decision, use the current gate to do the next permitted "
                "action now. A status question is not new authorization: inspect the evidence and answer it. "
-               "If the message changes or stops the task, honor that instead. Never infer permission to publish or "
+               "If the message changes or stops the task, honor that instead. Record what you "
+               "read in their words, quoted word for word under now.md's Instructions first: told to wait, pause "
+               "or stop, `cpipe.py active {run} --hold \"<their words>\"` (no wake pushes the run on); told to "
+               "carry on or finish the rest, `cpipe.py active {run} --resume \"<their words>\"` (lifts a hold and "
+               "restarts the recovery budget); a yes to more rounds or to skipping hosted CI, `cpipe.py grant` "
+               "(spec.md, Permission). Never infer permission to publish or "
                "retry an explicitly refused action. Finish independent work; if none remains, state the unmet "
                "criterion, owner, obstacle, what you tried, and what it prevents. Ask only for action the user alone can take.")
 
@@ -378,7 +385,9 @@ def _steering(user_message=None, session_id="", **_):
         return None
     run = _run_dir({"session_id": session_id})
     if run and run.is_dir():
-        return {"context": f"{STEERING}\n{RUN_CONTEXT}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
+        held = _held(run)
+        hold = f'\nThe user holds this run ("{_short(held, 300)}"): it waits for them; act on this message as they ask.' if held else ""
+        return {"context": f"{STEERING}\n{RUN_CONTEXT.format(run=run)}{hold}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
     return {"context": STEERING} if _pending(session_id) else None
 
 
@@ -446,17 +455,17 @@ def _gate(run, session_id):
 # Shipping a PR: marking it ready or merging it, from this chat (gh, the GitHub API, or a supervised run's ctl).
 SHIP = re.compile(r"\bgh\s+pr\s+(?:ready|merge)\b(?![^;&|\n]*--undo)|\bgh\s+api\b[^;&|\n]*/pulls/\d+/merge\b"
                   r"|\bsupervisor\.py\s+ctl\s+\S+\s+(?:ready|merge-now)\b")
-# Christian's own word in the current turn decides, never the model's judgment: an order to merge or undraft now,
-# or to skip the review, ships as he says. "Once done" / "when it passes" leaves the review part of "done".
-SHIP_ORDER = re.compile(r"\b(?:merge|undraft|mark\b[^.\n]{0,20}\bready|ready for review)\b", re.I)
-SHIP_LATER = re.compile(r"\b(?:once|when|after|if|as soon as)\b[^.\n]{0,25}\b(?:done|finish\w*|complete\w*|review\w*|"
-                        r"pass\w*|green|fixed|ready)\b|\b(?:then|and)\b[^.\n]{0,15}\b(?:merge|undraft|mark)\b", re.I)
-SKIP_REVIEW = re.compile(r"\b(?:skip|without|no|ignore|bypass|don'?t\s+(?:need|wait\s+for|run))\b[^.\n]{0,25}\breview",
-                         re.I)
+# The user's own word in the current turn decides, never the model's judgment alone. The model reads what the user
+# said and decides what it means; when that is an order to ship past this check, it puts their words on the command
+# (`CPIPE_ORDER='<their exact words>' gh pr merge ...`) and the guard checks only that the user said them in this
+# turn (typed, or answered in a clarify form). No keyword list decides what a message means.
+ORDER = re.compile(r"""\bCPIPE_ORDER=(?:'([^']*)'|"((?:[^"\\]|\\.)*)")""")
+
 _SAID = {}  # session id -> the user's message of its current turn (pre_llm_call)
 # session id -> what this turn's clarify calls returned: "answered", or "open" (nobody answered, or this chat has
 # no clarify tool). Reset at each turn's start. A ❓ or ⚠️ line in the reply notifies no one; only the call does.
 _ASKED = {}
+_ANSWERED = {}  # session id -> the user's answers in clarify forms during its current turn
 _ASKED_FOR = {}  # session id -> the gate a clarify call went unanswered on: asked once, not again on every wake
 
 
@@ -468,22 +477,46 @@ def _clarified(tool_name="", result=None, session_id="", **_):
         data = json.loads(result) if isinstance(result, str) else (result or {})
     except ValueError:
         data = {}
-    answered = isinstance(data, dict) and any(
-        isinstance(r, dict) and r.get("status") == "answered" for r in data.get("responses") or ())
+    said = [str(r.get("user_response") or "") for r in (data.get("responses") or ()) if isinstance(data, dict)
+            and isinstance(r, dict) and r.get("status") == "answered"]
     if len(_ASKED) >= 128:
         _ASKED.pop(next(iter(_ASKED)), None)
-    _ASKED[session_id] = "answered" if answered else _ASKED.get(session_id) or "open"
+    _ASKED[session_id] = "answered" if said else _ASKED.get(session_id) or "open"
+    if said:  # an answer in the clarify form is the user's own words in this turn, the same as a typed message
+        if len(_ANSWERED) >= 128:
+            _ANSWERED.pop(next(iter(_ANSWERED)), None)
+        _ANSWERED.setdefault(session_id, []).extend(s[:2000] for s in said)
 
 SHIP_BLOCKED = ("[cpipe] Not shipped: code changed after the last review ({reviewed}..HEAD: {files}). One cpipe run "
                 "ships only reviewed code (steps/review.md, Every change is reviewed), including work done after "
                 "the run reported. First {route}; fix its **act** findings the same way, then run this command "
-                "again. This check yields only to Christian's own words in his current message (an order to merge "
-                "or undraft now, or to skip review), never to your judgment.")
+                "again. If Christian's message in this turn (typed, or answered in a clarify form) tells you to ship "
+                "anyway, as you read his words, run the command again with his exact words in front of it: "
+                "`CPIPE_ORDER='<his words>' gh pr merge ...`. The guard checks only that the words are his; never "
+                "put words on it that he did not say.")
 
 
-def _ordered(message):
-    m = _text(message)
-    return bool(SKIP_REVIEW.search(m) or (SHIP_ORDER.search(m) and not SHIP_LATER.search(m)))
+_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+
+
+def _norm(text):
+    return " ".join(_text(text).translate(_QUOTES).lower().split())
+
+
+def _ordered(command, said):
+    """True when the command carries the user's own words from this turn (CPIPE_ORDER): their whole message or
+    answer, or 3+ words of it. Their meaning is the model's reading; this checks only that the words are theirs."""
+    found = ORDER.search(str(command or ""))
+    quote = _norm(found and (found[1] if found[1] is not None else found[2].replace('\\"', '"')))
+    if not quote:
+        return False
+    for message in said:
+        if _text(message).lstrip().startswith(("[", *MARKS)):
+            continue  # a watcher wake, a notification or a cpipe step is not the user speaking
+        message = _norm(message)
+        if message and (quote == message or (len(quote.split()) >= 3 and quote in message)):
+            return True
+    return False
 
 
 def _git_lines(tree, *args):
@@ -552,7 +585,7 @@ def _ship_guard(tool_name="", args=None, session_id="", **_):
     args = args if isinstance(args, dict) else {}
     if tool_name != "terminal" or os.environ.get("CPIPE_STEP") or not SHIP.search(str(args.get("command") or "")):
         return None
-    if _ordered(_SAID.get(session_id, "")):
+    if _ordered(args.get("command"), (_SAID.get(session_id, ""), *_ANSWERED.get(session_id, ()))):
         return None
     for kind, run in _ship_runs(session_id, args):
         try:
@@ -649,7 +682,7 @@ def _refusal_rejected(run):
     return REFUSAL_REJECTED.format(reason=rejected) if claimed and rejected else ""
 
 
-def _unfinished(session_id="", final_response="", **_):
+def _unfinished(session_id="", final_response="", user_message="", **_):
     """pre_verify: the chat is about to end its turn. While `cpipe.py gate` says FIX, only a wait or pause line
     (⏳) with work running may end it (ASK, only the user's answers left, ends on its ❓ lines); anything else (a question, a "not ready" summary, a wait on nothing)
     gets the gate's own verdict back."""
@@ -658,7 +691,7 @@ def _unfinished(session_id="", final_response="", **_):
         if not run or not run.is_dir():
             return None
         reply = _text(final_response).lstrip()
-        if _provider_pause(run):
+        if _provider_pause(run) or _held(run):
             return None
 
         if reply.startswith("⏳"):
@@ -669,7 +702,8 @@ def _unfinished(session_id="", final_response="", **_):
         verdict = _gate(run, session_id)
         if not verdict.startswith("FIX"):
             return None
-        return {"action": "continue", "message": _refusal_rejected(run) + UNFINISHED.format(verdict=_short(verdict, 1500))}
+        return {"action": "continue", "message": _their_word(run, user_message) + _refusal_rejected(run) +
+                UNFINISHED.format(verdict=_short(verdict, 1500))}
     except Exception:  # a hook never breaks a session
         return None
 
@@ -693,23 +727,36 @@ ASKS = {
              "verification route, then check the remaining requirements. Preserve verified work.",
 }
 STUCK_AT, GIVE_UP = 3, 8  # wake budget for an unchanged gate/checklist, not a completion exception
-HALT = re.compile(r"^(?:please\s+)?(?:/cpipe-stop\b|/stop\b|"
-                  r"(?:stop|pause|hold|cancel|abort)(?:\s+(?:this|the|cpipe)\s+run\b|[.!?\s]*$))", re.I)
-
-
-_FINISH_ALL = re.compile(r"\b(?:complete|finish|continue|resume|keep going|carry on|do)\b.{0,40}?\b(?:all|every|"
-                         r"rest|remaining|everything)\b|\b(?:all|every|rest|remaining|everything)\b.{0,30}?\b(?:complete|"
-                         r"finish|done)\b", re.I | re.S)
-
-
-def _finish_all(message):
-    """The user, not a watcher wake or a notification, told this chat to complete all the remaining work."""
-    text = _text(message).lstrip()
-    return bool(text) and text[:1] != "[" and bool(_FINISH_ALL.search(text[:600]))
+# What the user's words mean is the model's call (RUN_CONTEXT): a wait or stop it records with `cpipe.py active
+# <run> --hold "<their words>"`, a go-on with `--resume "<their words>"`. Only the slash commands are read here.
+HALT = re.compile(r"^/(?:cpipe-)?stop\b")
 
 
 def _halt(message):
     return message.startswith(STOP) or bool(HALT.match(message.strip()))
+
+
+THEIR_WORD = ("[cpipe] The user's message this turn comes before the run: \"{said}\". If, as you read it, it tells "
+              "the run to stop, wait or change course, do that and nothing else: append their words to now.md's "
+              "Instructions, record `cpipe.py active {run} --hold \"<their words>\"`, and end the turn on one line "
+              "saying the run is held. Otherwise act on it and go on.\n")
+
+
+def _their_word(run, message):
+    """Every automatic push after a turn the user started carries their message first, so the model, not a word
+    list, decides whether it was a stop; a run they hold is never pushed (_held)."""
+    said = _text(message).strip()
+    if not run or not said or said.startswith(("[", *MARKS)):
+        return ""  # a wake, a notification or a cpipe step, not the user
+    return THEIR_WORD.format(said=_short(said, 600), run=run)
+
+
+def _held(run):
+    """The user's words that hold the run (`active --hold`), or None: no wake pushes it on until they lift it."""
+    try:
+        return json.loads((Path(run) / "hold.json").read_text()).get("words") or "held"
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
 
 
 def _asked(session_id, verdict):
@@ -834,8 +881,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             run = None
             if not _pending(session_id):
                 return
-        if _subagent(session_id):
-            return
+        if _subagent(session_id) or (run and _held(run)):
+            return  # a run the user holds waits for them
         response = _text(assistant_response).lstrip()
         ids = _wake_ids(run, response)
         if response.startswith("⏳") and not response.startswith("⏳ Paused") and (
@@ -864,8 +911,6 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if event_path.exists() and event_path.read_text() == event:
             return
         seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
-        if _finish_all(user_message):  # "complete all of it": the user asked for the work, the budget starts over
-            seen.unlink(missing_ok=True)
         n, stamp = _progress(run, verdict, seen)
         # The limit caps synthetic wakes, not the model's ability to act on a new user turn.
         if n > GIVE_UP:
@@ -873,7 +918,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                 return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
             return  # the ordinary turn already saw the gate; preserve its answer
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
-        accepted = _queue(ctx, session_id, _refusal_rejected(run) + WATCH.format(verdict=_short(verdict, 1500), ask=hint))
+        accepted = _queue(ctx, session_id, _their_word(run, user_message) + _refusal_rejected(run) +
+                          WATCH.format(verdict=_short(verdict, 1500), ask=hint))
         if not accepted:
             logger.warning("cpipe completion watcher could not queue the next turn")
             return "cpipe could not queue its next turn in Hermes. The run is still open."

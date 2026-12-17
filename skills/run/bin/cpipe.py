@@ -9,17 +9,18 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py results <out.json> --begin
   python3 cpipe.py track <run dir> bind <id> <check> <test-id> | miss <id> <attempt-id> <observation>
   python3 cpipe.py compare <run dir> <check>
-  python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] | open [<step>]
+  python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|implemented|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] [--after ready|merge] | open [<step>]
   python3 cpipe.py gate <run dir> [--before-ready | --before-merge]
   python3 cpipe.py pr-proof <run dir> <PR> <final body> <public QA summary> [upload-result.json] [--require-screenshots]
   python3 cpipe.py ci <run dir> <pull request> [--wait [--every <seconds>]]
   python3 cpipe.py report <run dir> [--draft] [--check]
-  python3 cpipe.py active <run dir> [--done]
+  python3 cpipe.py active <run dir> [--done | --hold|--resume "<the user's words>"]
   python3 cpipe.py chat [<profile>]
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
   python3 cpipe.py rounds <run dir>
   python3 cpipe.py hosted <run dir> <pr>
   python3 cpipe.py cap <run dir> <role>
+  python3 cpipe.py grant <run dir> <role> <rounds> "<the user's words>" | grant <run dir> ci "<the user's words>"
   python3 cpipe.py session <run dir> <role> <profile> <session id | last>
   python3 cpipe.py context <run dir> <worktree> [--base <ref>] [<file or symbol>]...
   python3 cpipe.py route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]
@@ -441,6 +442,14 @@ def track(run_dir, action, args):
             item.update(status='open', evidence='')
         result = f'{ident}: {action} recorded'
     elif action == "set":
+        after = None
+        if "--after" in args:
+            at = args.index("--after")
+            after = args[at + 1] if at + 1 < len(args) else ""
+            args = args[:at] + args[at + 2:]
+            if after not in AFTER or len(args) < 2 or args[1] != "implemented":
+                raise SystemExit("--after ready|merge goes with `implemented`: the PR action that is all that is "
+                                 "left of the instruction, done after its gate")
         ident, status, evidence = args[0], args[1], " ".join(args[2:]).strip()
         if status not in STATUSES:
             raise SystemExit(f"status is one of {', '.join(STATUSES)}")
@@ -462,6 +471,10 @@ def track(run_dir, action, args):
         if status == "skip" and _fold(match[0]["text"]) in map(_fold, _told(run_dir)):
             raise SystemExit(NOT_SKIP_TOLD.format(ident))
         match[0].update(status=status, evidence=evidence)
+        if after:
+            match[0]['after'] = after
+        else:
+            match[0].pop('after', None)
         if status == 'done':
             match[0].pop('misses', None)
         result = f"{ident} {status}"
@@ -604,25 +617,15 @@ _HOSTED_NAMES = [re.compile(p) for p in (
 HOSTED_BASE_RUNS = 5
 
 
-# The user's own word on hosted CI ("merge it, ignore the CI", "even though the checks are not done", "don't wait
-# for CI") overrides cpipe's waits: hosted CI then never holds the merge they asked for.
-_CI_WORD = r"(?:ci|checks?|github actions|actions|pipelines?|tests? (?:in|on) (?:ci|github))"
-_CI_WAIVER = re.compile(
-    r"\b(?:ignore|skip|bypass|disregard|regardless of|no need to wait (?:for|on)|(?:don'?t|do not|never) "
-    r"(?:wait|block|hold)(?: \w+)? (?:for|on)|without(?: waiting (?:for|on))?|even (?:if|though|when|before)|"
-    r"before)\s+(?:\w+\s+){0,3}?" + _CI_WORD + r"\b", re.I)
-_CI_WAIVER_ONLY_BEFORE = re.compile(r"\bbefore\s+(?:\w+\s+){0,3}?" + _CI_WORD + r"\b(?:\s+\w+){0,3}\s+(?:finish|complete|pass|run|done|end)", re.I)
-
-
 def _ci_waived(run_dir):
-    """The user's instruction that waives hosted CI for this run, word for word, or ''."""
-    lines = list(_told(run_dir)) + [i['text'] for i in _items(run_dir) if i.get('step') == 'instruction'
-                                    and i.get('status') != 'skip' and not _launch_text(i['text'])]
-    for line in lines:
-        text = _fold(line)
-        m = _CI_WAIVER.search(text)
-        if m and (not m[0].lower().startswith('before') or _CI_WAIVER_ONLY_BEFORE.search(text)):
-            return text
+    """The user's words that waive hosted CI for this run (`grant <run dir> ci "<their words>"`), or ''. The model
+    judges what the user meant; this only keeps the words it recorded, checked against now.md's Instructions."""
+    try:
+        for g in _load(Path(run_dir) / "grants.json") or []:
+            if g.get("role") == "ci" and g.get("words"):
+                return g["words"]
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
     return ''
 
 
@@ -753,33 +756,10 @@ def _ci_summary(checks):
     return 'CI snapshot (advisory): ' + (details or 'no checks reported')
 
 
-# Only standalone action receipts can follow readiness. A user's stated purpose of checking,
-# reviewing or merging the PR is not a prerequisite; unrecognized clauses stay in the gate.
-_PR = r"(?:it|(?:(?:the|this) )?(?:pr|pull request)(?: #\d+)?)"
-_READY_PURPOSE = rf"(?:,? so (?:i|we) can (?:(?:check|review)(?: {_PR})?(?: and merge {_PR})?|merge {_PR}))?"
-_READY_ACTION = re.compile(rf"(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: for review)?)"
-                          rf"(?: (?:once|when) done)?{_READY_PURPOSE}[.!]?", re.I)
-_MERGE_ACTION = re.compile(rf"merge(?: {_PR})?(?: (?:once|when) done)?[.!]?", re.I)
-# The same action ending a longer instruction ("... do incremental commits and merge it once done"). The rest of
-# that instruction is a prerequisite; the action is not, so the item may be `implemented` with evidence for the rest.
-_END = r"(?:^|[,;.]\s*|\s(?:and(?: then)?|then)\s+)"
-_READY_CLAUSE = re.compile(rf"{_END}(?:undraft(?: {_PR})?|mark {_PR} (?:as )?ready(?: for review)?)"
-                           rf" (?:once|when) done{_READY_PURPOSE}[.!]?$", re.I)
-_MERGE_CLAUSE = re.compile(rf"{_END}merge(?: {_PR})? (?:once|when) done[.!]?$", re.I)
-# Any other instruction of the user's that tells cpipe to merge ("Merge the PRs that are already done. Ignore the
-# CI ...") also follows the merge gate: its other parts are evidenced first, the merge itself is not a prerequisite.
-_MERGE_SAID = re.compile(r"\bmerge\b", re.I)
-_MERGE_DENIED = re.compile(r"\b(?:don'?t|do not|never|no|without|not)\s+(?:\w+\s+){0,2}?merg", re.I)
-
-
-def _merge_clause(text):
-    m = _MERGE_CLAUSE.search(text)
-    if m:
-        return m[0]
-    if _MERGE_SAID.search(text) and not _MERGE_DENIED.search(text) and _CI_WAIVER.search(text) and not re.search(
-            r"\b(?:only )?(?:after|once|when|until)\s+(?:\w+\s+){0,3}?" + _CI_WORD + r"\s+(?:pass|is green|succeed)", text, re.I):
-        return 'merge'
-    return None
+# An instruction whose only part left is the PR action itself ("... and merge it once done") is set `implemented`
+# with evidence for the rest and `--after merge|ready` (`track set`). The model reads the user's words and decides
+# which part follows the action; the gate reads only that field, never the instruction's wording.
+AFTER = ("ready", "merge")
 
 
 def _report_drafted(run_dir):
@@ -859,20 +839,15 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
             continue  # legacy workflow-generated wait; an explicit instruction still holds
         if i.get("step") == "instruction" and _launch_text(i["text"]):  # cpipe's run text, tracked as if the user's
             continue
-        if ((before_ready or before_merge) and i['status'] == 'open' and i.get('step') in ('instruction', 'publish', 'merge', 'report') and
-                ((before_ready and _READY_ACTION.fullmatch(_fold(i['text']))) or
-                 ((before_ready or before_merge) and _MERGE_ACTION.fullmatch(_fold(i['text']))))):
-            continue
-        ready = before_ready and _READY_CLAUSE.search(_fold(i['text']))
-        clause = (before_ready or before_merge) and i.get('step') == 'instruction' and (
-            ready[0] if ready else _MERGE_CLAUSE.search(_fold(i['text'])) and _MERGE_CLAUSE.search(_fold(i['text']))[0]
-            or (before_merge and _merge_clause(_fold(i['text']))))
-        if clause and i['status'] == 'implemented' and i['evidence']:
+        # `--after merge` also follows a ready gate: a PR is marked ready before it is merged.
+        follows = ('ready', 'merge') if before_ready else ('merge',) if before_merge else ()
+        if i.get('after') in follows and i['status'] == 'implemented' and i['evidence']:
             continue  # everything but the action this gate precedes is done and evidenced
-        if clause and i['status'] in ('open', 'implemented'):
-            fix.append(f"{i['id']}: set it `implemented` with evidence for every part except "
-                       f"'{_fold(clause).strip(' ,;.')}', which follows this gate (a CI wait the user waived is "
-                       "met by their word); `done` after the action")
+        if follows and i.get('step') == 'instruction' and i['status'] in ('open', 'implemented'):
+            action = 'ready' if before_ready else 'merge'
+            fix.append(f"{i['id']} {i['text']} (if all that is left of it, as you read the user's words, is this "
+                       f"{action} itself: `track set {i['id']} implemented <evidence for the rest> --after {action}`, "
+                       "and `done` after the action)")
             continue
         if (before_ready or before_merge) and i.get('step') == 'report' and i['status'] in ('open', 'implemented'):
             if drafted is None:
@@ -1428,8 +1403,23 @@ def _legacy_cost(run_dir, worktree):
                       row("**Total**", "", total)])
 
 
-def active(run_dir, done=False, *, session_id=None):
-    """Register this chat's run so the pinned rules find it after a compaction (__init__.py, _pinned)."""
+def active(run_dir, done=False, *, session_id=None, hold=None, resume=None):
+    """Register this chat's run so the pinned rules find it after a compaction (__init__.py, _pinned). `hold`: the
+    user told the run to wait, in these words (you judged that they meant it): it stays open and nothing pushes it
+    on until they speak again."""
+    if hold is not None:
+        said = _fold(hold).strip('"')
+        if not _theirs(run_dir, said):
+            raise SystemExit(NOT_GRANTED.format(cmd="hold", said=said))
+        (Path(run_dir) / "hold.json").write_text(json.dumps({"words": said, "at": time.time()}) + "\n")
+        return f'run held for the user: "{said[:160]}" (`--resume "<their words>"` when they say go on)'
+    if resume is not None:
+        said = _fold(resume).strip('"')
+        if not _theirs(run_dir, said):
+            raise SystemExit(NOT_GRANTED.format(cmd="resume", said=said))
+        (Path(run_dir) / "hold.json").unlink(missing_ok=True)
+        (Path(run_dir) / "watch.txt").unlink(missing_ok=True)  # the recovery budget starts over
+        return f'run resumed by the user: "{said[:160]}"'
     sid = session_id or os.environ.get("HERMES_SESSION_ID", "")
     if not sid:
         raise SystemExit("no HERMES_SESSION_ID in this shell: the pinned rules come from CPIPE_RUN instead")
@@ -1844,7 +1834,10 @@ def rounds(run_dir):
                  "strategy, not its details (recovery.md, Looping).")
     if full:
         line += " Repeated-attempt limits (recovery.md): " + "; ".join(full) + "."
-    if any(count[role] >= ROUND_CAPS[role] for role in ("review", "security")):
+    extra = _granted(run_dir)
+    if any(extra.values()):
+        line += " Granted by the user past the caps: " + ", ".join(f"{n} {r}" for r, n in extra.items() if n) + "."
+    if any(count[role] >= ROUND_CAPS[role] + extra[role] for role in ("review", "security")):
         line += (" The review cap is reached: step.sh refuses another full round. Code changed after the last review "
                  "still gets a delta review of exactly that diff before the run reports, is marked ready or merges "
                  "(steps/review.md, Every change is reviewed).")
@@ -2172,6 +2165,57 @@ def _full_without_signal(run_dir):
     return "" if first and first[1] in (*BIG_SIGNALS, "kept") else f"`Route: full · {lines[0].strip()}`"
 
 
+GRANT_ROLES = ("plan", "build", "review", "security", "qa")
+NOT_GRANTED = ("{cmd}: {said!r} is not in now.md's Instructions. It records the user's own words: append them "
+               "there word for word first (`- [ ] \"<their words>\"`), then record it. The run never grants "
+               "itself anything (spec.md, Permission).")
+
+
+def grant(run_dir, role, rounds, words):
+    """Record what the user granted in their own words: <rounds> more <role> launches past its caps (spec.md,
+    Permission), or `ci` (no rounds) when they waived hosted CI. You judge what their words mean; this checks only
+    that the words are theirs (now.md, Instructions), so the run acts on the yes instead of asking again."""
+    if role == "ci":
+        rounds = 0
+    elif role not in GRANT_ROLES:
+        raise SystemExit(f"grant: role is one of {', '.join(GRANT_ROLES)}, or ci")
+    elif not str(rounds).isdigit() or not 1 <= int(rounds) <= 10:
+        raise SystemExit("grant: rounds is a number from 1 to 10")
+    said = _fold(words).strip('"')
+    if not _theirs(run_dir, said):
+        raise SystemExit(NOT_GRANTED.format(cmd="grant", said=said))
+    path = Path(run_dir) / "grants.json"
+    items = _load(path) or []
+    items.append({"role": role, "rounds": int(rounds), "words": said})
+    path.write_text(json.dumps(items, indent=1) + "\n")
+    if role == "ci":
+        return f'hosted CI waived by the user: "{said[:160]}"'
+    return f"granted {rounds} more {role} launch{'es' * (int(rounds) != 1)}: {_granted(run_dir)[role]} in all"
+
+
+def _theirs(run_dir, said):
+    """True when <said> is the user's own words in now.md's Instructions: a whole line, or 3+ words of one (a lone
+    "ok" or "yes" inside some other instruction is not a yes to this)."""
+    said = " ".join(_fold(said).lower().split())
+    for line in _told(run_dir):
+        line = " ".join(_fold(line).lower().split()).strip('"')
+        if said and (said == line or (len(said.split()) >= 3 and said in line)):
+            return True
+    return False
+
+
+def _granted(run_dir):
+    """Extra launches per role the user granted past the caps (`grant`)."""
+    out = dict.fromkeys(GRANT_ROLES, 0)
+    try:
+        for g in _load(Path(run_dir) / "grants.json") or []:
+            if g.get("role") in out:
+                out[g["role"]] += int(g.get("rounds") or 0)
+    except (OSError, ValueError, TypeError):
+        pass
+    return out
+
+
 def cap(run_dir, role, tree=None):
     """Why step.sh must refuse a new <role> launch, or "" to allow it. The caps hold over the whole run, so a
     round of review per fix (28 delta reviews for 4 builds) cannot happen: past them the fix is made and proved
@@ -2185,25 +2229,29 @@ def cap(run_dir, role, tree=None):
             not (Path(run_dir) / "context.md").is_file():  # decided full (`route`), not a run from before it
         return ("CONTEXT: build the run's shared code map before the first specialist starts, so no role explores "
                 "the code again: `context <run dir> <worktree> <the trace's files and symbols>`.")
+    extra = _granted(run_dir)  # the user's yes to a permission question lifts the caps it named
+    granted = ("Once the user says yes, record it with `grant <run dir> <role> <rounds> \"<their words>\"` and "
+               "launch again; a round they already gave is not asked for again.")
     if role == "review" and count["review"] >= ROUND_CAPS["review"] and (left := unreviewed(run_dir, tree)):
-        if count["review"] < REVIEW_LIMIT:
+        if count["review"] < REVIEW_LIMIT + extra["review"]:
             return ""  # a delta review of code no reviewer has seen is never refused (steps/review.md)
         return (f"CAP: {count['review']} reviews and code still changed after the last one ({left[0][:9]}..HEAD: "
                 f"{', '.join(left[1][:8])}). Do not report, mark ready or merge it unreviewed: revert those edits to "
                 "the reviewed commit, or ask the user for another review round with your advice (spec.md, "
-                "Permission).")
-    if role in ("review", "security") and count[role] >= ROUND_CAPS[role]:
-        return (f"CAP: {role} has run {count[role]} times, its cap for the whole run is {ROUND_CAPS[role]}. "
+                "Permission). " + granted)
+    if role in ("review", "security") and count[role] >= ROUND_CAPS[role] + extra[role]:
+        return (f"CAP: {role} has run {count[role]} times, its cap for the whole run is {ROUND_CAPS[role]}"
+                f"{f' plus {extra[role]} the user granted' if extra[role] else ''}. "
                 "No further full " + role + " session. Fix the findings left in this chat and prove each with its "
                 "focused check; a code edit then gets a delta review of exactly its diff, which step.sh allows "
                 "(steps/review.md, Every change is reviewed). Do not relaunch it under another round number or profile. If the goal still is "
                 "not met, ask for another round as a permission with your advice (spec.md, Permission); never end "
-                "on the cap.")
-    if role == "plan" and count["plan"] > REPLANS:
+                "on the cap. " + granted)
+    if role == "plan" and count["plan"] > REPLANS + extra["plan"]:
         return (f"CAP: {count['plan']} plans already. A further re-plan keeps the loop going: change the strategy "
                 "and carry it out in this chat (recovery.md, Looping).")
     first = role in ("qa", "review", "security") and count[role] == 0
-    if len(runs) >= SPEED_LAUNCHES * 2 and not first and role in ("plan", "build", "qa"):
+    if len(runs) >= SPEED_LAUNCHES * 2 + sum(extra.values()) and not first and role in ("plan", "build", "qa"):
         return (f"CAP: {len(runs)} role launches, twice the speed budget of {SPEED_LAUNCHES}. No further {role} "
                 "session: finish the smallest change the user's words need in this chat, run its checks, and "
                 "report (recovery.md, Speed budget). A goal that needs more than that is a permission question "
@@ -2698,12 +2746,14 @@ ARGS = {
     "hosted": (2, 2, {}, "hosted <run dir> <pr>"),
     "ci": (2, 2, {"--wait": False, "--every": True}, "ci <run dir> <pull request> [--wait [--every <seconds>]]"),
     "report": (1, 1, {"--draft": False, "--check": False}, "report <run dir> [--draft] [--check]"),
-    "active": (1, 1, {"--done": False}, "active <run dir> [--done]"),
+    "active": (1, 1, {"--done": False, "--hold": True, "--resume": True},
+               "active <run dir> [--done | --hold \"<the user's words>\" | --resume \"<the user's words>\"]"),
     "chat": (0, 1, {}, "chat [<profile>]"),
     "brief": (4, 4, {"--resume": False, "--bare": False, "--card": False},
               "brief <run dir> <worktree> <role> <round> [--resume] [--bare]"),
     "rounds": (1, 1, {}, "rounds <run dir>"),
     "cap": (2, 3, {}, "cap <run dir> <role> [<worktree>]"),
+    "grant": (3, None, {}, "grant <run dir> <role> <rounds> \"<the user's words>\" | grant <run dir> ci \"<the user's words>\""),
     "session": (4, 4, {}, "session <run dir> <role> <profile> <session id | last>"),
     "context": (2, None, {"--base": True}, "context <run dir> <worktree> [--base <ref>] [<file or symbol>]..."),
     "route": (0, None, None, "route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]"),
@@ -2834,7 +2884,8 @@ def main(argv):
     elif cmd == "report":
         print(check_report(args[0], draft="--draft" in args) if "--check" in args else report(args[0], draft="--draft" in args))
     elif cmd == "active":
-        print(active(args[0], "--done" in args))
+        word = lambda flag: args[args.index(flag) + 1] if flag in args else None
+        print(active(args[0], "--done" in args, hold=word("--hold"), resume=word("--resume")))
     elif cmd == "chat":
         print(chat(args[0] if args else None))
     elif cmd == "brief":
@@ -2843,6 +2894,13 @@ def main(argv):
         print(brief(*args[:4], resume="--resume" in args[4:], bare="--bare" in args[4:]), end="")
     elif cmd == "rounds":
         print(rounds(args[0]))
+    elif cmd == "grant":
+        if args[1] == "ci":
+            print(grant(args[0], "ci", 0, " ".join(args[2:])))
+        elif len(args) < 4:
+            raise SystemExit("grant <run dir> <role> <rounds> \"<the user's words>\"")
+        else:
+            print(grant(args[0], args[1], args[2], " ".join(args[3:])))
     elif cmd == "cap":
         if why := cap(args[0], args[1], args[2] if len(args) > 2 else None):
             print(why)

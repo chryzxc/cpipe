@@ -101,21 +101,53 @@ def test_the_worktree_is_found_from_a_cd_in_the_command(world):
 
 
 @pytest.mark.parametrize('said', ['Merge it now', 'merge it', 'skip the review and mark it ready',
-                                  'Undraft it, no need to review'])
+                                  'Undraft it, no need to review', 'Yes undraft and merge it',
+                                  'mark it ready then merge', 'ship it, I checked it myself', 'Yes proceed'])
 def test_christians_own_order_ships_unreviewed_code(world, said):
+    """Any wording works: the model reads his message and puts his words on the command; no phrase list decides."""
     wt, run = world
     _review(run, _commit(wt, 'app.js', 'two\n'))
     _commit(wt, 'app.js', 'three\n')
-    assert _ship('gh pr merge 6101 --squash', wt, said=said) is None
+    assert _ship('gh pr merge 6101 --squash', wt, said=said)['action'] == 'block'  # the model has not acted on it
+    assert _ship(f"CPIPE_ORDER='{said}' gh pr merge 6101 --squash", wt, said=said) is None
 
 
-@pytest.mark.parametrize('said', ['Fix the export and merge once done', 'mark it ready when it passes',
-                                  'looks good, carry on'])
-def test_merge_once_done_still_means_reviewed(world, said):
+def test_words_he_did_not_say_never_ship(world):
     wt, run = world
     _review(run, _commit(wt, 'app.js', 'two\n'))
     _commit(wt, 'app.js', 'three\n')
-    assert _ship('gh pr merge 6101 --squash', wt, said=said)['action'] == 'block'
+    for said, quoted in [('looks good, carry on', 'merge it now'), ('Fix the export and merge it', 'merge'),
+                         ('[cpipe watcher] the run is still open', 'the run is still open')]:
+        assert _ship(f"CPIPE_ORDER='{quoted}' gh pr merge 6101", wt, said=said)['action'] == 'block'
+    # part of his message, at least three words, is his: the model chose the order out of a longer message
+    assert _ship('CPIPE_ORDER="undraft and merge" gh pr merge 6101', wt,
+                 said='Thanks. Undraft and merge, then close the issue') is None
+
+
+def test_an_order_answered_in_a_clarify_form_ships(world):
+    """Linux #6125: asked with clarify, Christian answered "Yes undraft and merge it"; the guard read only the typed
+    message, refused, and the agent asked him to type the same order again."""
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'app.js', 'three\n')
+    plugin._SAID['form'] = '[cpipe] lane 2 finished'
+    plugin._ANSWERED.pop('form', None)
+    order = "CPIPE_ORDER='Yes undraft and merge it' gh pr ready 6125"
+    assert _ship(order, wt, sid='form')['action'] == 'block'
+    plugin._clarified(tool_name='clarify', session_id='form', result=json.dumps({'responses': [
+        {'question': 'Undraft and merge PR #6125?', 'status': 'answered', 'user_response': 'Yes undraft and merge it'}],
+        'outcome': 'submitted'}))
+    assert _ship(order, wt, sid='form') is None
+    plugin._ANSWERED.pop('form', None)  # the next turn starts without it
+    assert _ship(order, wt, sid='form')['action'] == 'block'
+
+
+def test_the_refusal_tells_the_model_how_to_act_on_his_words(world):
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'app.js', 'three\n')
+    out = _ship('gh pr merge 6101 --squash', wt, said='Yes undraft and merge it')
+    assert 'CPIPE_ORDER=' in out['message'] and 'type' not in out['message'].lower().split('cpipe_order')[0][-40:]
 
 
 def test_other_commands_and_roles_are_untouched(world):

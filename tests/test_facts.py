@@ -229,9 +229,12 @@ def test_checked_report_and_undraft_are_not_their_own_prerequisites(tmp_path, pu
     assert qa in facts.gate(run, before_ready=True)
     facts.track(run, 'set', [qa, 'done', 'observed expected result'])
     published()
+    assert ready_id in facts.gate(run, before_ready=True)  # the model has not said what is left of it
+    facts.track(run, 'set', [ready_id, 'implemented', 'work done and checked', '--after', 'ready'])
     assert facts.gate(run, before_ready=True).startswith('READY:')
     assert ready_id in facts.gate(run)
     merge = facts.track(run, 'add', ['instruction', 'Merge it once done'])
+    facts.track(run, 'set', [merge, 'implemented', 'work done and checked', '--after', 'merge'])
     assert facts.gate(run, before_ready=True).startswith('READY:')
     assert ready_id in facts.gate(run, before_merge=True)
     facts.track(run, 'set', [ready_id, 'done', 'remote isDraft=false'])
@@ -244,33 +247,25 @@ def test_checked_report_and_undraft_are_not_their_own_prerequisites(tmp_path, pu
     assert facts.check_report(run, close=False).startswith('PASS:')
 
 
-@pytest.mark.parametrize("instruction, is_ready_receipt", [
-    ("Undraft it once done", True),
-    ("Undraft the PR once done so I can check and merge it", True),
-    ("Mark the pull request ready for review when done, so I can review it.", True),
-    ("Undraft PR #6010 so we can review the PR and merge it.", True),
-    ("Undraft the PR only if CI passes", False),
-    ("Undraft it once QA verifies the fix so I can check and merge it", False),
-    ("Undraft the PR once done and run the integration suite", False),
-    ("Undraft the PR once done so I can review it, but only after approval", False),
-    ("Undraft the PR once done so I can check and merge it once CI passes", False),
-    ("Undraft it so I can review it and you can deploy it", False),
-])
-def test_readiness_defers_explanatory_purpose_but_keeps_real_requirements(tmp_path, instruction, is_ready_receipt, published):
+@pytest.mark.parametrize("instruction", ["Undraft it once done", "Undraft the PR only if CI passes",
+                                         "get it out of draft when you're happy with it"])
+def test_readiness_waits_on_what_the_model_says_is_left_not_on_the_words(tmp_path, instruction, published):
+    """No wording decides: the instruction holds the ready gate until the model records that only the ready
+    action is left (`--after ready`, with evidence for the rest). A requirement it reads in the words (CI, QA)
+    keeps it open, as it would any other unfinished part."""
     closed(tmp_path)
     for tree in ("base", "head"):
         put(tmp_path, f"unit.{tree}.json", passed=["checks"])
-    normal = facts.track(tmp_path, "add", ["instruction", "Undraft it once done"])
-    extra = facts.track(tmp_path, "add", ["instruction", instruction])
-
-    assert normal in facts.gate(tmp_path)
-    assert extra in facts.gate(tmp_path)
-    assert extra in facts.gate(tmp_path, before_merge=True)
+    item = facts.track(tmp_path, "add", ["instruction", instruction])
     published()
-    readiness = facts.gate(tmp_path, before_ready=True)
-    assert (normal not in readiness)
-    assert readiness.startswith("READY:") if is_ready_receipt else readiness == f"FIX: {extra} {instruction}"
-
+    gate = facts.gate(tmp_path, before_ready=True)
+    assert gate.startswith("FIX:") and item in gate and "--after ready" in gate
+    with pytest.raises(SystemExit):
+        facts.track(tmp_path, "set", [item, "done", "x", "--after", "ready"])  # --after goes with implemented
+    facts.track(tmp_path, "set", [item, "implemented", "fix pushed; CI green", "--after", "ready"])
+    assert facts.gate(tmp_path, before_ready=True).startswith("READY:")
+    assert item in facts.gate(tmp_path, before_merge=True)  # undrafting comes before a merge
+    assert item in facts.gate(tmp_path)
 
 def test_the_report_waits_for_the_loop(tmp_path, monkeypatch):
     monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
@@ -978,6 +973,27 @@ def test_review_cap_ends_the_review_loop_instead_of_reopening_coverage(tmp_path)
     assert facts.cap(tmp_path, 'security') == '' and facts.cap(tmp_path, 'qa') == ''
 
 
+def test_a_granted_permission_lifts_the_cap_it_names(tmp_path):
+    """A Linux lane asked to go past its review cap, the user said "Ok go", and the lane hit the same cap and asked
+    again: nothing recorded the yes, so `cap` kept refusing. `grant` records it from the user's own words only."""
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    for n in range(1, 3):
+        (logs / f'query-review-{n}.md').write_text('x')
+    assert 'record it with `grant' in facts.cap(tmp_path, 'review')
+    with pytest.raises(SystemExit, match="not in now.md's Instructions"):
+        facts.grant(tmp_path, 'review', '2', 'Ok go')  # the run never grants itself rounds
+    (tmp_path / 'now.md').write_text('# Now\n\n## Instructions\n\n- [ ] "Ok go"\n')
+    assert facts.grant(tmp_path, 'review', '2', '"Ok go"').startswith('granted 2 more review launches')
+    assert facts.cap(tmp_path, 'review') == ''
+    assert 'Granted by the user past the caps: 2 review' in facts.rounds(tmp_path)
+    for n in range(3, 5):
+        (logs / f'query-review-{n}.md').write_text('x')
+    assert 'plus 2 the user granted' in facts.cap(tmp_path, 'review')  # the grant is a number, not a blank cheque
+    with pytest.raises(SystemExit, match='role is one of'):
+        facts.grant(tmp_path, 'merge', '1', 'Ok go')
+
+
 def _git(tree, *args):
     return subprocess.run(['git', '-C', str(tree), *args], check=True, capture_output=True, text=True).stdout.strip()
 
@@ -1242,8 +1258,9 @@ def test_merge_gate_does_not_wait_on_what_follows_the_merge(tmp_path, published)
     combined = facts.track(run, 'add', ['instruction', 'Branch from IC-develop, do incremental commits and merge it once done'])
     published()
     gate = facts.gate(run, before_merge=True)
-    assert gate.startswith('FIX:') and 'follows this gate' in gate and 'merge it once done' in gate
-    facts.track(run, 'set', [combined, 'implemented', 'branched from IC-develop; 4 incremental commits pushed'])
+    assert gate.startswith('FIX:') and '--after merge' in gate and 'merge it once done' in gate
+    facts.track(run, 'set', [combined, 'implemented', 'branched from IC-develop; 4 incremental commits pushed',
+                             '--after', 'merge'])
     gate = facts.gate(run, before_merge=True)
     assert combined not in gate and f'{report_id}:' in gate
     draft = facts.report(run, draft=True)
@@ -1270,6 +1287,9 @@ def test_action_clause_needs_evidence_for_the_rest(tmp_path, instruction, publis
     flag = dict(before_ready=True) if 'undraft' in instruction else dict(before_merge=True)
     assert item in facts.gate(tmp_path, **flag)  # open: the rest is unproven
     facts.track(tmp_path, 'set', [item, 'implemented', 'incremental commits pushed'])
+    assert item in facts.gate(tmp_path, **flag)  # implemented, but nothing says the action is all that is left
+    after = 'ready' if 'undraft' in instruction else 'merge'
+    facts.track(tmp_path, 'set', [item, 'implemented', 'incremental commits pushed', '--after', after])
     assert facts.gate(tmp_path, **flag).startswith('READY:')
 
 
@@ -1385,6 +1405,9 @@ def test_users_ci_waiver_means_hosted_never_holds_the_merge(tmp_path):
     running = [dict(name='verify', status='IN_PROGRESS', workflowName='CI',
                     detailsUrl='https://github.com/o/r/actions/runs/1/job/9')]
     code, line = facts.hosted(run_dir, 7, run=_fake_gh([], [], checks=running))
+    assert code != 0  # nothing recorded: CI holds until the model records what he said
+    assert 'waived' in facts.grant(run_dir, 'ci', None, 'Ignore the CI as long as the PR is okay')
+    code, line = facts.hosted(run_dir, 7, run=_fake_gh([], [], checks=running))
     assert code == 0 and line.startswith('WAIVED') and 'Ignore the CI' in line and '--admin' in line
 
 
@@ -1394,23 +1417,19 @@ def test_without_a_waiver_running_checks_still_wait(tmp_path):
     assert facts.hosted(run_dir, 7, run=_fake_gh([], [], checks=running))[1].startswith('WAIT')
 
 
-def test_waiver_phrasings():
-    yes = ['merge the PR once it is already done even though the checks in CI is not yet', "Don't wait for CI, merge it",
-           'merge without CI', 'merge it before CI finishes', 'Ignore the CI']
-    no = ['Make sure CI passes before merge', 'fix the CI failure in scope', 'Run the tests before CI',
-          'use hosted checks when available and ensure required gates before merge']
-    for said in yes + no:
-        m = facts._CI_WAIVER.search(said)
-        waived = bool(m and (not m[0].lower().startswith('before') or facts._CI_WAIVER_ONLY_BEFORE.search(said)))
-        assert waived == (said in yes), said
-
-
-def test_a_users_merge_instruction_follows_the_merge_gate_instead_of_blocking_it():
-    assert facts._merge_clause('Merge the PRs that are already done. Ignore the CI') == 'merge'
-    assert facts._merge_clause('Do not merge without approval') is None
-    assert facts._merge_clause('commit incrementally and merge it once done').strip().startswith('and merge')
-    assert facts._merge_clause('Make sure to create a PR and merge it to main') is None  # no waiver: unchanged
-
+def test_only_the_users_own_words_grant_anything(tmp_path):
+    """grant and --resume take the user's words, checked against now.md's Instructions: a whole line or 3+ words
+    of one. A fragment like "ok" inside another instruction, or words nobody said, grant nothing."""
+    run_dir = _instruction_run(tmp_path, 'Ok go')
+    with open(run_dir / 'now.md', 'a') as f:
+        f.write('- [ ] "Fix the export, ok to skip the flaky e2e"\n')
+    for words in ('ok', 'go', 'skip CI', 'the flaky'):
+        with pytest.raises(SystemExit):
+            facts.grant(run_dir, 'ci', None, words)
+    assert 'waived' in facts.grant(run_dir, 'ci', None, 'ok to skip the flaky e2e')
+    assert 'granted' in facts.grant(run_dir, 'review', 2, 'ok go')
+    with pytest.raises(SystemExit):
+        facts.grant(run_dir, 'review', 2, 'Ok')
 
 def test_lane_waiting_on_another_lane_starts_that_lane_first(tmp_path, monkeypatch):
     """Linux report #4: lanes for #86/#88/#99 depend on #74; resuming them all at once only repeated the blocker."""

@@ -297,7 +297,11 @@ def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkey
 
     assert "Do the next item" in turn("I could not finish R1, here is a summary.")
     assert "turn limit" in turn("⏳ Paused by the turn limit at 6/11 build, not finished: x")
-    assert turn("ok, stopping", user="please stop the run") is None  # the user's stop wins
+    assert "please stop the run" in turn("ok, stopping", user="please stop the run")  # the model reads it first
+    (run / "hold.json").write_text('{"words": "please stop the run"}')
+    assert turn("Held.", user="please stop the run") is None  # held: the user's stop wins
+    (run / "hold.json").unlink()
+    (run / "watch.txt").unlink(missing_ok=True)
     for _ in range(4):
         last = turn("same summary")
     assert "Change it" in last  # nudges that change nothing ask for another approach
