@@ -305,8 +305,19 @@ def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkey
         last = turn("same summary")
     assert last is None  # and never loop forever
     verdict["v"] = "ASK: answer: R2"
-    assert turn("❓ 6/11 Build · waiting on your answer · R2: which?") is None
-    assert "❓" in turn("Still working.")
+    cpipe._ASKED.clear(); cpipe._ASKED_FOR.clear()
+    question = "❓ 6/11 Build · waiting on your answer · R2: which?"
+    # A ❓ line alone notifies no one: the turn must ask with the clarify tool.
+    assert "clarify tool" in turn(question, user="[cpipe] lane 2 finished")
+    cpipe._clarified(tool_name="clarify", session_id="s",
+                     result='{"responses":[{"status":"unanswered"}],"outcome":"timed_out"}')
+    assert turn(question, user="[cpipe] lane 2 finished 2") is None  # asked; nobody answered: end on the ❓ line
+    cpipe._ASKED.clear()  # next turn: a lane wake, same open question, already asked once
+    assert turn(question, user="[cpipe] lane 3 finished") is None
+    verdict["v"] = "ASK: answer: R3"  # a new question is asked again
+    assert "clarify tool" in turn("❓ R3: which?", user="[cpipe] lane 4 finished")
+    verdict["v"] = "ASK: answer: R2"
+    assert "ASK: answer: R2" in turn("Still working.")  # a reply without the question still gets nudged
     verdict["v"] = "PASS: every item done"
     assert "write the report" in turn("All done!")
     assert "write the report" in (turn("✅ Done · fix it") or "")  # prose cannot close a registered run

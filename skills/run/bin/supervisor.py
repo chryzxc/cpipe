@@ -180,11 +180,12 @@ class Run:
         if self.r["state"] == "needs_input" and self.r.get("question") == question:
             return
         self.r.update(state="needs_input", question=question)
-        self.save()
         self.event("ask", question=question)
+        # Ask first, then persist needs_input (with the ask's card): a run is never waiting on a question nobody got.
         self.notify("ask", f"cpipe needs you: {self.r['title']}"[:200],
                     f"{question}\n\nAnswer in chat; the agent relays it with `cpipe ctl {self.dir} note \"…\"` "
                     f"(or skip <gate> / merge-now / stop).\nRun: {self.dir}")
+        self.save()
 
     # -- tracked processes (workers, checks); detached from us so a supervisor restart never kills them
     def spawn(self, name, argv, log, cwd, **meta):
@@ -746,7 +747,9 @@ class Run:
             self.start_baseline()
         if r["state"] == "needs_input":
             return
-        if self.running("build") or self.running("plan"):
+        # A worker that exited after reap() above is still unreaped: its result is read next tick. Judging it idle
+        # now would queue a "continue" note and relaunch a builder that just finished.
+        if any(n in r.get("procs", {}) for n in ("build", "plan")):
             return
         h = self.head()
         if r.get("feedback") and not self.running("quick"):
@@ -817,8 +820,10 @@ class Run:
         r["state"] = "closed"
         self.mark("closed")
         self.close_asks()
-        self.save()
+        # Report first, then persist "closed": a supervisor stopped in between reports again on restart instead of
+        # leaving a closed run whose report never went out.
         self.notify("report", f"cpipe done: {r['title']}"[:200], self.report(line))
+        self.save()
         self.event("closed", line=line)
 
     def report(self, line):

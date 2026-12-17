@@ -177,6 +177,7 @@ def register(ctx):
                 if len(_SAID) >= 128:
                     _SAID.pop(next(iter(_SAID)), None)
                 _SAID[session_id] = _text(user_message)[:4000]
+                _ASKED.pop(session_id, None)
             return _steering(user_message=user_message, session_id=session_id)
 
         def finish(session_id="", turn_id="", response_text="", **_):
@@ -197,6 +198,7 @@ def register(ctx):
         ctx.register_hook("pre_verify", verify)
         ctx.register_hook("transform_llm_output", finish)
         ctx.register_hook("pre_tool_call", _ship_guard)
+        ctx.register_hook("post_tool_call", _clarified)
     if hasattr(ctx, "register_system_prompt_section"):
         ctx.register_system_prompt_section("cpipe.run", _pinned, max_chars=PINNED_MAX)
 
@@ -452,6 +454,25 @@ SHIP_LATER = re.compile(r"\b(?:once|when|after|if|as soon as)\b[^.\n]{0,25}\b(?:
 SKIP_REVIEW = re.compile(r"\b(?:skip|without|no|ignore|bypass|don'?t\s+(?:need|wait\s+for|run))\b[^.\n]{0,25}\breview",
                          re.I)
 _SAID = {}  # session id -> the user's message of its current turn (pre_llm_call)
+# session id -> what this turn's clarify calls returned: "answered", or "open" (nobody answered, or this chat has
+# no clarify tool). Reset at each turn's start. A ❓ or ⚠️ line in the reply notifies no one; only the call does.
+_ASKED = {}
+_ASKED_FOR = {}  # session id -> the gate a clarify call went unanswered on: asked once, not again on every wake
+
+
+def _clarified(tool_name="", result=None, session_id="", **_):
+    """post_tool_call: note that this turn asked the user with the clarify tool, and whether they answered."""
+    if tool_name != "clarify" or not session_id:
+        return
+    try:
+        data = json.loads(result) if isinstance(result, str) else (result or {})
+    except ValueError:
+        data = {}
+    answered = isinstance(data, dict) and any(
+        isinstance(r, dict) and r.get("status") == "answered" for r in data.get("responses") or ())
+    if len(_ASKED) >= 128:
+        _ASKED.pop(next(iter(_ASKED)), None)
+    _ASKED[session_id] = "answered" if answered else _ASKED.get(session_id) or "open"
 
 SHIP_BLOCKED = ("[cpipe] Not shipped: code changed after the last review ({reviewed}..HEAD: {files}). One cpipe run "
                 "ships only reviewed code (steps/review.md, Every change is reviewed), including work done after "
@@ -662,7 +683,7 @@ WATCH = ("[cpipe watcher] The registered run is still open. The gate: {verdict}\
 ASKS = {
     "paused": "The turn limit paused it: go on from its Next line.",
     "wait": "It ended on a ⏳ wait with nothing running: start what it waits on in the background, or do the work.",
-    "ask": "Only your questions are left: ask them with the clarify tool so the user is notified, the ❓ lines as its message; end the turn on those lines only when the call goes unanswered (spec.md, Nothing left but answers).",
+    "ask": "Only your questions are left, and no clarify call asked them this turn: a ❓ line in the reply notifies no one. Ask them with the clarify tool now so the user is notified, the ❓ lines as its message, then go on with the answers; end the turn on those lines only when the call goes unanswered (spec.md, Nothing left but answers).",
     "user": "Only the user's own items are left: end the turn on their ⚠️ lines, or finish what you still can.",
     "report": "Every item is done: write the report now (steps/report.md).",
     "fix": "Do the next item.",
@@ -691,13 +712,24 @@ def _halt(message):
     return message.startswith(STOP) or bool(HALT.match(message.strip()))
 
 
-def _nudge(reply, verdict):
+def _asked(session_id, verdict):
+    """True when this turn put its questions to the user with the clarify tool, or an earlier turn already did for
+    this same gate and nobody answered. A ❓ line alone is a chat message: no prompt, no notification."""
+    state = _ASKED.get(session_id)
+    if state == "open":
+        if len(_ASKED_FOR) >= 128:
+            _ASKED_FOR.pop(next(iter(_ASKED_FOR)), None)
+        _ASKED_FOR[session_id] = verdict
+    return bool(state) or _ASKED_FOR.get(session_id) == verdict
+
+
+def _nudge(reply, verdict, asked=True):
     """What the watcher asks of the next turn, or None when this turn may end where it did."""
     kind = verdict.split(":", 1)[0]
     if reply.lstrip().startswith("⏳ Paused"):
         return "paused"
     if kind in ("SPEC", "ASK"):
-        return None if "❓" in reply else "ask"
+        return None if "❓" in reply and asked else "ask"
     if kind == "NEEDS-USER":
         return None if "⚠" in reply else "user"
     if kind == "PASS":
@@ -810,7 +842,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                 _waiting(session_id, ids) if ids else _waiting(session_id)):
             # Waiting on running lanes is fine, unless a lane is already blocked on the user and this reply did
             # not ask: that question goes out now, not when the other lanes finish (parallel.md, Stalled).
-            if not (run and "❓" not in response and _gate(run, session_id).startswith("ASK:")):
+            pending = _gate(run, session_id) if run else ""
+            if not (pending.startswith("ASK:") and not ("❓" in response and _asked(session_id, pending))):
                 return
         if _provider_pause(run):
             return _independent_work(ctx, session_id, run)
@@ -820,7 +853,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             if final.is_file() and final.read_text().strip() == response.strip():
                 if _facts().check_report(run, sid=session_id).startswith('PASS:'):
                     return
-        ask = "wait" if ids else _nudge(response, verdict)
+        ask = "wait" if ids else _nudge(response, verdict, _asked(session_id, verdict))
         if not ask:
             return
         # A repeated hook callback is not a new turn. Keep the recovery budget for actual turns, not duplicates.
