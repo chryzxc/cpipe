@@ -112,19 +112,37 @@ def session_of(log):
     return ids[-1] if ids else None
 
 
+def _loads_hermes(python):
+    """True when <python> can import Hermes (notify.py needs hermes_cli)."""
+    try:
+        return subprocess.run([python, "-c", "import hermes_cli"], capture_output=True, timeout=30,
+                              cwd=str(Path.home())).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def hermes_python():
+    """A Python that imports Hermes. Install layouts differ (a repo venv, a shebang launcher, or a shell launcher
+    over a managed venv under installs/), so candidates are checked by importing Hermes, not trusted by path."""
     if os.environ.get("CPIPE_HERMES_PYTHON"):
         return os.environ["CPIPE_HERMES_PYTHON"]
     home = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
-    for c in (home / "hermes-agent/.venv/bin/python", home / "hermes-agent/venv/bin/python"):
-        if c.exists():
-            return str(c)
+    found = [home / "hermes-agent/.venv/bin/python", home / "hermes-agent/venv/bin/python"]
     launcher = shutil.which("hermes")
     if launcher:
         first = Path(launcher).read_text(errors="replace").splitlines()[:1]
         if first and first[0].startswith("#!") and "python" in first[0]:
-            return first[0][2:].strip().split()[0]
-    raise SystemExit("cpipe: cannot find Hermes' Python (set CPIPE_HERMES_PYTHON)")
+            found.append(Path(first[0][2:].strip().split()[0]))
+    found += [Path(sys.executable)] + [Path(p) for p in filter(None, [shutil.which("python3")])]
+    found += sorted(home.glob("installs/*/environments/*/venv/bin/python3"), key=lambda p: -p.stat().st_mtime)
+    seen = set()
+    for c in found:
+        if str(c) in seen or not c.exists():
+            continue
+        seen.add(str(c))
+        if _loads_hermes(str(c)):
+            return str(c)
+    raise SystemExit("cpipe: cannot find a Python that imports Hermes (set CPIPE_HERMES_PYTHON)")
 
 
 def run_id(run_dir):

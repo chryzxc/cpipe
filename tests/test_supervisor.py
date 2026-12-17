@@ -366,3 +366,29 @@ def test_start_unloads_only_finished_supervisor_labels(tmp_path, monkeypatch):
     monkeypatch.setattr(supervisor.Path, 'home', staticmethod(lambda: tmp_path))
     supervisor._sweep_launchd('gui/1')
     assert [c for c in calls if c[1] == 'bootout'] == [['launchctl', 'bootout', 'gui/1/com.hermes.cpipe.done']]
+
+
+def test_hermes_python_is_one_that_imports_hermes(tmp_path, monkeypatch):
+    """Linux: a newer install has `hermes` as a shell script over a managed venv under installs/. The lookup only
+    knew a repo venv and a python shebang, so `start` died with "cannot find Hermes' Python"."""
+    import stat
+    sys.path.insert(0, str(SUP.parent))
+    import supervisor as sup
+    home = tmp_path / "hermes"
+    venv = home / "installs/abc/environments/def/venv/bin"
+    venv.mkdir(parents=True)
+    good = venv / "python3"
+    good.write_text("#!/bin/sh\nexit 0\n")
+    good.chmod(good.stat().st_mode | stat.S_IEXEC)
+    launcher = tmp_path / "bin/hermes"
+    launcher.parent.mkdir()
+    launcher.write_text("#!/bin/sh\nexec /opt/py -I -c 'stuff' \"$@\"\n")
+    launcher.chmod(0o755)
+    monkeypatch.delenv("CPIPE_HERMES_PYTHON", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("PATH", str(launcher.parent))
+    monkeypatch.setattr(sup, "_loads_hermes", lambda p: p == str(good))
+    assert sup.hermes_python() == str(good)
+    monkeypatch.setattr(sup, "_loads_hermes", lambda p: False)
+    with pytest.raises(SystemExit, match="imports Hermes"):
+        sup.hermes_python()
