@@ -1504,15 +1504,23 @@ def _fold(text):
 TOLD = re.compile(r'^- (?:\[.?\]|met:|not yet:)\s*(.*)$')  # `- [x] words`, or `- met: "words"` as SKILL.md words it
 
 
+INSTRUCTIONS = re.compile(r"(?ms)^## Instructions\b[^\n]*\n(.*?)(?=^## |\Z)")
+
+
+def _instructions(run_dir):
+    """The body of now.md's `## Instructions` section, whatever follows the heading (`(verbatim)`), or ""."""
+    try:
+        found = INSTRUCTIONS.search((Path(run_dir) / "now.md").read_text())
+    except OSError:
+        return ""
+    return found[1] if found else ""
+
+
 def _told(run_dir):
     """The lines under now.md's Instructions: the user's instructions, word for word, without cpipe's own run
     text that /cpipe puts before the task (copied there, it is a line only the report could ever meet)."""
-    try:
-        told = re.search(r"(?ms)^## Instructions\n(.*?)(?=^## |\Z)", (Path(run_dir) / "now.md").read_text())
-    except OSError:
-        return []
     lines = []
-    for line in told.group(1).splitlines() if told else []:
+    for line in _instructions(run_dir).splitlines():
         if m := TOLD.match(line.strip()):
             words = m[1].strip()
             if len(words) > 1 and words[0] == words[-1] == '"':
@@ -1718,10 +1726,7 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
     bare is retained for compatibility; all profiles receive the same role criteria."""
     skill = Path(__file__).resolve().parent.parent
     parts = dict(re.findall(r"(?ms)^## (\w+)\n(.*?)(?=^## |\Z)", (skill / "header.md").read_text()))
-    try:
-        told = re.search(r"(?ms)^## Instructions\n(.*?)(?=^## |\Z)", (Path(run_dir) / "now.md").read_text())
-    except OSError:
-        told = None
+    told = _instructions(run_dir)
     if bad := unsaid(run_dir):  # a role takes these as settled, so a reading here decides the work
         raise SystemExit(" | ".join(UNSAID.format(line) for line in bad))
     criteria = "bounded" if role == "build" and _route(run_dir) == "bounded" else role
@@ -1729,7 +1734,7 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
     head = parts["Lean"] if resume else parts["Direct"] + stance + parts["Rules"] + parts["Lean"]
     focus = dict(line.split(': ', 1) for line in parts['Focus'].strip().splitlines())
     for key, value in (("<focus>", focus.get(role, 'Return evidence for the example in this brief.')), ("<worktree>", worktree), ("<run dir>", run_dir), ("<role>", role),
-                       ("<skill dir>", str(skill)), ("<instructions>", told and told.group(1).strip() or "none")):
+                       ("<skill dir>", str(skill)), ("<instructions>", told.strip() or "none")):
         head = head.replace(key, str(value))
     path = Path(run_dir) / f"brief-{role}-{round_}.md"
     if not path.exists():  # a run that started before briefs had their round in the name
@@ -2000,7 +2005,7 @@ def route(run_dir, inspect=False, given=(), diff=None):
                              "route and never add specialists. Give what the code, the diff or the user's words show.")
         if name == "user-asked" and not _quoted_instruction(run, evidence):
             raise SystemExit("route: user-asked needs the user's own words, quoted (\"...\", 3+ words), as saved "
-                             "under '## Instructions (verbatim)' in now.md; a rule or an inference is not the user asking")
+                             "under '## Instructions' in now.md; a rule or an inference is not the user asking")
         signals[name] = evidence
     if diff:
         for name, evidence in _measured(*diff).items():
@@ -2030,9 +2035,7 @@ _QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": 
 
 def _quoted_instruction(run, evidence):
     """True when a quoted span of the evidence (3+ words) is in now.md's verbatim instructions."""
-    text = (run / "now.md").read_text() if (run / "now.md").exists() else ""
-    section = re.search(r"(?ms)^## Instructions \(verbatim\)\s*\n(.*?)(?=^## |\Z)", text)
-    said = " ".join((section[1] if section else "").translate(_QUOTES).lower().split())
+    said = " ".join(_instructions(run).translate(_QUOTES).lower().split())
     for quote in re.findall(r'"([^"]+)"', evidence.translate(_QUOTES)):
         quote = " ".join(quote.lower().split())
         if len(quote.split()) >= 3 and quote in said:
@@ -2194,12 +2197,14 @@ def grant(run_dir, role, rounds, words):
 
 
 def _theirs(run_dir, said):
-    """True when <said> is the user's own words in now.md's Instructions: a whole line, or 3+ words of one (a lone
-    "ok" or "yes" inside some other instruction is not a yes to this)."""
+    """True when <said> is the user's own words in now.md's Instructions: a whole line, a span quoted in one (a
+    coordinator writes `User answer, verbatim: "Ok go". …`), or 3+ words of one. A lone "ok" or "yes" picked out of
+    some other instruction is not a yes to this."""
     said = " ".join(_fold(said).lower().split())
     for line in _told(run_dir):
-        line = " ".join(_fold(line).lower().split()).strip('"')
-        if said and (said == line or (len(said.split()) >= 3 and said in line)):
+        line = " ".join(_fold(line).translate(_QUOTES).lower().split())
+        quoted = {" ".join(q.split()) for q in re.findall(r'"([^"]+)"', line)}
+        if said and (said == line.strip('"') or said in quoted or (len(said.split()) >= 3 and said in line)):
             return True
     return False
 
@@ -2230,8 +2235,9 @@ def cap(run_dir, role, tree=None):
         return ("CONTEXT: build the run's shared code map before the first specialist starts, so no role explores "
                 "the code again: `context <run dir> <worktree> <the trace's files and symbols>`.")
     extra = _granted(run_dir)  # the user's yes to a permission question lifts the caps it named
-    granted = ("Once the user says yes, record it with `grant <run dir> <role> <rounds> \"<their words>\"` and "
-               "launch again; a round they already gave is not asked for again.")
+    granted = ("If now.md's Instructions or the inbox already hold the user's yes to more rounds, or once they say "
+               "it, record it with `grant <run dir> <role> <rounds> \"<their words>\"` and launch again: that acts on "
+               "their answer, it is not retrying a refused action. Do not ask again for a yes they already gave.")
     if role == "review" and count["review"] >= ROUND_CAPS["review"] and (left := unreviewed(run_dir, tree)):
         if count["review"] < REVIEW_LIMIT + extra["review"]:
             return ""  # a delta review of code no reviewer has seen is never refused (steps/review.md)

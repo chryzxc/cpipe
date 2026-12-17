@@ -1609,3 +1609,20 @@ def test_the_same_failure_matches_across_trees_despite_clock_values_and_file_nam
     old, new = report(base, 'Sat, 12 Dec 2026 17:11:08 GMT'), report(head, 'Sat, 12 Dec 2026 17:10:57 GMT')
     assert old['failed'] == new['failed'] == {'test::server/a.test.js', 'test::date'}
     assert old['diagnostics'] == new['diagnostics']
+
+
+def test_a_yes_a_coordinator_relayed_under_a_verbatim_heading_is_theirs(tmp_path):
+    """Linux #6127: the lane's now.md said `## Instructions (verbatim)` and the coordinator relayed
+    `User answer to permission question, verbatim: "Ok go". Approved …`. The reader matched only a bare
+    `## Instructions`, so the yes was invisible: grant refused it, every brief said the instructions were "none",
+    and the lane stopped at the review cap that the user had already lifted."""
+    run = tmp_path
+    (run / "now.md").write_text('## Instructions (verbatim)\n- [ ] Lane 2 · Enforce offboarding\n'
+                                '- [ ] User answer to permission question, verbatim: "Ok go". Approved exceeding cpipe '
+                                'round caps, and proceed with merge when all gates pass.\n## Execution mode\nx\n')
+    assert any('Ok go' in line for line in facts._told(run))
+    assert 'granted' in facts.grant(run, 'review', 1, 'Ok go')
+    assert facts._granted(run)['review'] == 1
+    with pytest.raises(SystemExit):
+        facts.grant(run, 'review', 1, 'Ok')  # a piece of their quote is not their answer
+    assert facts._quoted_instruction(run, 'they said "proceed with merge when all gates pass"')
