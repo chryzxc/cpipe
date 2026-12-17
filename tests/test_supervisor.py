@@ -526,3 +526,25 @@ def test_a_skipped_gate_never_reads_ok(world):
         p.kill()
     report = [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'report'][-1]['text']
     assert 'review skipped' in report and 'review ok' not in report
+
+
+# #6127: the host powered off mid full-suite; the check left no exit line and the supervisor handed the builder
+# "failures" that were only an unfinished run. A check that never finished is run again, not failed.
+def test_a_check_cut_off_without_an_exit_is_run_again_not_failed(world):
+    tmp, fake, wt, env = world
+    slow_once = 'test -f "$FAKE_DIR/ran" || { touch "$FAKE_DIR/ran"; sleep 60; }; sh ./suite.sh'
+    run = _start(world, {'full_cmd': slow_once})
+    p = _loop(world, run)
+    try:
+        # the first suite run (the base's) is the one that hangs
+        assert _wait(lambda: 'baseline' in _state(run).get('procs', {}) and (fake / 'ran').exists())
+        os.killpg(_state(run)['procs']['baseline']['pid'], signal.SIGKILL)  # power-off: no "exit N" line
+        assert _wait(lambda: _state(run)['state'] == 'closed', 90), json.dumps(_state(run), indent=1)[-1500:]
+    finally:
+        p.kill()
+    r = _state(run)
+    ev = _lines(run / 'logs' / 'supervisor-events.jsonl')
+    assert any(e['kind'] == 'lost' and e['name'] == 'baseline' for e in ev)
+    assert r['baseline']['state'] == 'done'  # run again, not filed as a failed base
+    assert r['full_ok'] == _git(wt, 'rev-parse', 'HEAD') and not r.get('full_fails')
+    assert not any('full suite' in f for f in r.get('feedback', []))

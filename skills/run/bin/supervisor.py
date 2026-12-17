@@ -93,6 +93,9 @@ def alive(rec):
     return not rec.get("start") or pstart(pid) == rec["start"]
 
 
+CHECKS = ("baseline", "full", "quick", "review", "security")  # processes whose only job is to judge a head
+
+
 def exit_code(log):
     try:
         lines = Path(log).read_text(errors="replace").splitlines()
@@ -696,6 +699,22 @@ class Run:
             if rec.get("killed"):
                 self.save()
                 continue
+            if code is None and name in CHECKS:
+                # No exit line: the check never finished (host power-off, an outside kill). That is no result, not a
+                # failing one; step() runs it again. Only a check that keeps vanishing goes to Christian.
+                lost = r.setdefault("lost", {})
+                lost[name] = lost.get(name, 0) + 1
+                self.event("lost", name=name, times=lost[name])
+                if name == "baseline":
+                    r.pop("baseline", None)
+                if lost[name] >= 3:
+                    self.ask(f"The {name} check stopped without finishing {lost[name]} times (log: {rec['log']}). "
+                             "Reply resume to run it again, or skip it.")
+                    lost[name] = 0
+                self.save()
+                continue
+            if name in CHECKS:
+                r.get("lost", {}).pop(name, None)
             handler = getattr(self, f"done_{name}")
             handler(rec, code)
             self.save()
