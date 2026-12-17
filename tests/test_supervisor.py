@@ -421,3 +421,19 @@ def test_a_role_that_overwrites_task_md_does_not_change_the_task(tmp_path):
     assert run.task() == "Fix the export.\n"
     (tmp_path / "task.md").write_text("# cpipe security review: ...\n")
     assert run.task() == "Fix the export.\n"
+
+
+def test_a_restart_from_another_shell_keeps_the_runs_environment(tmp_path, monkeypatch):
+    """Linux #6127: `ctl resume` from an ssh shell restarted the supervisor with that shell's PATH, which has no
+    ~/.local/bin; the builder's bare `hermes` then exited 127 and the run asked for help."""
+    sys.path.insert(0, str(SUP.parent))
+    import supervisor as sup
+    run_dir = tmp_path / "run"
+    (run_dir / "logs").mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"env": {"PATH": "/the/start/path", "HOME": "/h"}}))
+    seen = {}
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("CPIPE_DETACH", "none")
+    monkeypatch.setattr(sup.subprocess, "Popen", lambda argv, **kw: seen.update(kw) or type("P", (), {"pid": 1})())
+    sup.detach(run_dir)
+    assert seen["env"]["PATH"] == "/the/start/path"

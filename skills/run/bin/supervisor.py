@@ -935,6 +935,21 @@ def loop(run_dir):
     return 0
 
 
+def launch_env():
+    """What the supervisor and its workers need from the starting environment (PATH finds hermes, gh, node)."""
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "SHELL", "TMPDIR", "HERMES_HOME")
+           if k in os.environ}
+    env.update({k: v for k, v in os.environ.items() if k.startswith("CPIPE_")})
+    return env
+
+
+def _command(env_name, default):
+    """<default> as an absolute command, so it does not depend on the PATH of whoever restarts the supervisor."""
+    argv = shlex.split(os.environ.get(env_name, default))
+    argv[0] = shutil.which(argv[0]) or argv[0]
+    return argv
+
+
 def detach(run_dir):
     """Keep the supervisor alive outside the gateway: a per-run LaunchAgent (macOS) or user unit (Linux); both
     restart it after a crash or reboot and leave its workers running (AbandonProcessGroup / KillMode=process)."""
@@ -942,9 +957,11 @@ def detach(run_dir):
     rid = run_id(run_dir)
     argv = [sys.executable, str(Path(__file__).resolve()), "run", str(run_dir)]
     log = str(run_dir / "logs" / "supervisor.txt")
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "SHELL", "TMPDIR", "HERMES_HOME")
-           if k in os.environ}
-    env.update({k: v for k, v in os.environ.items() if k.startswith("CPIPE_")})
+    env = launch_env()
+    try:  # the environment the run started in: a restart from another shell (ssh, cron) must not change it
+        env = json.loads((run_dir / "run.json").read_text()).get("env") or env
+    except (OSError, ValueError):
+        pass
     mode = os.environ.get("CPIPE_DETACH", "auto")
     if mode in ("auto", "launchd") and sys.platform == "darwin" and shutil.which("launchctl"):
         label = f"com.hermes.cpipe.{rid}"
@@ -1050,8 +1067,8 @@ def start(argv):
          "profiles": {"build": a.build, "review": a.review, "security": a.security, "plan": a.plan},
          "push": a.push, "draft_pr": a.draft_pr, "ready_when_done": a.ready_when_done, "merge_when_done": a.merge_when_done,
          "merge_method": a.merge_method, "notify_cmd": notify_cmd,
-         "hermes_cmd": shlex.split(os.environ.get("CPIPE_HERMES_CMD", "hermes")),
-         "gh_cmd": shlex.split(os.environ.get("CPIPE_GH_CMD", "gh")), "repo_checks": str(repo_cache),
+         "hermes_cmd": _command("CPIPE_HERMES_CMD", "hermes"), "env": launch_env(),
+         "gh_cmd": _command("CPIPE_GH_CMD", "gh"), "repo_checks": str(repo_cache),
          "times": {"start": now()}, "procs": {}, "rounds": {}, "feedback": []}
     if a.no_detach:
         r["no_detach"] = True  # tests run the loop themselves; ctl must not start a service for this run
