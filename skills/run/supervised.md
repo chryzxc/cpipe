@@ -47,9 +47,15 @@ that he will hear back here when it needs him or is done. Then end the turn. Do 
 
 - **Christian's word is executed, never judged.** Merge, push, mark ready, skip a gate, pause, resume, stop or a
   note for the builder go through `supervisor.py ctl <run dir> <verb> [arg] --wait 60` (verbs: merge-now
-  [squash|merge|rebase], push, ready, skip quick|review|security|full, pause, resume, stop, note <text>), or he
-  types `/cpipe merge` (etc.) and the plugin sends it without a model. Relay its one-line result exactly; the
-  supervisor itself reports what a merge does not contain. Do not refuse, re-ask or add a gate.
+  [squash|merge|rebase], push, ready, reopen, when-done reopen|ready|merge [method], skip
+  quick|review|security|full, pause, resume, stop, note <text>), or he types `/cpipe merge` (etc.) and the plugin
+  sends it without a model. Relay its one-line result exactly; the supervisor itself reports what a merge does not
+  contain. Do not refuse, re-ask or add a gate.
+- **Map what he means to the verb that does it.** The builder only edits code: anything about the PR or the branch
+  (reopen, ready, merge, push, now or once the work is done) is a verb, never a note, or nobody carries it out.
+  Something he wants at the end is `when-done …`; a note is only for the code. One message can need both.
+- Report a gate as the status prints it: `skipped` is not `ok`, and a full suite with no base comparison is not a
+  pass of the comparison.
 - **A "cpipe needs you" notification** is a question from the run: show it to Christian. His answer goes back as
   `ctl ... note "<his words>"` (or the verb he chose).
 - **A "cpipe done" notification** is the final report: relay it as is (PR, head, gates, full-suite comparison,

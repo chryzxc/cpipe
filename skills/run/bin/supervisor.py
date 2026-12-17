@@ -4,7 +4,7 @@
   supervisor.py start <run dir> --worktree W --base <ref> --branch B --repo <owner/name> --task <task.md> [options]
                                          [--push each|end|none] [--draft-pr]   (from Christian's instruction)
   supervisor.py run <run dir>            the loop launchd/systemd keeps alive (never run it from a chat turn)
-  supervisor.py ctl <run dir> <verb> [arg] [--wait <s>]   merge-now [method] | push | ready | skip <gate> | pause |
+  supervisor.py ctl <run dir> <verb> [arg] [--wait <s>]   merge-now [method] | push | ready | reopen | skip <gate> | pause |
                                          resume | stop | note <text>      (Christian's word, executed at once)
   supervisor.py status <run dir>
 
@@ -39,7 +39,7 @@ CACHE = Path(os.environ.get("CPIPE_CACHE", str(ROOT / "cache")))
 ROLES = {"build": ("green", "red", "needs_input", "plan_wrong"), "review": ("approve", "changes", "blocked"),
          "security": ("approve", "changes", "blocked"), "plan": ("plan", "blocked")}
 GATES = ("quick", "review", "security", "full")
-VERBS = ("merge-now", "push", "ready", "skip", "pause", "resume", "stop", "note")
+VERBS = ("merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "note")
 REVIEW_CAP = 3
 DEFAULT_SECURITY = r"(^|/)(routes?|middlewares?|models?|auth\w*|polic\w*|permissions?|controllers?|quer\w*|acl)(/|\.|$)"
 LIMITS = {"build": 2700, "review": 1200, "security": 1200, "plan": 1200}
@@ -348,10 +348,40 @@ class Run:
             return self.answered("resumed")
         if verb == "push":
             return self.push(force_order=True)
+        if verb == "when-done":
+            # what Christian wants once the run is reviewed and checked: reopen, ready, merge [method] (any, combined)
+            words = (arg or "").replace(",", " ").split()
+            known = {"reopen", "ready", "merge", "squash", "rebase"}
+            if not words or set(words) - known - {"merge"}:
+                return "when-done takes: reopen, ready, merge [squash|merge|rebase]"
+            if "reopen" in words:
+                r["reopen_when_done"] = True
+            if "ready" in words:
+                r["ready_when_done"] = True
+            if "merge" in words or "squash" in words or "rebase" in words:
+                r["merge_when_done"] = True
+                m = [w for w in words if w in ("squash", "rebase")] or (["merge"] if words.count("merge") > 1 else [])
+                if m:
+                    r["merge_method"] = m[0]
+            todo = [k for k in ("reopen", "ready", "merge") if r.get(f"{k}_when_done")]
+            if r["state"] == "closed" and not r.get("merged"):
+                r["state"] = "active"  # a finished run: the gates are re-read and what he asked is carried out now
+            return self.answered("once reviewed and checked: " + ", ".join(todo))
+        if verb == "reopen":
+            if not r.get("pr"):
+                return "no PR to reopen"
+            n = str(r["pr"]["number"])
+            p = self.gh("pr", "reopen", n, check=False)
+            state = self.pr_state()
+            if state != "OPEN":
+                return f"PR #{n} not reopened (reads back as {state}): {(p.stderr or p.stdout).strip()[-300:]}"
+            return self.answered(f"PR #{n} reopened")
         if verb == "ready":
             self.ensure_pr(order=True)
             if not r.get("pr"):
                 return "no PR to mark ready (nothing pushed)"
+            if self.pr_state() == "CLOSED":
+                self.gh("pr", "reopen", str(r["pr"]["number"]))
             self.gh("pr", "ready", str(r["pr"]["number"]))
             r["pr"]["draft"] = False
             return f"PR #{r['pr']['number']} marked ready for review"
@@ -457,6 +487,16 @@ class Run:
             self.event("pr_updated")
         self.save()
 
+    def pr_state(self):
+        """The PR as GitHub has it now (OPEN, CLOSED, MERGED), or None: Christian may close or merge it by hand."""
+        if not (self.r.get("pr") or {}).get("number"):
+            return None
+        p = self.gh("pr", "view", str(self.r["pr"]["number"]), "--json", "state", check=False)
+        try:
+            return json.loads(p.stdout).get("state") if p.returncode == 0 else None
+        except (ValueError, AttributeError):
+            return None
+
     def merge(self, method):
         """Christian's merge order: executed now, around every cpipe gate; GitHub's own rules still apply, with
         --admin when his account can bypass them. Reports in one line what the merge does not contain."""
@@ -472,6 +512,8 @@ class Run:
         if not r.get("pr"):
             return "nothing to merge: no commit beyond the base"
         n = str(r["pr"]["number"])
+        if self.pr_state() == "CLOSED":
+            self.gh("pr", "reopen", n, check=False)
         if r["pr"].get("draft", True):
             self.gh("pr", "ready", n, check=False)
             r["pr"]["draft"] = False
@@ -554,7 +596,13 @@ class Run:
         cached = CACHE / "baselines" / f"{key}.json"
         dest = self.dir / "results" / "full.base.json"
         dest.parent.mkdir(exist_ok=True)
-        if cached.is_file():
+        try:
+            good = cached.is_file() and not json.loads(cached.read_text()).get("incomplete")
+        except (OSError, ValueError, AttributeError):
+            good = False
+        if not good and cached.exists():
+            cached.unlink()  # an older cpipe cached a killed base run's record
+        if good:
             shutil.copyfile(cached, dest)
             self.r["baseline"] = {"key": key, "state": "cached"}
             self.event("baseline", how="cached", key=key)
@@ -585,11 +633,10 @@ class Run:
                   f"python3 {shlex.quote(str(BIN / 'cpipe.py'))} results {shlex.quote(str(dest))} {full['format']} "
                   f"{shlex.quote(str(raw))} --root {shlex.quote(str(tree))} "
                   f"--log {shlex.quote(str(self.dir / 'logs' / 'full-base.check.txt'))}",
-                  f"mkdir -p {shlex.quote(str(cached.parent))} && cp {shlex.quote(str(dest))} {shlex.quote(str(cached))}",
                   f"git -C {shlex.quote(self.wt)} worktree remove --force {shlex.quote(str(tree))} || true"]
         script = self.dir / "logs" / "full-base.sh"
         atomic_write(script, "\n".join(lines) + "\n")
-        self.r["baseline"] = {"key": key, "state": "running"}
+        self.r["baseline"] = {"key": key, "state": "running", "cache": str(cached)}
         self.spawn("baseline", ["sh", str(script)], self.dir / "logs" / "full-base.txt", self.wt)
 
     def start_full(self, h):
@@ -631,6 +678,11 @@ class Run:
             g["security"] = "security" in sk or r.get("security_ok") == h
         g["full"] = "full" in sk or not (self.checks() or {}).get("full") or r.get("full_ok") == h
         return g
+
+    def gate_labels(self, h):
+        """What a person reads: a skipped gate says skipped, never ok."""
+        sk = set(self.r.get("skipped", []))
+        return {k: "skipped" if k in sk else "ok" if v else "NOT passed" for k, v in self.gate_state(h).items()}
 
     # ------------------------------------------------------------ the reconciler
     def reap(self):
@@ -751,9 +803,23 @@ class Run:
             self.r["green"] = None
 
     def done_baseline(self, rec, code):
-        ok = (self.dir / "results" / "full.base.json").is_file() and code == 0
+        """Only a complete record is a base result, and only one is shared through the cache. A killed or broken
+        base run leaves no base: its record moves aside, so the head is judged on its own failures."""
+        dest = self.dir / "results" / "full.base.json"
+        try:
+            data = json.loads(dest.read_text())
+            ok = code == 0 and isinstance(data, dict) and data.get("kind") in ("tests", "static") \
+                and not data.get("incomplete")
+        except (OSError, ValueError):
+            ok = False
         self.r["baseline"]["state"] = "done" if ok else "failed"
+        if ok and self.r["baseline"].get("cache"):
+            cached = Path(self.r["baseline"]["cache"])
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(dest, cached)
         if not ok:
+            if dest.exists():
+                dest.replace(dest.with_name("full.base.failed.json"))
             self.r.setdefault("residual", []).append(f"base full-suite run failed (see {rec['log']})")
 
     def done_full(self, rec, code):
@@ -762,6 +828,16 @@ class Run:
         rc, cmp_, err = self.compare_full()
         r["full_result"] = {"head": h, "rc": rc, **{k: len(v) for k, v in cmp_.items()}, "err": err[:300]}
         bad = cmp_.get("new", []) + cmp_.get("rerun-head", []) + cmp_.get("rerun-group", [])
+        if (r.get("baseline") or {}).get("state") == "failed":
+            # Without a base result no failure can be called old: every one counts, and a run that cannot
+            # tell is Christian's call, never a silent pass
+            bad = sorted({n for k, v in cmp_.items() if k != "fixed" for n in v})
+            if rc == 0 and cmp_ and bad:
+                r["green"] = None
+                self.ask("The full suite fails on the head and the base run failed too, so cpipe cannot tell "
+                         f"whether these failures are new (base log: {self.dir / 'logs' / 'full-base.txt'}):\n"
+                         + "\n".join(f"- {n}" for n in bad[:60]))
+                return
         if rc == 0 and not bad and cmp_:
             r["full_ok"] = h
             self.mark("full_ok")
@@ -835,12 +911,9 @@ class Run:
                                                        "prior": r.get("security_findings") or "None."})
             r["procs"]["security"]["head"] = h
         if not gates["full"] and not self.running("full"):
-            b = (r.get("baseline") or {}).get("state")
-            if b in ("done", "cached"):
+            # A failed base run is no pass: the head still runs, and only a clean head passes without one
+            if (r.get("baseline") or {}).get("state") in ("done", "cached", "failed"):
                 self.start_full(h)
-            elif b == "failed":
-                r.setdefault("skipped", []).append("full")
-                r.setdefault("residual", []).append("full-suite comparison not run: the base run failed")
         if all(self.gate_state(h).values()):
             self.ready(h)
 
@@ -851,6 +924,8 @@ class Run:
             self.push(force_order=True)
         if r.get("ready_when_done"):
             self.ensure_pr(order=True)
+        if (r.get("ready_when_done") or r.get("reopen_when_done")) and r.get("pr") and self.pr_state() == "CLOSED":
+            self.gh("pr", "reopen", str(r["pr"]["number"]))
         if r.get("ready_when_done") and r.get("pr", {}).get("draft"):
             self.gh("pr", "ready", str(r["pr"]["number"]))
             r["pr"]["draft"] = False
@@ -877,12 +952,14 @@ class Run:
         def at(k):
             return f"{(t[k] - t0) / 60:.1f} min" if k in t else "—"
         h = r.get("pushed") or self.head() or ""
-        g = self.gate_state(h) if h else {}
+        g = self.gate_labels(h) if h else {}
         fr = r.get("full_result") or {}
+        live = self.pr_state() if r.get("pr") else None
         rows = [line, "",
-                f"PR: {r.get('pr', {}).get('url', 'none')}{' (draft)' if r.get('pr', {}).get('draft') else ''}",
+                f"PR: {r.get('pr', {}).get('url', 'none')}{' (draft)' if r.get('pr', {}).get('draft') else ''}"
+                + (f" — {live.lower()} on GitHub" if live and live != "OPEN" else ""),
                 f"Head: {h[:10]}{'' if h == r.get('pushed') else ' (not pushed)'}  Branch: {r['branch']}  Base: {r['base']} ({r['base_sha'][:10]})",
-                "Gates on that head: " + (", ".join(f"{k} {'ok' if v else 'NOT passed'}" for k, v in g.items()) or "—"),
+                "Gates on that head: " + (", ".join(f"{k} {v}" for k, v in g.items()) or "—"),
                 f"Full suite vs base: new {fr.get('new', '—')}, baseline {fr.get('baseline', '—')}, "
                 f"fixed {fr.get('fixed', '—')}" if fr else "Full suite vs base: not run",
                 f"Skipped on order: {', '.join(r.get('skipped', [])) or 'none'}",
@@ -917,6 +994,8 @@ def loop(run_dir):
         except Exception as exc:
             run.event("tick_error", err=f"{type(exc).__name__}: {exc}"[:800])
         if run.r["state"] == "closed":
+            if any((run_dir / "ctl").glob("*.json")):
+                continue  # an order came in after the inbox was read: a finished run still carries it out
             undetach(run_dir)
             return 0
         try:
@@ -1101,6 +1180,10 @@ def ctl(argv):
     end = time.time() + wait
     while time.time() < end and not done.exists():
         time.sleep(0.5)
+        # a finished run's supervisor can exit just as the order lands: start it again rather than leave it unread
+        if not done.exists() and (d / "ctl" / name).exists() and not supervisor_alive(d) \
+                and not json.loads((d / "run.json").read_text()).get("no_detach"):
+            detach(d)
     print(json.loads(done.read_text())["outcome"] if done.exists() else f"queued: {verb} (supervisor applies it "
                                                                           f"within {TICK:.0f}s)")
 
@@ -1123,7 +1206,7 @@ def status(argv):
     print(f"supervisor: {'alive' if supervisor_alive(run.dir) else 'NOT running'}")
     print(f"head {h[:10]} pushed {str(r.get('pushed'))[:10]} green {str(r.get('green'))[:10]}")
     print(f"PR: {r.get('pr', {}).get('url', 'none')}")
-    print("gates: " + ", ".join(f"{k} {'ok' if v else '…'}" for k, v in run.gate_state(h).items()))
+    print("gates: " + ", ".join(f"{k} {v if v != 'NOT passed' else '…'}" for k, v in run.gate_labels(h).items()))
     for name, rec in r.get("procs", {}).items():
         print(f"running: {name} pid {rec['pid']} {(now() - rec['began']) / 60:.1f} min  log {rec['log']}")
     if r.get("baseline"):

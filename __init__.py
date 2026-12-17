@@ -454,7 +454,7 @@ def _gate(run, session_id):
 
 # Shipping a PR: marking it ready or merging it, from this chat (gh, the GitHub API, or a supervised run's ctl).
 SHIP = re.compile(r"\bgh\s+pr\s+(?:ready|merge)\b(?![^;&|\n]*--undo)|\bgh\s+api\b[^;&|\n]*/pulls/\d+/merge\b"
-                  r"|\bsupervisor\.py\s+ctl\s+\S+\s+(?:ready|merge-now)\b")
+                  r"|\bsupervisor\.py\s+ctl\s+\S+\s+(?:ready|merge-now|when-done\b[^;&|\n]*\b(?:ready|merge))\b")
 # The user's own word in the current turn decides, never the model's judgment alone. The model reads what the user
 # said and decides what it means; when that is an order to ship past this check, it puts their words on the command
 # (`CPIPE_ORDER='<their exact words>' gh pr merge ...`) and the guard checks only that the user said them in this
@@ -1169,22 +1169,26 @@ def _short(text, n=100):
 DASHED = re.compile(r"(?<!\S)[—–](?=(parallel|kanban|role-cards|spec|inherit|budget|continue|restart|rules)\b)")
 
 
-CTL_VERBS = ("merge", "merge-now", "push", "ready", "skip", "pause", "resume", "stop", "status", "note")
+CTL_VERBS = ("merge", "merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "status", "note")
 
 
 def _v5_run(key):
-    """This chat's newest supervised (cpipe 5) run that is still open, else None."""
-    best = None
+    """This chat's newest supervised (cpipe 5) run that is still open, else its newest finished one: an order to a
+    finished run (reopen the PR, ready, merge, a follow-up note) still reaches it."""
+    best = last = None
     for f in (_root() / "cpipe" / "runs5").glob("*.json"):
         try:
             reg = json.loads(f.read_text())
             state = json.loads((Path(reg["run_dir"]) / "run.json").read_text()).get("state")
         except (OSError, ValueError, KeyError):
             continue
-        if key and reg.get("session_key") == key and state != "closed" and \
-                (best is None or reg["started"] > best["started"]):
+        if not key or reg.get("session_key") != key:
+            continue
+        if state != "closed" and (best is None or reg["started"] > best["started"]):
             best = reg
-    return best
+        if last is None or reg["started"] > last["started"]:
+            last = reg
+    return best or last
 
 
 def _v5_ctl(reg, verb, arg):

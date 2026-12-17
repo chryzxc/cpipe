@@ -42,7 +42,7 @@ if role == 'build':
         else Path(os.environ['CPIPE_RUN']) / 'checks.json'
     if not checks.exists():
         checks.write_text(json.dumps({'quick': ['test -f server/app.js'], 'full': {
-            'cmd': 'sh ./suite.sh', 'cwd': '.', 'report': 'report.xml', 'format': 'junit', 'timeout': 60}}))
+            'cmd': plan.get('full_cmd', 'sh ./suite.sh'), 'cwd': '.', 'report': 'report.xml', 'format': 'junit', 'timeout': 60}}))
     Path(os.environ['CPIPE_RUN'], 'out', 'pr-title.txt').write_text('fix: the thing\n')
     Path(os.environ['CPIPE_RUN'], 'out', 'pr.md').write_text('Fixes the thing.\n')
     os.makedirs(Path(wt, 'server'), exist_ok=True)
@@ -71,8 +71,11 @@ with open(d / 'gh.jsonl', 'a') as f:
 a = sys.argv[1:]
 if a[:2] == ['pr', 'create']:
     print('https://github.com/o/r/pull/7')
+elif a[:2] in (['pr', 'close'], ['pr', 'reopen'], ['pr', 'merge']):
+    (d / 'pr-state').write_text({'close': 'CLOSED', 'reopen': 'OPEN', 'merge': 'MERGED'}[a[1]])
 elif a[:2] == ['pr', 'view']:
-    print(json.dumps({'state': 'MERGED', 'mergeCommit': {'oid': 'abc1234567890'}, 'headRefOid': 'x'}))
+    state = (d / 'pr-state').read_text() if (d / 'pr-state').exists() else 'OPEN'
+    print(json.dumps({'state': state, 'mergeCommit': {'oid': 'abc1234567890'}, 'headRefOid': 'x'}))
 elif a[:2] == ['repo', 'view']:
     print(json.dumps({'squashMergeAllowed': True}))
 '''
@@ -437,3 +440,89 @@ def test_a_restart_from_another_shell_keeps_the_runs_environment(tmp_path, monke
     monkeypatch.setattr(sup.subprocess, "Popen", lambda argv, **kw: seen.update(kw) or type("P", (), {"pid": 1})())
     sup.detach(run_dir)
     assert seen["env"]["PATH"] == "/the/start/path"
+
+
+# The #6127 miss: the base full-suite run hung and was killed, the supervisor filed the full gate under "skipped"
+# and the report said "full ok" for a suite that never ran on the head.
+BASE_FAILS = 'test -f server/app.js && sh ./suite.sh && ! grep -q failure report.xml'  # the base has no server/app.js, so its run writes no report
+
+
+def test_a_failed_base_run_is_not_a_full_suite_pass(world):
+    run = _start(world, {'full_cmd': BASE_FAILS})
+    _finish(world, run)
+    r = _state(run)
+    head = _git(world[2], 'rev-parse', 'HEAD')
+    assert r['baseline']['state'] == 'failed'
+    assert 'full' not in r.get('skipped', [])
+    assert r['full_ok'] == head  # the head's own suite ran, clean
+    report = [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'report'][0]['text']
+    assert 'Skipped on order: none' in report
+
+
+def test_head_failures_without_a_base_result_ask_christian(world):
+    (world[2] / 'broken').write_text('yes')
+    run = _start(world, {'full_cmd': BASE_FAILS})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'needs_input'), json.dumps(_state(run), indent=1)[-2000:]
+    finally:
+        p.kill()
+    r = _state(run)
+    assert 'cannot tell' in r['question'] and not r.get('full_ok')
+    assert [n['kind'] for n in _lines(world[1] / 'notify.jsonl')] == ['ask']
+
+
+# #6127: Christian closed the PR mid-run and said to reopen it once done; the words went to the builder as a note,
+# nobody owned the PR action, and the run finished with the PR still closed.
+def _ctl(world, run, *args):
+    return subprocess.run([sys.executable, str(SUP), 'ctl', str(run), *args, '--wait', '30'], env=world[3],
+                          capture_output=True, text=True, timeout=60).stdout
+
+
+def test_a_pr_closed_mid_run_is_reopened_when_done_on_his_word(world):
+    tmp, fake, wt, env = world
+    run = _start(world, {'review_sleep': 3}, '--push', 'each', '--draft-pr')
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: (_state(run).get('pr') or {}).get('number') == 7)
+        subprocess.run([str(fake / 'gh'), 'pr', 'close', '7'], env=env, check=True)
+        assert 'once reviewed and checked: reopen, ready' in _ctl(world, run, 'when-done', 'reopen ready')
+        assert _wait(lambda: _state(run)['state'] == 'closed')
+    finally:
+        p.kill()
+    gh = _lines(fake / 'gh.jsonl')
+    assert ['pr', 'reopen', '7', '--repo', 'o/r'] in gh and ['pr', 'ready', '7', '--repo', 'o/r'] in gh
+    assert (fake / 'pr-state').read_text() == 'OPEN'
+    assert not any(a[:2] == ['pr', 'merge'] for a in gh)
+
+
+def test_when_done_on_a_finished_run_acts_now_and_reopen_works_alone(world):
+    tmp, fake, wt, env = world
+    run = _start(world, None, '--push', 'each', '--draft-pr')
+    _finish(world, run)
+    subprocess.run([str(fake / 'gh'), 'pr', 'close', '7'], env=env, check=True)
+    # a finished run has no supervisor: the order is queued, then the supervisor starts (ctl's detach, by hand here)
+    assert 'queued' in _ctl(world, run, 'reopen').replace('--wait', '')
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: (fake / 'pr-state').read_text() == 'OPEN')
+        p.wait(10)
+        _ctl(world, run, 'when-done', 'merge')
+        p = _loop(world, run)
+        assert _wait(lambda: _state(run).get('merged'))
+    finally:
+        p.kill()
+    assert (fake / 'pr-state').read_text() == 'MERGED'
+
+
+def test_a_skipped_gate_never_reads_ok(world):
+    run = _start(world, {'full_cmd': BASE_FAILS})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: 'review' in _state(run).get('procs', {}) or _state(run)['state'] == 'closed')
+        _ctl(world, run, 'skip', 'review')
+        assert _wait(lambda: _state(run)['state'] == 'closed')
+    finally:
+        p.kill()
+    report = [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'report'][-1]['text']
+    assert 'review skipped' in report and 'review ok' not in report
