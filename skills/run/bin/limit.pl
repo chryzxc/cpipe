@@ -6,8 +6,15 @@
 # process the command started that has no children of its own and uses no CPU for CPIPE_HANG_SECONDS (600; 0 turns
 # this off) is stopped and named in the output. The command itself carries on, so a test runner records that one
 # file as failed and finishes the rest.
+# The turn is held for everything the command starts: a heavy job inside it (a check command that itself goes
+# through check.sh -h) runs in the same turn rather than waiting forever for the one its own parent holds.
 use Fcntl ':flock'; use POSIX ':sys_wait_h'; my ($l, $heavy);
-if ($ARGV[0] eq '-h') { shift; $heavy = 1; open $l, '>>', $ENV{CPIPE_HEAVY_LOCK} // '/tmp/cpipe-heavy.lock' or die "lock: $!"; flock $l, LOCK_EX }
+if ($ARGV[0] eq '-h') {
+  shift; $heavy = 1; my $lock = $ENV{CPIPE_HEAVY_LOCK} // '/tmp/cpipe-heavy.lock';
+  if (($ENV{CPIPE_HEAVY_HELD} // '') ne $lock) {
+    open $l, '>>', $lock or die "lock: $!"; flock $l, LOCK_EX; $ENV{CPIPE_HEAVY_HELD} = $lock;
+  }
+}
 my $t = shift; my $p = fork // die "fork: $!";
 if (!$p) { setpgrp; setpriority 0, 0, 10;
   my @q = -x "/usr/sbin/taskpolicy" ? ("/usr/sbin/taskpolicy", "-c", "utility") : (); exec @q, @ARGV or exit 127 }
