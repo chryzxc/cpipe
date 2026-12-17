@@ -11,7 +11,8 @@ Do only the steps below in this turn; do not load delivery.md or the step files.
 
 1. Repository, base and branch: follow `steps/setup.md` items 1–3 only (repository and base, branch name,
    worktree). Fetch the base first. A task on an existing PR or branch continues that branch (pass `--pr <n>`).
-2. Write the task to `<run dir>/task.md` before starting: Christian's words verbatim first, then (under
+2. Write the task to `<run dir>/task.md` before starting: Christian's words verbatim first (his task, not the
+   cpipe command prompt that came before it), then (under
    "## Notes") only facts he gave in this chat that the task needs (issue text, links, decisions). The run dir is
    `$(git -C <worktree> rev-parse --path-format=absolute --git-common-dir)/worktrees/<worktree name>/cpipe5`
    (create it).

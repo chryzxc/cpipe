@@ -112,6 +112,21 @@ def session_of(log):
     return ids[-1] if ids else None
 
 
+# The first words of the prompts cpipe's own /cpipe command puts ahead of Christian's task (__init__.py START,
+# SUPERVISED_START, CONTINUE). They are cpipe's text, not his: copied into task.md they become an order in every
+# brief, and a reviewer told to "start this cpipe task as a supervised run" starts one instead of reviewing.
+COMMAND_LEADS = ("Start this cpipe task as a supervised run:", "Load the skill cpipe:run",
+                 "Continue the cpipe run in this chat:")
+
+
+def task_text(text):
+    """<text> without cpipe's command prompt ahead of the task (the paragraph that starts with a COMMAND_LEAD)."""
+    paragraphs = re.split(r"\n\s*\n", text.strip(), maxsplit=1)
+    while paragraphs and paragraphs[0].lstrip().startswith(COMMAND_LEADS):
+        paragraphs = re.split(r"\n\s*\n", paragraphs[1], maxsplit=1) if len(paragraphs) > 1 else []
+    return "\n\n".join(paragraphs).strip() + "\n"
+
+
 def _loads_hermes(python):
     """True when <python> can import Hermes (notify.py needs hermes_cli)."""
     try:
@@ -256,9 +271,17 @@ class Run:
                    session=session, role=role, **({"range": extra["range"]} if extra and "range" in extra else {}))
         self.mark(f"first_{role}")
 
+    def task(self):
+        """The task as the run started with it. run.json keeps it: task.md sits in the run dir, where a role can
+        overwrite it (a reviewer that took cpipe's command prompt for an order wrote its own brief there)."""
+        if "task" not in self.r:
+            self.r["task"] = task_text((self.dir / "task.md").read_text())
+            self.save()
+        return self.r["task"]
+
     def brief(self, role, out, resumed, extra):
         r = self.r
-        fields = dict(title=r["title"], task=(self.dir / "task.md").read_text().strip(), worktree=self.wt,
+        fields = dict(title=r["title"], task=self.task().strip(), worktree=self.wt,
                       branch=r["branch"], base=r["base"], base_sha=r["base_sha"], out=str(out),
                       checks=str(self.dir / "checks.json"), pr_body=str(self.dir / "out" / "pr.md"),
                       pr_title=str(self.dir / "out" / "pr-title.txt"), publish=self.publish_note(),
@@ -405,7 +428,7 @@ class Run:
             if order:  # his order: publish what exists
                 body = self.dir / "out" / "pr.md"
                 if not body.is_file():
-                    atomic_write(body, (self.dir / "task.md").read_text())
+                    atomic_write(body, self.task())
                 tf = self.dir / "out" / "pr-title.txt"
                 title = tf.read_text().strip().splitlines()[0] if tf.is_file() and tf.read_text().strip() \
                     else r["title"]
@@ -426,7 +449,10 @@ class Run:
             self.mark("draft")
             self.event("pr_opened", url=url)
         elif r["pr"].get("digest") != digest:
-            self.gh("pr", "edit", str(r["pr"]["number"]), "--title", title, "--body-file", str(body))
+            # The REST endpoint, not `gh pr edit`: that one also queries classic Projects, which GitHub retired,
+            # and fails on every repository that still has them, so the title and body never changed.
+            sh([*r["gh_cmd"], "api", "-X", "PATCH", f"repos/{r['repo']}/pulls/{r['pr']['number']}",
+                "-f", f"title={title}", "-F", f"body=@{body}"], cwd=self.wt)
             r["pr"]["digest"] = digest
             self.event("pr_updated")
         self.save()
@@ -1003,7 +1029,9 @@ def start(argv):
     base_sha = sh(["git", "-C", wt, "rev-parse", f"{a.base}^{{commit}}"]).stdout.strip()
     for sub in ("logs", "out", "briefs", "ctl", "results"):
         (d / sub).mkdir(parents=True, exist_ok=True)
-    task = Path(a.task).read_text()
+    task = task_text(Path(a.task).read_text())
+    if not task.strip():
+        raise SystemExit("cpipe: task.md holds no task once cpipe's own command prompt is removed")
     atomic_write(d / "task.md", task)
     title = a.title or next((l.lstrip("# ").strip() for l in task.splitlines() if l.strip()), "cpipe task")[:120]
     repo_cache = CACHE / "repos" / a.repo.replace("/", "__") / "checks.json"
@@ -1016,7 +1044,7 @@ def start(argv):
     tgt = sh([*notify_cmd, "target"]).stdout.strip()
     atomic_write(d / "notify-target.json", tgt)
     os.chmod(d / "notify-target.json", 0o600)
-    r = {"engine": 5, "state": "active", "title": title, "worktree": wt, "base": a.base, "base_sha": base_sha,
+    r = {"engine": 5, "state": "active", "title": title, "task": task, "worktree": wt, "base": a.base, "base_sha": base_sha,
          "base_branch": a.base.split("/", 1)[1] if a.base.startswith(f"{a.remote}/") else a.base,
          "branch": a.branch, "repo": a.repo, "remote": a.remote,
          "profiles": {"build": a.build, "review": a.review, "security": a.security, "plan": a.plan},

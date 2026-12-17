@@ -392,3 +392,32 @@ def test_hermes_python_is_one_that_imports_hermes(tmp_path, monkeypatch):
     monkeypatch.setattr(sup, "_loads_hermes", lambda p: False)
     with pytest.raises(SystemExit, match="imports Hermes"):
         sup.hermes_python()
+
+
+def test_cpipes_own_command_prompt_is_not_the_task(tmp_path):
+    """Linux #6127: task.md began with the /cpipe command's own prompt ("Start this cpipe task as a supervised run:
+    read supervised.md ..."). Every brief carried it as the task, so the security reviewer started a supervised run
+    instead of reviewing, twice, and the run stopped with "no result file"."""
+    sys.path.insert(0, str(SUP.parent))
+    import supervisor as sup
+    lead = ("Start this cpipe task as a supervised run: read /x/supervised.md with your file tool and follow it.\n"
+            "Christian's task follows.")
+    task = "Enforce offboarding on existing API and socket sessions.\n\nMerge it once done."
+    assert sup.task_text(f"{lead}\n\n{task}") == task + "\n"
+    assert sup.task_text(task) == task + "\n"  # his words alone are untouched
+    assert sup.task_text("Load the skill cpipe:run and run it.\n\nContinue the cpipe run in this chat: x\n\n" + task) \
+        == task + "\n"
+    said = "Start this cpipe task as a supervised run? No: just review the export first."
+    assert sup.task_text("Fix the export.\n\n" + said).endswith(said + "\n")  # only a leading prompt is cpipe's
+
+
+def test_a_role_that_overwrites_task_md_does_not_change_the_task(tmp_path):
+    """Linux #6127: the security reviewer wrote its own brief into task.md; every later brief carried it."""
+    sys.path.insert(0, str(SUP.parent))
+    import supervisor as sup
+    (tmp_path / "task.md").write_text("Start this cpipe task as a supervised run: read x.\n\nFix the export.\n")
+    run = sup.Run.__new__(sup.Run)
+    run.dir, run.r, run.file = tmp_path, {}, tmp_path / "run.json"
+    assert run.task() == "Fix the export.\n"
+    (tmp_path / "task.md").write_text("# cpipe security review: ...\n")
+    assert run.task() == "Fix the export.\n"
