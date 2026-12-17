@@ -54,8 +54,8 @@ and prints data and a verdict, and you act on what it prints:
   `NEEDS-USER: …` is what only the user may do; `PASS` means the checklist is settled, with any machine-only
   verification exceptions kept explicit in the report. It never proves absent CI green. Merge only when asked
   and its conditions hold, then report.
-- `ci <run dir> <pull request>`: records one advisory `results/ci.json` snapshot without polling. It is not a
-  local, report, or PR readiness gate. `--wait` is available only for a specifically requested hosted check.
+- `ci <run dir> <pull request>`: records one `results/ci.json` snapshot without polling. It is never local
+  proof; the CI stage itself, after local work, uses `hosted`. `--wait` is available only for a specifically requested hosted check.
 - `hosted <run dir> <pull request>`: the PR's finished hosted checks against the base branch's last completed
   runs of the same workflow: `PASS`, `BASELINE` (every failing test or job step also fails on the base: not
   this change's, never held for), `NEW` (the only failures to fix), `RERUN` (one rerun of a cancelled job) or

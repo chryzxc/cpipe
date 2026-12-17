@@ -41,11 +41,13 @@ Before ready, merge or final report, from the delivery worktree run:
 `python3 <skill dir>/bin/cpipe.py pr-proof <run dir> <PR URL> <final-body.md> <public-qa.md> [upload-result.json] [--require-screenshots]`.
 Put the public QA summary, including unverified behavior, verbatim in the final body and read it back after publication. If including images, pass the actual upload result (`images: [{file, markdown}], missing: []`) covering the images you publish. If screenshots are required, always pass `--require-screenshots`; a failed or missing required upload is a blocker, not something to omit silently. Recheck each PR after new QA or a push, even if it was opened earlier.
 
-Hosted CI is not a prerequisite for local completion. If useful for the report, take one read-only snapshot:
-`python3 <skill dir>/bin/cpipe.py ci <run dir> <number>`. Report relevant failed, skipped, pending or unavailable
-checks separately; never wait for incidental checks, change unrelated jobs, or count a skipped check as proof.
-An explicitly requested check remains a separate acceptance item with its actual evidence. Required remote
-checks are enforced by the hosting service, not inferred from its status rollup.
+**The CI stage comes after local work.** Hosted CI is not local verification: never read it while building,
+verifying or reviewing, and never count it as proof of a local check. When the whole local pipeline has passed on
+one head and that head is on the PR, check its CI as the next stage with `hosted <run dir> <pr>` (below). A `NEW`
+failure goes back to the builder; the fix then runs the whole local pipeline again (verify, review, security when
+triggered, the full suite) before CI is read again. Report the CI stage on its own line, never inside local proof;
+never change unrelated jobs or count a skipped check as proof. Required remote checks are enforced by the hosting
+service, not inferred from its status rollup.
 
 ## Early draft (when asked)
 
@@ -109,14 +111,14 @@ follow-up (without a build profile, you resolve it), keeping what both sides mea
 with affected QA if conflict resolution changes behavior, and a delta review of the resolution's code, past the
 review cap too (steps/review.md, Every change is reviewed). Several deliveries merge one after another, each
 updated on what the previous merge left. That is the whole proof: no extra suites on other trees, harnesses or
-environment patches, and a passing isolated rerun needs its original group checked (`steps/verify.md`). Run only the local checks required by the task and project. An advisory CI snapshot never replaces them.
+environment patches, and a passing isolated rerun needs its original group checked (`steps/verify.md`). Run only the local checks required by the task and project. The later CI stage never replaces them.
 
 Never use a final `PASS` as a prerequisite to record the action that earns it. If a mixed checklist row includes a precondition, verify that clause independently; do not classify the whole row as a bare ready/merge action. Use the checked-draft workflow in `steps/report.md` for a report prerequisite.
 
 Mark the draft ready (`gh pr ready`) only when authorized and the action gate holds. For an authorized merge,
 use the method the repository uses (`gh pr merge --squash`, `--merge` or `--rebase`), then read back its state.
-Hosted CI is judged against its base branch, never as a bare red or green: run `hosted <run dir> <pr>` once the
-checks finish. `PASS` and `BASELINE` mean the change adds no hosted failure; `WAIVED` means the user said not to wait for or be held by
+Hosted CI is judged against its base branch, never as a bare red or green: run `hosted <run dir> <pr>` once local
+work is done and the checks finish. `PASS` and `BASELINE` mean the change adds no hosted failure; `WAIVED` means the user said not to wait for or be held by
 hosted CI, recorded with `grant <run dir> ci "<their words>"` once you read their words that way (they are quoted): merge as soon as the gate says `READY`, without waiting for running checks; `NEW` names the only failures this
 change owns (fix those, in scope, and nothing else); `RERUN` gives the one rerun of a cancelled job; `WAIT` is a
 wait line. A failure the base branch already has is never this delivery's problem: do not diagnose it, fix it,

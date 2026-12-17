@@ -14,8 +14,11 @@ restarted supervisor continues where the last one stopped. State is written befo
 Publishing is not cpipe's policy: when and whether commits are pushed and a PR opens come only from the instruction
 the run was started with (--push, --draft-pr, --ready-when-done, --merge-when-done) or a later ctl order. By default
 nothing is pushed and no PR opens. A review starts only on a green, quick-checked head (pushed too, with --push
-each), and `ready` needs review + security (when triggered) + a full-suite comparison with no new failures on that
-same head. Any ctl order from Christian overrides those gates.
+each). Two stages, in order: local work is done when review + security (when triggered) + a full-suite comparison
+with no new failures pass on one head; only then, if that head is on a PR, hosted CI is checked as its own stage
+(never part of local verification, never started early). A hosted failure the base also has is not this change's;
+a new one goes back to the builder and the whole local pipeline runs again. ready / merge orders run after both.
+Any ctl order from Christian overrides those gates (`skip ci` ends the CI stage).
 """
 import fcntl
 import hashlib
@@ -38,7 +41,11 @@ ROOT = Path(os.environ.get("CPIPE_HOME") or Path(os.environ.get("HERMES_HOME", s
 CACHE = Path(os.environ.get("CPIPE_CACHE", str(ROOT / "cache")))
 ROLES = {"build": ("green", "red", "needs_input", "plan_wrong"), "review": ("approve", "changes", "blocked"),
          "security": ("approve", "changes", "blocked"), "plan": ("plan", "blocked")}
-GATES = ("quick", "review", "security", "full")
+GATES = ("quick", "review", "security", "full")  # local work; `ci` is the later, separate stage
+SKIPPABLE = GATES + ("ci",)
+CI_EVERY = float(os.environ.get("CPIPE_CI_EVERY", "60"))      # seconds between reads of the PR's hosted checks
+CI_GRACE = float(os.environ.get("CPIPE_CI_GRACE", "180"))     # how long an empty check list may mean "not queued yet"
+CI_WAIT = float(os.environ.get("CPIPE_CI_WAIT", str(90 * 60)))  # then the stage reports checks still pending
 VERBS = ("merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "note")
 REVIEW_CAP = 3
 DEFAULT_SECURITY = r"(^|/)(routes?|middlewares?|models?|auth\w*|polic\w*|permissions?|controllers?|quer\w*|acl)(/|\.|$)"
@@ -337,8 +344,8 @@ class Run:
                 return "run reopened: the note goes to the builder, and its commits are reviewed before the next report"
             return self.answered("note queued for the builder's next round")
         if verb == "skip":
-            if arg not in GATES:
-                return f"unknown gate {arg!r}; gates: {', '.join(GATES)}"
+            if arg not in SKIPPABLE:
+                return f"unknown gate {arg!r}; gates: {', '.join(SKIPPABLE)}"
             r.setdefault("skipped", []).append(arg) if arg not in r.get("skipped", []) else None
             if arg == "review":
                 r["review_cycles"] = 0
@@ -934,15 +941,103 @@ class Run:
             if (r.get("baseline") or {}).get("state") in ("done", "cached", "failed"):
                 self.start_full(h)
         if all(self.gate_state(h).values()):
-            self.ready(h)
+            self.local_done(h)
 
-    def ready(self, h):
+    def local_done(self, h):
+        """Stage 1 is over: every local gate passed on h. Publish as ordered, then stage 2, hosted CI, on that
+        same pushed head; the run's ready / merge orders and the report come after both."""
         r = self.r
-        self.mark("ready")
+        if r.get("local_done") != h:
+            r["local_done"] = h
+            self.mark("local_done")
+            self.event("local_done", head=h)
         if r.get("push") == "end" or (r.get("ready_when_done") and r.get("push") != "none"):
             self.push(force_order=True)
         if r.get("ready_when_done"):
             self.ensure_pr(order=True)
+        # a closed PR runs no CI: an ordered reopen happens before the CI stage, not after it
+        if (r.get("ready_when_done") or r.get("reopen_when_done")) and r.get("pr") and not (r.get("ci") or {}).get(
+                "head") == h and self.pr_state() == "CLOSED":
+            self.gh("pr", "reopen", str(r["pr"]["number"]), check=False)
+        c = self.ci(h)
+        if c is None:
+            return  # hosted checks still running: read again next tick
+        if c["state"] == "new":
+            r["ci_fails"] = r.get("ci_fails", 0) + 1
+            if r["ci_fails"] >= 3:
+                self.ask(f"Hosted CI still fails on checks the base passes after {r['ci_fails']} rounds:\n{c['line']}\n"
+                         "Reply with a note, skip ci, or merge-now.")
+                r["ci_fails"] = 0
+            else:
+                r.setdefault("feedback", []).append(
+                    f"Supervisor: local work passed on {h[:10]}; hosted CI then failed on checks the base branch "
+                    f"passes: {c['line']}\nFix only these, in scope (never weaken a test). Review and the full suite "
+                    "run again on the new head before CI is read again.")
+            r["green"] = None
+            return
+        if c["state"] == "pending" and r.get("merge_when_done"):
+            self.ask(f"Local work is done on {h[:10]}, but hosted CI is still running after "
+                     f"{CI_WAIT / 60:.0f} min: {c['line']}\nReply merge-now to merge anyway, or resume to keep waiting.")
+            r["ci"] = {}
+            return
+        self.ready(h)
+
+    def ci(self, h):
+        """Stage 2: the PR's hosted checks on h, judged against the base branch (cpipe.py hosted). Returns None while
+        they run, else {"state": pass|new|none|pending|unavailable|skipped|not-pushed, "line": ...}."""
+        r = self.r
+        c = r.get("ci") or {}
+        if c.get("head") != h:
+            c = r["ci"] = {"head": h, "since": now(), "next": 0}
+            self.event("ci_start", head=h)
+        if c.get("state"):
+            return c
+
+        def done(state, line):
+            c.update(state=state, line=line)
+            self.mark("ci_done")
+            self.event("ci_done", head=h, state=state, line=line[:300])
+            return c
+        if "ci" in r.get("skipped", []):
+            return done("skipped", "skipped on Christian's order")
+        if not r.get("pr") or r.get("pushed") != h:
+            return done("not-pushed", "not checked: this head is not on a PR (no push or PR was ordered)")
+        if now() < c["next"]:
+            return None
+        c["next"] = now() + CI_EVERY
+        waited = now() - c["since"]
+        p = self.gh("pr", "view", str(r["pr"]["number"]), "--json", "url,headRefOid,statusCheckRollup", check=False)
+        try:
+            live = json.loads(p.stdout) if not p.returncode else None
+        except ValueError:
+            live = None
+        if not isinstance(live, dict):
+            c["misses"] = c.get("misses", 0) + 1
+            return done("unavailable", f"could not read the PR's checks: {(p.stderr or p.stdout).strip()[-300:]}") \
+                if c["misses"] >= 3 else None
+        if live.get("headRefOid") != h or not live.get("statusCheckRollup"):
+            if waited < (CI_WAIT if live.get("headRefOid") != h else CI_GRACE):
+                return None
+            return done("none", "no hosted checks reported on this head") if live.get("headRefOid") == h else \
+                done("pending", f"GitHub still shows head {str(live.get('headRefOid'))[:10]} on the PR")
+        gh_dir = os.path.dirname(self.r["gh_cmd"][0])
+        env = {**os.environ, "PATH": f"{gh_dir}{os.pathsep}{os.environ.get('PATH', '')}"} if gh_dir else None
+        q = sh(["python3", str(BIN / "cpipe.py"), "hosted", str(self.dir), live["url"]], cwd=self.wt, check=False,
+               env=env)
+        line = (q.stdout.strip().splitlines() or [(q.stderr or "").strip()[-300:]])[-1]
+        if q.returncode == 0:
+            return done("pass", line)
+        if q.returncode == 1 and line.startswith("NEW"):
+            return done("new", line)
+        if q.returncode == 3:
+            for rid in re.findall(r"gh run rerun (\d+) --failed", line):
+                self.gh("run", "rerun", rid, "--failed", check=False)
+            return done("pending", line) if waited >= CI_WAIT else None
+        return done("unavailable", line or f"hosted exited {q.returncode}")
+
+    def ready(self, h):
+        r = self.r
+        self.mark("ready")
         if (r.get("ready_when_done") or r.get("reopen_when_done")) and r.get("pr") and self.pr_state() == "CLOSED":
             self.gh("pr", "reopen", str(r["pr"]["number"]))
         if r.get("ready_when_done") and r.get("pr", {}).get("draft"):
@@ -978,12 +1073,16 @@ class Run:
                 f"PR: {r.get('pr', {}).get('url', 'none')}{' (draft)' if r.get('pr', {}).get('draft') else ''}"
                 + (f" — {live.lower()} on GitHub" if live and live != "OPEN" else ""),
                 f"Head: {h[:10]}{'' if h == r.get('pushed') else ' (not pushed)'}  Branch: {r['branch']}  Base: {r['base']} ({r['base_sha'][:10]})",
-                "Gates on that head: " + (", ".join(f"{k} {v}" for k, v in g.items()) or "—"),
+                "Local gates on that head: " + (", ".join(f"{k} {v}" for k, v in g.items()) or "—"),
                 f"Full suite vs base: new {fr.get('new', '—')}, baseline {fr.get('baseline', '—')}, "
                 f"fixed {fr.get('fixed', '—')}" if fr else "Full suite vs base: not run",
                 f"Skipped on order: {', '.join(r.get('skipped', [])) or 'none'}",
+                "Hosted CI (checked after local work, not part of it): "
+                + (f"{ci['state']} on {ci['head'][:10]}: {ci.get('line', '')}" if (ci := r.get("ci") or {}).get("state")
+                   else "not checked"),
                 f"Timeline: PR {at('draft')}, first green {at('first_green')}, reviewed {at('first_approve')}, "
-                f"full check {at('full_ok')}, ready {at('ready')}, closed {at('closed')}",
+                f"full check {at('full_ok')}, local done {at('local_done')}, CI {at('ci_done')}, ready {at('ready')}, "
+                f"closed {at('closed')}",
                 f"Rounds: {json.dumps(r.get('rounds', {}))}"]
         if r.get("residual"):
             rows.append("Residual: " + "; ".join(r["residual"]))
@@ -1232,6 +1331,9 @@ def status(argv):
         print(f"baseline: {r['baseline']}")
     if r.get("full_result"):
         print(f"full: {r['full_result']}")
+    if r.get("ci"):
+        print(f"ci (after local work): {r['ci'].get('state') or 'checking'} {str(r['ci'].get('head'))[:10]} "
+              f"{r['ci'].get('line', '')}")
 
 
 def main(argv):

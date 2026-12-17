@@ -73,6 +73,17 @@ if a[:2] == ['pr', 'create']:
     print('https://github.com/o/r/pull/7')
 elif a[:2] in (['pr', 'close'], ['pr', 'reopen'], ['pr', 'merge']):
     (d / 'pr-state').write_text({'close': 'CLOSED', 'reopen': 'OPEN', 'merge': 'MERGED'}[a[1]])
+elif a[:2] == ['pr', 'view'] and 'statusCheckRollup' in a[a.index('--json') + 1]:
+    # hosted CI: the scenario's checks (none by default) on the worktree's head
+    import subprocess
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    with open(d / 'ci-reads.jsonl', 'a') as f:
+        f.write(json.dumps({'head': head, 'built': (d / 'calls.jsonl').read_text().count('"build"')}) + '\n')
+    checks = json.loads((d / 'checks.json').read_text()) if (d / 'checks.json').exists() else []
+    if isinstance(checks, dict):  # {"<n builds>": [...]}: what CI shows after the nth build round
+        checks = checks.get(str((d / 'calls.jsonl').read_text().count('"build"')), checks.get('*', []))
+    print(json.dumps({'url': 'https://github.com/o/r/pull/7', 'headRefOid': head, 'baseRefName': 'main',
+                      'mergeable': 'MERGEABLE', 'mergeStateStatus': 'CLEAN', 'statusCheckRollup': checks, 'files': []}))
 elif a[:2] == ['pr', 'view']:
     state = (d / 'pr-state').read_text() if (d / 'pr-state').exists() else 'OPEN'
     print(json.dumps({'state': state, 'mergeCommit': {'oid': 'abc1234567890'}, 'headRefOid': 'x'}))
@@ -124,7 +135,7 @@ def world(tmp_path):
     _git(wt, 'fetch', '-q', 'origin')
     _git(wt, 'checkout', '-q', '-b', 'fix/thing')
     env = {k: v for k, v in os.environ.items() if not k.startswith(('HERMES_', 'CPIPE_'))}
-    env.update(FAKE_DIR=str(fake), CPIPE_TICK='0.2', CPIPE_HOME=str(tmp_path / 'cpipe'),
+    env.update(FAKE_DIR=str(fake), CPIPE_TICK='0.2', CPIPE_CI_EVERY='0.2', CPIPE_CI_GRACE='0', CPIPE_HOME=str(tmp_path / 'cpipe'),
                CPIPE_CACHE=str(tmp_path / 'cache'), CPIPE_HERMES_CMD=str(fake / 'hermes'),
                CPIPE_GH_CMD=str(fake / 'gh'), CPIPE_NOTIFY_CMD=f'{sys.executable} {fake / "notify"}',
                HERMES_SESSION_KEY='chat-key', PATH=f'{fake}{os.pathsep}{os.environ["PATH"]}')
@@ -185,7 +196,8 @@ def test_a_run_builds_reviews_checks_and_reports_without_publishing(world):
     assert not (fake / 'gh.jsonl').exists() and not r.get('pushed')  # nothing asked: nothing published
     report = _lines(fake / 'notify.jsonl')
     assert [n['kind'] for n in report] == ['report']
-    assert 'Gates on that head: quick ok, review ok, full ok' in report[0]['text']
+    assert 'Local gates on that head: quick ok, review ok, full ok' in report[0]['text']
+    assert 'Hosted CI (checked after local work, not part of it): not-pushed' in report[0]['text']
     assert 'not pushed' in report[0]['text']
     calls = _lines(fake / 'calls.jsonl')
     assert [c['role'] for c in calls] == ['build', 'review']
@@ -548,3 +560,77 @@ def test_a_check_cut_off_without_an_exit_is_run_again_not_failed(world):
     assert r['baseline']['state'] == 'done'  # run again, not filed as a failed base
     assert r['full_ok'] == _git(wt, 'rev-parse', 'HEAD') and not r.get('full_fails')
     assert not any('full suite' in f for f in r.get('feedback', []))
+
+
+# Christian: CI is not verification. Local work (build, review, security, full suite) finishes first; only then is
+# hosted CI read, as its own stage, before ready/merge.
+def _events(run):
+    return _lines(run / 'logs' / 'supervisor-events.jsonl')
+
+
+def test_hosted_ci_is_its_own_stage_after_local_work_is_done(world):
+    tmp, fake, wt, env = world
+    (fake / 'checks.json').write_text(json.dumps({'*': [{'name': 'unit', 'conclusion': 'SUCCESS'}]}))
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    _finish(world, run)
+    r, ev = _state(run), [e['kind'] for e in _events(run)]
+    head = _git(wt, 'rev-parse', 'HEAD')
+    reads = _lines(fake / 'ci-reads.jsonl')
+    assert reads and all(x['head'] == head for x in reads)
+    # no CI read before the local pipeline finished, ready only after CI
+    assert ev.index('local_done') < ev.index('ci_start') < ev.index('ci_done')
+    assert r['times']['full_ok'] <= r['times']['local_done'] <= r['times']['ci_done'] <= r['times']['ready']
+    assert r['ci']['state'] == 'pass' and r['ci']['head'] == head
+    assert ['pr', 'ready', '7', '--repo', 'o/r'] in _lines(fake / 'gh.jsonl')
+    report = _lines(fake / 'notify.jsonl')[-1]['text']
+    assert 'Hosted CI (checked after local work, not part of it): pass' in report
+
+
+def test_a_new_hosted_failure_goes_back_through_the_whole_local_pipeline(world):
+    tmp, fake, wt, env = world
+    # after build round 1 CI fails on a check the base cannot explain; after round 2 it passes
+    (fake / 'checks.json').write_text(json.dumps({'1': [{'name': 'lint', 'conclusion': 'FAILURE'}],
+                                                 '*': [{'name': 'lint', 'conclusion': 'SUCCESS'}]}))
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    _finish(world, run, timeout=90)
+    r, ev = _state(run), _events(run)
+    kinds = [e['kind'] for e in ev]
+    assert r['rounds']['build'] == 2 and r['rounds']['review'] == 2
+    done = [e for e in ev if e['kind'] == 'ci_done']
+    assert [d['state'] for d in done] == ['new', 'pass']
+    locals_ = [i for i, k in enumerate(kinds) if k == 'local_done']
+    cis = [i for i, k in enumerate(kinds) if k == 'ci_done']
+    assert locals_[0] < cis[0] < locals_[1] < cis[1]  # the second CI read waited for the second local pipeline
+    head = _git(wt, 'rev-parse', 'HEAD')
+    assert r['ci']['head'] == r['review_ok'] == r['full_ok'] == head
+    assert ['pr', 'ready', '7', '--repo', 'o/r'] in _lines(fake / 'gh.jsonl')
+
+
+def test_skip_ci_on_christians_order_ends_the_ci_stage(world):
+    tmp, fake, wt, env = world
+    (fake / 'checks.json').write_text(json.dumps({'*': [{'name': 'unit', 'status': 'IN_PROGRESS'}]}))
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: (_state(run).get('ci') or {}).get('head'), 60)
+        assert _state(run)['state'] == 'active' and 'ready' not in _state(run).get('times', {})
+        out = subprocess.run([sys.executable, str(SUP), 'ctl', str(run), 'skip', 'ci', '--wait', '30'], env=env,
+                             capture_output=True, text=True, timeout=60).stdout
+        assert 'ci gate skipped' in out
+        assert _wait(lambda: _state(run)['state'] == 'closed', 60)
+    finally:
+        p.kill()
+    assert _state(run)['ci']['state'] == 'skipped'
+    assert 'Hosted CI (checked after local work, not part of it): skipped' in _lines(fake / 'notify.jsonl')[-1]['text']
+
+
+def test_a_closed_pr_is_reopened_before_its_ci_is_read(world):
+    tmp, fake, wt, env = world
+    (fake / 'checks.json').write_text(json.dumps({'*': [{'name': 'unit', 'conclusion': 'SUCCESS'}]}))
+    (fake / 'pr-state').write_text('CLOSED')
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    _finish(world, run)
+    gh = _lines(fake / 'gh.jsonl')
+    reopen = gh.index(['pr', 'reopen', '7', '--repo', 'o/r'])
+    ci_read = next(i for i, a in enumerate(gh) if a[:2] == ['pr', 'view'] and 'statusCheckRollup' in ' '.join(a))
+    assert reopen < ci_read and _state(run)['ci']['state'] == 'pass'

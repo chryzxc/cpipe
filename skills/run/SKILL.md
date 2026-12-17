@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.0.11
+version: 5.0.12
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -37,8 +37,11 @@ their settings. Use the project's own rules and checks. Load references only whe
   independently allowed work. Never test against production systems or real customer data.
 - Use real evidence on the relevant revision, not a role's claim. On your own initiative, never skip, disable or
   weaken a required check (the user's word overrides this, above); never claim an unverified result passed, or substitute self-review for required independent review.
-  Hosted CI is advisory unless explicitly required. A hosted failure the base branch already has is never this
-  delivery's: `hosted` judges it, and an authorized merge blocked only by it uses `--admin` (`steps/publish.md`).
+  Two stages, in order. First the whole local pipeline (build, verify, review, security when triggered, the full
+  suite) on one head; hosted CI is never local proof and is not read before then. Then, once that head is on a PR,
+  the CI stage: `hosted` judges it against the base branch; a `NEW` failure goes back to the builder and the whole
+  local pipeline runs again before CI is read again. A failure the base already has is never this delivery's, and
+  an authorized merge blocked only by it uses `--admin` (`steps/publish.md`).
 
 ## Route from the request and the actual scope
 

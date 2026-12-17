@@ -283,7 +283,7 @@ On the first failing check, repeated miss, replan or stalled run, load `recovery
   errors, conflicts and the cleanup.
 - The project's own commands for checks: no scripts, harnesses, receipts or manifests of your own around them,
   and no test runs on other trees (`steps/verify.md`).
-- Narrow tests while building; every verify runs the task’s required local checks. Hosted CI is advisory unless the user explicitly requires a check. Rebuild only after build inputs change (`steps/verify.md`, Fast checks).
+- Narrow tests while building; every verify runs the task’s required local checks. Hosted CI is not local proof: it is checked as its own stage once local work is done (`steps/publish.md`). Rebuild only after build inputs change (`steps/verify.md`, Fast checks).
 - A profile's result is its output or its reply file (`roles.md`); never search its session history for it.
 - A step that does not apply, or mechanical work (format, commit, pull request body, a rebase without
   conflicts), gets no profile (`roles.md`).
