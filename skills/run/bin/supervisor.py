@@ -459,17 +459,16 @@ class Run:
         if verb == "push":
             return self.push(force_order=True)
         if verb == "when-done":
-            # what Christian wants once the run is reviewed and checked: reopen, ready, merge [method] (any, combined)
+            # what Christian wants once the run is reviewed and checked: reopen, ready, merge [method] (any, combined).
+            # His latest order is the whole of it: it replaces the earlier one, so "ready" after "merge" drops the merge.
             words = (arg or "").replace(",", " ").split()
             known = {"reopen", "ready", "merge", "squash", "rebase"}
             if not words or set(words) - known - {"merge"}:
                 return "when-done takes: reopen, ready, merge [squash|merge|rebase]"
-            if "reopen" in words:
-                r["reopen_when_done"] = True
-            if "ready" in words:
-                r["ready_when_done"] = True
-            if "merge" in words or "squash" in words or "rebase" in words:
-                r["merge_when_done"] = True
+            r["reopen_when_done"] = "reopen" in words
+            r["ready_when_done"] = "ready" in words
+            r["merge_when_done"] = bool({"merge", "squash", "rebase"} & set(words))
+            if r["merge_when_done"]:
                 m = [w for w in words if w in ("squash", "rebase")] or (["merge"] if words.count("merge") > 1 else [])
                 if m:
                     r["merge_method"] = m[0]

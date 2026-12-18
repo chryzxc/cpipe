@@ -520,6 +520,24 @@ def test_a_pr_closed_mid_run_is_reopened_when_done_on_his_word(world):
     assert not any(a[:2] == ['pr', 'merge'] for a in gh)
 
 
+# Christian first said to merge #6127 once done, then said only to mark it ready so he could merge it himself.
+# when-done only ever added, so the earlier merge stayed and the run would have merged against his latest word.
+def test_a_later_when_done_replaces_the_earlier_one(world):
+    tmp, fake, wt, env = world
+    run = _start(world, {'review_sleep': 3}, '--push', 'each', '--draft-pr', '--merge-when-done')
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: (_state(run).get('pr') or {}).get('number') == 7)
+        assert _ctl(world, run, 'when-done', 'ready').strip().endswith('once reviewed and checked: ready')
+        assert _wait(lambda: _state(run)['state'] == 'closed')
+    finally:
+        p.kill()
+    gh = _lines(fake / 'gh.jsonl')
+    assert ['pr', 'ready', '7', '--repo', 'o/r'] in gh
+    assert not any(a[:2] == ['pr', 'merge'] for a in gh)
+    assert not _state(run).get('merged') and not _state(run).get('merge_when_done')
+
+
 def test_when_done_on_a_finished_run_acts_now_and_reopen_works_alone(world):
     tmp, fake, wt, env = world
     run = _start(world, None, '--push', 'each', '--draft-pr')

@@ -572,7 +572,7 @@ exists). From there the supervisor runs the delivery on its own:
 - **Your word, executed.** Push, PR and merge happen only as you asked for this task (`--push each|end`,
   `--draft-pr`, `--ready-when-done`, `--merge-when-done`). Later orders go through `/cpipe <verb>` or
   `supervisor.py ctl <run dir> <verb>` and are carried out, never judged: `merge-now`, `push`, `ready`, `reopen`,
-  `when-done reopen|ready|merge`, `skip <gate>`, `pause`, `resume`, `stop`, `note <text>`.
+  `when-done reopen|ready|merge` (the latest replaces the earlier one), `skip <gate>`, `pause`, `resume`, `stop`, `note <text>`.
 
 Check a run with `supervisor.py status <run dir>`; its events are in `<run dir>/logs/supervisor-events.jsonl`.
 

@@ -53,7 +53,9 @@ that he will hear back here when it needs him or is done. Then end the turn. Do 
   contain. Do not refuse, re-ask or add a gate.
 - **Map what he means to the verb that does it.** The builder only edits code: anything about the PR or the branch
   (reopen, ready, merge, push, now or once the work is done) is a verb, never a note, or nobody carries it out.
-  Something he wants at the end is `when-done …`; a note is only for the code. One message can need both.
+  Something he wants at the end is `when-done …`, listing everything he now wants: it replaces the earlier
+  when-done, so "just make it ready" after "merge it" is `when-done ready`. A note is only for the code. One
+  message can need both.
 - **Two stages.** The supervisor finishes local work first (build, quick, review, security, full suite on one
   head) and only then reads the PR's hosted CI, as its own stage; `ready`/`merge` when-done orders run after both.
   A new CI failure sends the builder back and the local pipeline runs again; `skip ci` ends the CI stage. Report CI
