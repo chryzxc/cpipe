@@ -23,7 +23,7 @@ from pathlib import Path
 args = sys.argv[1:]
 brief = Path(args[args.index('--query-file') + 1]).read_text()
 scen = Path(os.environ['FAKE_DIR'])
-m = re.search(r'(/\S+/out/(build|review|security|plan)-(\d+)\.json)', brief)
+m = re.search(r'(/\S+/out/(build|review|security|plan|coordinate)-(\d+)\.json)', brief)
 if not m:  # a resumed builder told only to finish names the next round's file
     sys.exit(3)
 out, role, n = Path(m.group(1)), m.group(2), int(m.group(3))
@@ -37,12 +37,23 @@ wt = os.getcwd()
 def git(*a):
     return subprocess.run(['git', '-C', wt, '-c', 'user.name=f', '-c', 'user.email=f@f', *a], check=True,
                           capture_output=True, text=True).stdout.strip()
+if role == 'coordinate':
+    decisions = plan.get('coordinate', [{'status': 'ask', 'diagnosis': 'fake coordinator'}])
+    d = dict(decisions[min(n, len(decisions)) - 1])
+    if d.get('fix_cmd'):  # the coordinator repairs the run's check setup
+        c = Path(os.environ['CPIPE_RUN']) / 'checks.json'
+        cj = json.loads(c.read_text()); cj['full']['cmd'] = d.pop('fix_cmd'); c.write_text(json.dumps(cj))
+    out.write_text(json.dumps(d))
+    sys.exit(0)
 if role == 'build':
     checks = Path(re.search(r'If `(\S+checks\.json)` does not exist', brief).group(1)) if 'does not exist' in brief \
         else Path(os.environ['CPIPE_RUN']) / 'checks.json'
     if not checks.exists():
         checks.write_text(json.dumps({'quick': ['test -f server/app.js'], 'full': {
-            'cmd': plan.get('full_cmd', 'sh ./suite.sh'), 'cwd': '.', 'report': 'report.xml', 'format': 'junit', 'timeout': 60}}))
+            'cmd': plan.get('full_cmd', 'sh ./suite.sh'), 'cwd': '.', 'report': 'report.xml', 'format': 'junit', 'timeout': 60},
+            **plan.get('checks_extra', {})}))
+    if plan.get('change_lock') and n == 1:  # the change edits a lockfile, so the base cannot borrow its deps
+        Path(wt, 'deps.lock').write_text('head\n')
     Path(os.environ['CPIPE_RUN'], 'out', 'pr-title.txt').write_text('fix: the thing\n')
     Path(os.environ['CPIPE_RUN'], 'out', 'pr.md').write_text('Fixes the thing.\n')
     os.makedirs(Path(wt, 'server'), exist_ok=True)
@@ -634,3 +645,73 @@ def test_a_closed_pr_is_reopened_before_its_ci_is_read(world):
     reopen = gh.index(['pr', 'reopen', '7', '--repo', 'o/r'])
     ci_read = next(i for i, a in enumerate(gh) if a[:2] == ['pr', 'view'] and 'statusCheckRollup' in ' '.join(a))
     assert reopen < ci_read and _state(run)['ci']['state'] == 'pass'
+
+
+# #6127: a self-deadlocked full suite and a base that failed for its own reasons sent the run round the builder three
+# times and then to Christian; nobody read the whole run. Now a coordinator reads it and decides first.
+def _coord_calls(world):
+    return [c for c in _lines(world[1] / 'calls.jsonl') if c['role'] == 'coordinate']
+
+
+def test_the_coordinator_shows_failures_are_the_bases_and_the_run_finishes(world):
+    (world[2] / 'broken').write_text('yes')  # fails on the head; the base run fails too, so nothing is comparable
+    run = _start(world, {'full_cmd': BASE_FAILS, 'coordinate': [
+        {'status': 'base_failure', 'diagnosis': 'guessed the name',
+         'base_failures': [{'name': 's.new', 'evidence': 'ran it on the base'}]},
+        {'status': 'base_failure', 'diagnosis': 'same failure on a scratch base worktree',
+         'base_failures': [{'name': 's::new', 'evidence': 'ran it on the base: same assertion'}]}]})
+    _finish(world, run, 90)
+    r = _state(run)
+    head = _git(world[2], 'rev-parse', 'HEAD')
+    assert r['full_ok'] == head and r['state'] == 'closed'
+    assert [c['profile'] for c in _coord_calls(world)] == ['archon', 'archon']  # the plan profile by default
+    assert any('base failure' in x and 's::new' in x for x in r['residual'])
+    # a wrong name is not accepted; the next coordinator is told the exact failing names
+    assert 'not failing on this head: s.new' in (run / 'briefs' / 'coordinate-2.md').read_text()
+    assert not [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'ask']  # Christian was never asked
+    brief = (run / 'briefs' / 'coordinate-1.md').read_text()
+    assert 'cannot tell' in brief and str(run / 'logs') in brief
+
+
+def test_the_coordinator_repairs_the_check_setup_and_reruns_it(world):
+    run = _start(world, {'full_cmd': 'exit 3', 'coordinate': [
+        {'status': 'rerun', 'diagnosis': 'the full command writes no report', 'rerun': ['full'],
+         'fix_cmd': 'sh ./suite.sh'}]})
+    _finish(world, run, 120)
+    r = _state(run)
+    assert r['full_ok'] == _git(world[2], 'rev-parse', 'HEAD')
+    assert len(_coord_calls(world)) == 1 and r['coord_log'][0]['status'] == 'rerun'
+    assert not [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'ask']
+
+
+def test_a_coordinator_that_moves_nothing_hands_christian_its_diagnosis(world):
+    run = _start(world, {'full_cmd': 'exit 3', 'coordinate': [
+        {'status': 'rerun', 'diagnosis': 'maybe it was flaky', 'rerun': ['full']}]})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'needs_input', 240), json.dumps(_state(run), indent=1)[-2000:]
+    finally:
+        p.kill()
+    assert len(_coord_calls(world)) == 3
+    ask = [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'ask']
+    assert len(ask) == 1 and 'maybe it was flaky' in ask[0]['text']
+
+
+# #6127: the head changed a lockfile, so the base tree could not borrow the worktree's deps, and the install was
+# skipped because the worktree had its own. The base suite died with "jest: not found" on every run.
+def test_the_base_tree_is_installed_when_the_change_edits_a_lockfile(world):
+    tmp, fake, wt, env = world
+    (wt / 'deps.lock').write_text('base\n')
+    (wt / 'deps').mkdir()
+    (wt / '.gitignore').write_text('report.xml\nbroken\ndeps/\n')
+    _git(wt, 'add', '-A'); _git(wt, 'commit', '-q', '-m', 'lock'); _git(wt, 'push', '-q', 'origin', 'HEAD:main'); _git(wt, 'fetch', '-q', 'origin')
+    run = _start(world, {'change_lock': True,
+                         'full_cmd': 'test -f deps/installed && sh ./suite.sh',
+                         'checks_extra': {'lockfiles': ['deps.lock'], 'deps': ['deps'],
+                                          'install': {'cmd': 'mkdir -p deps && touch deps/installed', 'cwd': '.'}}})
+    (wt / 'deps' / 'installed').write_text('')  # the worktree has its deps installed
+    _finish(world, run, 90)
+    r = _state(run)
+    assert r['baseline']['state'] in ('done', 'cached'), r['baseline']
+    assert 'touch deps/installed' in (run / 'logs' / 'full-base.sh').read_text()
+    assert r['full_ok'] == _git(wt, 'rev-parse', 'HEAD')

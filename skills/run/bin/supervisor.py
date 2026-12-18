@@ -40,7 +40,8 @@ TICK = float(os.environ.get("CPIPE_TICK", "5"))
 ROOT = Path(os.environ.get("CPIPE_HOME") or Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes"))) / "cpipe")
 CACHE = Path(os.environ.get("CPIPE_CACHE", str(ROOT / "cache")))
 ROLES = {"build": ("green", "red", "needs_input", "plan_wrong"), "review": ("approve", "changes", "blocked"),
-         "security": ("approve", "changes", "blocked"), "plan": ("plan", "blocked")}
+         "security": ("approve", "changes", "blocked"), "plan": ("plan", "blocked"),
+         "coordinate": ("rerun", "builder", "base_failure", "replan", "ask")}
 GATES = ("quick", "review", "security", "full")  # local work; `ci` is the later, separate stage
 SKIPPABLE = GATES + ("ci",)
 CI_EVERY = float(os.environ.get("CPIPE_CI_EVERY", "60"))      # seconds between reads of the PR's hosted checks
@@ -49,8 +50,9 @@ CI_WAIT = float(os.environ.get("CPIPE_CI_WAIT", str(90 * 60)))  # then the stage
 VERBS = ("merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "note")
 REVIEW_CAP = 3
 DEFAULT_SECURITY = r"(^|/)(routes?|middlewares?|models?|auth\w*|polic\w*|permissions?|controllers?|quer\w*|acl)(/|\.|$)"
-LIMITS = {"build": 2700, "review": 1200, "security": 1200, "plan": 1200}
-TURNS = {"build": 150, "review": 60, "security": 60, "plan": 60}
+LIMITS = {"build": 2700, "review": 1200, "security": 1200, "plan": 1200, "coordinate": 1800}
+TURNS = {"build": 150, "review": 60, "security": 60, "plan": 60, "coordinate": 100}
+COORD_CAP = 3  # coordinator decisions in a row that move nothing forward before Christian is asked
 
 
 # ---------------------------------------------------------------- small helpers
@@ -230,6 +232,103 @@ class Run:
                     f"(or skip <gate> / merge-now / stop).\nRun: {self.dir}")
         self.save()
 
+    def stuck(self, stage, problem):
+        """The fixed rules have no next step that will work. Before Christian is asked, a coordinator reads the
+        whole run (logs, events, results, check setup), finds the cause and decides: run a check again, tell the
+        builder the real cause, show failures are the base's, re-plan, or ask him one precise question. Only a
+        coordinator that keeps deciding without the run moving forward hands the question to him as is."""
+        r = self.r
+        if r.get("coord_streak", 0) >= COORD_CAP or r.get("coordinate_off"):
+            last = (r.get("coord_log") or [{}])[-1].get("diagnosis", "")
+            self.ask(problem + (f"\n\nThe coordinator's last diagnosis: {last}" if last else ""))
+            return
+        if r.get("coord_stage") != stage:
+            r["coord_stage"], r["coord_streak"] = stage, 0
+        r["coord_streak"] = r.get("coord_streak", 0) + 1
+        history = "\n".join(f"- {c['status']}: {c['diagnosis'][:600]}" for c in r.get("coord_log", [])) or "None."
+        self.event("coordinate", problem=problem[:500], streak=r["coord_streak"])
+        self.launch("coordinate", fresh=True, extra={"reason": problem, "history": history})
+        r["procs"]["coordinate"]["problem"] = problem
+
+    def progress(self, *stages):
+        """The stage the run was stuck at moved forward: the coordinator's budget starts over. Progress elsewhere
+        (a green build while the full suite still never passes) is not progress on what was stuck."""
+        if self.r.get("coord_stage") in stages:
+            self.r["coord_streak"], self.r["coord_stage"] = 0, None
+
+    def done_coordinate(self, rec, code):
+        r = self.r
+        res, why = self.result(rec)
+        problem = rec.get("problem", "")
+        if res is None:
+            self.ask(f"{problem}\n\n(The coordinator could not decide: {why}; see {rec['log']}.)")
+            return
+        st, diag = res["status"], (res.get("diagnosis") or res.get("summary") or "").strip()
+        r.setdefault("coord_log", []).append({"status": st, "diagnosis": diag, "at": now()})
+        self.event("coordinated", decision=st, diagnosis=diag[:500])
+        if st == "ask":
+            self.ask((res.get("question") or problem) + (f"\n\nWhat the coordinator found: {diag}" if diag else ""))
+        elif st == "rerun":
+            for name in res.get("rerun") or []:
+                self.rerun(name)
+        elif st == "builder":
+            r.setdefault("feedback", []).append("Coordinator (it read the whole run; act on this cause, not the "
+                                                f"symptom):\n{diag}\n\n{res.get('builder_note', '')}".rstrip())
+            r["green"] = None
+        elif st == "base_failure":
+            names = [b for b in res.get("base_failures") or [] if isinstance(b, dict) and b.get("name")]
+            if not names:
+                self.ask(f"{problem}\n\nThe coordinator called these base failures but named none: {diag}")
+                return
+            _, cmp_, _ = self.compare_full()
+            failing = sorted({n for k, v in cmp_.items() if k != "fixed" for n in v})
+            wrong = [b["name"] for b in names if b["name"] not in failing]
+            known = r.setdefault("base_failures", {})
+            for b in names:
+                if b["name"] in failing:
+                    known[b["name"]] = b.get("evidence", "")
+            if wrong:
+                self.stuck("full", f"{problem}\n\nYour base_failure decision named tests that are not failing on this head: "
+                           f"{', '.join(wrong)}. The comparison names the failing ones exactly so: "
+                           f"{', '.join(failing) or 'none'}.")
+                return
+            fr = r.get("full_result") or {}
+            if fr.get("head") == self.head():
+                self.judge_full(fr["head"])  # the same results, judged with the base failures now known
+                if r.get("full_ok") == fr["head"]:
+                    r["green"] = fr["head"]  # full ran only on the builder's green head
+        elif st == "replan":
+            self.launch("plan", fresh=True, extra={"reason": diag})
+
+    def rerun(self, name):
+        """Forget a check's verdict so step() runs it again from scratch; its records move aside, never lost."""
+        r, res = self.r, self.dir / "results"
+        self.kill(name)
+        if name == "baseline":
+            b = r.pop("baseline", None) or {}
+            if b.get("cache"):
+                Path(b["cache"]).unlink(missing_ok=True)
+            names = ["full.base.json"]
+        elif name == "full":
+            for k in ("full_ok", "full_result"):
+                r.pop(k, None)
+            r["full_fails"] = 0
+            names = ["full.head.json"]
+        elif name in ("quick", "review", "security"):
+            r.pop(f"{name}_ok", None)
+            r[f"{name}_misses"] = 0
+            if name == "review":
+                r["review_cycles"] = 0
+            names = []
+        else:
+            return
+        for n in names:
+            if (res / n).exists():
+                (res / n).replace(res / f"{n}.before-rerun-{int(now())}")
+        r.get("lost", {}).pop(name, None)
+        r["residual"] = [x for x in r.get("residual", []) if not (name == "baseline" and "base full-suite" in x)]
+        self.event("rerun", name=name)
+
     # -- tracked processes (workers, checks); detached from us so a supervisor restart never kills them
     def spawn(self, name, argv, log, cwd, **meta):
         log = Path(log)
@@ -271,7 +370,7 @@ class Run:
         session = None if fresh else self.r.setdefault("sessions", {}).get(role)
         brief = self.dir / "briefs" / f"{role}-{n}.md"
         atomic_write(brief, query or self.brief(role, out, resumed=bool(session), extra=extra or {}))
-        profile = self.r["profiles"][role]
+        profile = self.r["profiles"].get(role) or self.r["profiles"]["plan"]  # runs started before the coordinator
         argv = ["perl", str(BIN / "limit.pl"), str(self.r.get("limits", {}).get(role, LIMITS[role])),
                 *self.r["hermes_cmd"], "-p", profile, "chat", "-Q", "--query-file", str(brief), "--in", self.wt]
         if session:
@@ -297,7 +396,8 @@ class Run:
                       pr_title=str(self.dir / "out" / "pr-title.txt"), publish=self.publish_note(),
                       feedback="\n\n".join(r.get("feedback", [])) or "None.", head=extra.get("head", ""),
                       range=extra.get("range", ""), prior=extra.get("prior", "None."),
-                      reason=extra.get("reason", ""))
+                      reason=extra.get("reason", ""), run=str(self.dir), bin=str(BIN),
+                      history=extra.get("history", "None."))
         name = f"{role}-resume.md" if resumed and (BRIEFS / f"{role}-resume.md").exists() else f"{role}.md"
         return Template((BRIEFS / name).read_text()).safe_substitute(fields)
 
@@ -407,6 +507,7 @@ class Run:
     def answered(self, text):
         if self.r["state"] == "needs_input":
             self.r["state"], self.r["question"] = "active", None
+            self.r["coord_streak"] = 0  # his answer is a fresh start for the coordinator too
             self.close_asks()
         return text
 
@@ -624,13 +725,17 @@ class Run:
                            f"2>/dev/null || rm -rf {shlex.quote(str(tree))}",
                  f"mkdir -p {shlex.quote(str(tree.parent))}",
                  f"git -C {shlex.quote(self.wt)} worktree add --detach {shlex.quote(str(tree))} {self.r['base_sha']}"]
+        cloned = []
         for dep, lock in zip(c.get("deps", []), c.get("lockfiles", [])):
             same = (self.git("show", f"{self.r['base_sha']}:{lock}", check=False)
                     == (Path(self.wt, lock).read_text() if Path(self.wt, lock).is_file() else None))
             src, dst = shlex.quote(str(Path(self.wt, dep))), shlex.quote(str(tree / dep))
             if same and Path(self.wt, dep).is_dir():
                 lines.append(f"{cow} {src} {dst} || cp -R {src} {dst}")
-        if c.get("install") and not all(Path(self.wt, d).is_dir() for d in c.get("deps", [])):
+                cloned.append(dep)
+        # The base tree gets its own install whenever any dependency could not be cloned (a head that changed a
+        # lockfile, or a worktree without its deps): what the worktree has says nothing about the base tree.
+        if c.get("install") and any(d not in cloned for d in c.get("deps", [])):
             inst = c["install"]
             lines.append(f"(cd {shlex.quote(str(tree / inst.get('cwd', '.')))} && {inst['cmd']})")
         raw = tree / full["report"]
@@ -715,9 +820,9 @@ class Run:
                 if name == "baseline":
                     r.pop("baseline", None)
                 if lost[name] >= 3:
-                    self.ask(f"The {name} check stopped without finishing {lost[name]} times (log: {rec['log']}). "
-                             "Reply resume to run it again, or skip it.")
                     lost[name] = 0
+                    self.stuck(name, f"The {name} check stopped without finishing 3 times in a row (no exit line; last "
+                               f"log: {rec['log']}).")
                 self.save()
                 continue
             if name in CHECKS:
@@ -745,7 +850,8 @@ class Run:
                                                     f"({why}); continue from the repository state.")
                 self.launch("build", fresh=True)
             else:
-                self.ask(f"The builder ended {miss} times without a valid result ({why}). See {rec['log']}.")
+                r["build_misses"] = 0
+                self.stuck("build", f"The builder ended {miss} times without a valid result ({why}). See {rec['log']}.")
             return
         r["build_misses"] = 0
         r["build_result"] = {**res, "round": rec["round"]}
@@ -766,6 +872,7 @@ class Run:
                 return
             r["green"] = h
             r["red_rounds"] = 0
+            self.progress("build")
             if (self.dir / "checks.json").is_file():  # the next run on this repo starts with them
                 Path(r["repo_checks"]).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(self.dir / "checks.json", r["repo_checks"])
@@ -774,20 +881,23 @@ class Run:
         elif st == "red":
             r["red_rounds"] = r.get("red_rounds", 0) + 1
             if r["red_rounds"] >= 3:
-                self.ask(f"The builder could not reach green in {r['red_rounds']} rounds:\n{res.get('summary', '')}")
+                r["red_rounds"] = 0
+                self.stuck("build", f"The builder could not reach green in 3 rounds. Its last summary:\n{res.get('summary', '')}")
             else:
                 r.setdefault("feedback", []).append("Supervisor: continue to green; your last summary: "
                                                     + res.get("summary", ""))
         elif st == "needs_input":
-            self.ask(res.get("summary") or "The builder needs a decision.")
+            self.stuck("build", "The builder stopped for a decision: " + (res.get("summary") or "(no summary)")
+                       + "\nAnswer it from the task and the evidence when they settle it; ask Christian only when "
+                       "it is his decision.")
         elif st == "plan_wrong":
             self.launch("plan", fresh=True, extra={"reason": res.get("summary", "")})
 
     def done_plan(self, rec, code):
         res, why = self.result(rec)
         if res is None or res["status"] == "blocked":
-            self.ask(f"Archon could not plan ({why or res.get('summary')}). Builder said: "
-                     f"{self.r.get('build_result', {}).get('summary', '')}")
+            self.stuck("plan", f"The planner could not plan ({why or res.get('summary')}). Builder said: "
+                       f"{self.r.get('build_result', {}).get('summary', '')}")
             return
         self.r.setdefault("feedback", []).append("Archon's plan (follow it):\n" + (res.get("plan") or res["summary"]))
 
@@ -798,11 +908,13 @@ class Run:
         if res is None or res["status"] == "blocked":
             miss = r[f"{role}_misses"] = r.get(f"{role}_misses", 0) + 1
             if miss >= 2:
-                self.ask(f"The {role} reviewer failed twice ({why or res.get('summary')}); see {rec['log']}.")
+                r[f"{role}_misses"] = 0
+                self.stuck(role, f"The {role} reviewer failed twice ({why or res.get('summary')}); see {rec['log']}.")
             return
         r[f"{role}_misses"] = 0
         if res["status"] == "approve":
             r[f"{role}_ok"] = h
+            self.progress(role)
             if role == "review":
                 r["last_reviewed"] = h
                 self.mark("first_approve")
@@ -849,9 +961,14 @@ class Run:
             self.r.setdefault("residual", []).append(f"base full-suite run failed (see {rec['log']})")
 
     def done_full(self, rec, code):
+        self.judge_full(rec["head"])
+
+    def judge_full(self, h):
         r = self.r
-        h = rec["head"]
         rc, cmp_, err = self.compare_full()
+        accepted = r.get("base_failures") or {}  # the coordinator reproduced these on the base
+        known = sorted({n for v in cmp_.values() for n in v} & set(accepted))
+        cmp_ = {k: [n for n in v if n not in accepted] for k, v in cmp_.items()}
         r["full_result"] = {"head": h, "rc": rc, **{k: len(v) for k, v in cmp_.items()}, "err": err[:300]}
         bad = cmp_.get("new", []) + cmp_.get("rerun-head", []) + cmp_.get("rerun-group", [])
         if (r.get("baseline") or {}).get("state") == "failed":
@@ -860,18 +977,24 @@ class Run:
             bad = sorted({n for k, v in cmp_.items() if k != "fixed" for n in v})
             if rc == 0 and cmp_ and bad:
                 r["green"] = None
-                self.ask("The full suite fails on the head and the base run failed too, so cpipe cannot tell "
-                         f"whether these failures are new (base log: {self.dir / 'logs' / 'full-base.txt'}):\n"
-                         + "\n".join(f"- {n}" for n in bad[:60]))
+                self.stuck("full", "The full suite fails on the head and the base run failed too, so cpipe cannot tell "
+                           f"whether these failures are new (base log: {self.dir / 'logs' / 'full-base.txt'}):\n"
+                           + "\n".join(f"- {n}" for n in bad[:60]))
                 return
         if rc == 0 and not bad and cmp_:
             r["full_ok"] = h
             self.mark("full_ok")
+            self.progress("full", "baseline")
+            for n in known:
+                line = f"base failure (also fails on {r['base']}): {n}: {accepted[n][:200]}"
+                if line not in r.setdefault("residual", []):
+                    r["residual"].append(line)
         else:
             r["full_fails"] = r.get("full_fails", 0) + 1
             listing = "\n".join(f"- {n}" for n in bad[:60]) or err
             if r["full_fails"] >= 3:
-                self.ask(f"The full suite still shows failures absent on the base after 3 rounds:\n{listing}")
+                r["full_fails"] = 0
+                self.stuck("full", f"The full suite still shows failures absent on the base after 3 rounds:\n{listing}")
             else:
                 r.setdefault("feedback", []).append(
                     f"Supervisor: the full suite on {h[:10]} has failures that do not fail on the base (fix them; "
@@ -895,7 +1018,7 @@ class Run:
             return
         # A worker that exited after reap() above is still unreaped: its result is read next tick. Judging it idle
         # now would queue a "continue" note and relaunch a builder that just finished.
-        if any(n in r.get("procs", {}) for n in ("build", "plan")):
+        if any(n in r.get("procs", {}) for n in ("build", "plan", "coordinate")):
             return
         h = self.head()
         if r.get("feedback") and not self.running("quick"):
@@ -924,9 +1047,9 @@ class Run:
             return
         if not gates["review"] and not self.running("review"):
             if r.get("review_cycles", 0) >= REVIEW_CAP:
-                self.ask(f"{REVIEW_CAP} review cycles on this task and the reviewer still has findings:\n"
-                         f"{r.get('review_findings', '')}\nReply with a note to continue, skip review, or merge-now.")
                 r["review_cycles"] = 0
+                self.stuck("review", f"{REVIEW_CAP} review cycles on this task and the reviewer still has findings:\n"
+                           f"{r.get('review_findings', '')}")
                 return
             start = r.get("last_reviewed") or r["base_sha"]
             self.launch("review", fresh=True, extra={"range": f"{start}..{h}", "head": h,
@@ -965,9 +1088,8 @@ class Run:
         if c["state"] == "new":
             r["ci_fails"] = r.get("ci_fails", 0) + 1
             if r["ci_fails"] >= 3:
-                self.ask(f"Hosted CI still fails on checks the base passes after {r['ci_fails']} rounds:\n{c['line']}\n"
-                         "Reply with a note, skip ci, or merge-now.")
                 r["ci_fails"] = 0
+                self.stuck("ci", f"Hosted CI still fails on checks the base passes after 3 rounds:\n{c['line']}")
             else:
                 r.setdefault("feedback", []).append(
                     f"Supervisor: local work passed on {h[:10]}; hosted CI then failed on checks the base branch "
@@ -996,6 +1118,7 @@ class Run:
         def done(state, line):
             c.update(state=state, line=line)
             self.mark("ci_done")
+            self.progress("ci")
             self.event("ci_done", head=h, state=state, line=line[:300])
             return c
         if "ci" in r.get("skipped", []):
@@ -1226,6 +1349,7 @@ def start(argv):
     ap.add_argument("--remote", default="origin")
     for role, default in (("build", "forge"), ("review", "sentry"), ("security", "cypher"), ("plan", "archon")):
         ap.add_argument(f"--{role}", default=default, help=f"profile for the {role} role")
+    ap.add_argument("--coordinate", help="profile that diagnoses a stuck run (default: the plan profile)")
     ap.add_argument("--checks", help="checks.json to start from (else the repo cache, else the builder writes it)")
     ap.add_argument("--push", choices=("each", "end", "none"), default="none",
                     help="only what Christian asked for: push each commit, push once at the end, or not at all")
@@ -1261,7 +1385,8 @@ def start(argv):
     r = {"engine": 5, "state": "active", "title": title, "task": task, "worktree": wt, "base": a.base, "base_sha": base_sha,
          "base_branch": a.base.split("/", 1)[1] if a.base.startswith(f"{a.remote}/") else a.base,
          "branch": a.branch, "repo": a.repo, "remote": a.remote,
-         "profiles": {"build": a.build, "review": a.review, "security": a.security, "plan": a.plan},
+         "profiles": {"build": a.build, "review": a.review, "security": a.security, "plan": a.plan,
+                      "coordinate": a.coordinate or a.plan},
          "push": a.push, "draft_pr": a.draft_pr, "ready_when_done": a.ready_when_done, "merge_when_done": a.merge_when_done,
          "merge_method": a.merge_method, "notify_cmd": notify_cmd,
          "hermes_cmd": _command("CPIPE_HERMES_CMD", "hermes"), "env": launch_env(),

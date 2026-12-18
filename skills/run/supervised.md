@@ -58,6 +58,13 @@ that he will hear back here when it needs him or is done. Then end the turn. Do 
   head) and only then reads the PR's hosted CI, as its own stage; `ready`/`merge` when-done orders run after both.
   A new CI failure sends the builder back and the local pipeline runs again; `skip ci` ends the CI stage. Report CI
   on its own line, never as a local gate.
+- **A stuck run is diagnosed before you hear about it.** When the fixed rules run out (a check that keeps
+  vanishing, no green after three rounds, head and base that cannot be compared, the review cap, repeated CI
+  failures, a blocked builder or planner), the supervisor starts a coordinator (`--coordinate <profile>`, default
+  the plan profile). It reads the whole run, reproduces what it needs and decides: rerun a check (after fixing the
+  check setup), give the builder the real cause, show failures are the base's, re-plan, or ask Christian one
+  question. A question that reaches the chat already carries its diagnosis; after three coordinator decisions in a
+  row that move nothing forward, the run asks Christian.
 - Report a gate as the status prints it: `skipped` is not `ok`, and a full suite with no base comparison is not a
   pass of the comparison.
 - **A "cpipe needs you" notification** is a question from the run: show it to Christian. His answer goes back as
