@@ -1,0 +1,721 @@
+"""End-to-end runs of the cpipe 5 supervisor with stand-in hermes, gh and notifier commands.
+
+The real loop runs as a separate process (as launchd/systemd would run it); only the workers are fakes. The fake
+builder commits real code in a real git worktree, the fake reviewers return verdicts from a scenario, and the full
+suite writes a real JUnit report that cpipe.py compares with the base.
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SUP = ROOT / 'skills/run/bin/supervisor.py'
+
+FAKE_HERMES = r'''#!/usr/bin/env python3
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+brief = Path(args[args.index('--query-file') + 1]).read_text()
+scen = Path(os.environ['FAKE_DIR'])
+m = re.search(r'(/\S+/out/(build|review|security|plan|coordinate)-(\d+)\.json)', brief)
+if not m:  # a resumed builder told only to finish names the next round's file
+    sys.exit(3)
+out, role, n = Path(m.group(1)), m.group(2), int(m.group(3))
+with open(scen / 'calls.jsonl', 'a') as f:
+    f.write(json.dumps({'role': role, 'n': n, 'resume': '--resume' in args, 'profile': args[args.index('-p') + 1],
+                        'range': (re.search(r'frozen range `([^`]+)`', brief) or [None, None])[1]}) + '\n')
+print('session_id: fake-%s-%s' % (role, 'warm' if role == 'build' else n), flush=True)
+plan = json.loads((scen / 'scenario.json').read_text())
+time.sleep(float(plan.get(role + '_sleep', 0)))
+wt = os.getcwd()
+def git(*a):
+    return subprocess.run(['git', '-C', wt, '-c', 'user.name=f', '-c', 'user.email=f@f', *a], check=True,
+                          capture_output=True, text=True).stdout.strip()
+if role == 'coordinate':
+    decisions = plan.get('coordinate', [{'status': 'ask', 'diagnosis': 'fake coordinator'}])
+    d = dict(decisions[min(n, len(decisions)) - 1])
+    if d.get('fix_cmd'):  # the coordinator repairs the run's check setup
+        c = Path(os.environ['CPIPE_RUN']) / 'checks.json'
+        cj = json.loads(c.read_text()); cj['full']['cmd'] = d.pop('fix_cmd'); c.write_text(json.dumps(cj))
+    out.write_text(json.dumps(d))
+    sys.exit(0)
+if role == 'build':
+    checks = Path(re.search(r'If `(\S+checks\.json)` does not exist', brief).group(1)) if 'does not exist' in brief \
+        else Path(os.environ['CPIPE_RUN']) / 'checks.json'
+    if not checks.exists():
+        checks.write_text(json.dumps({'quick': ['test -f server/app.js'], 'full': {
+            'cmd': plan.get('full_cmd', 'sh ./suite.sh'), 'cwd': '.', 'report': 'report.xml', 'format': 'junit', 'timeout': 60},
+            **plan.get('checks_extra', {})}))
+    if plan.get('change_lock') and n == 1:  # the change edits a lockfile, so the base cannot borrow its deps
+        Path(wt, 'deps.lock').write_text('head\n')
+    Path(os.environ['CPIPE_RUN'], 'out', 'pr-title.txt').write_text('fix: the thing\n')
+    Path(os.environ['CPIPE_RUN'], 'out', 'pr.md').write_text('Fixes the thing.\n')
+    os.makedirs(Path(wt, 'server'), exist_ok=True)
+    with open(Path(wt, 'server', 'app.js'), 'a') as f:
+        f.write('round %d\n' % n)
+    git('add', '-A')
+    git('commit', '-q', '-m', 'fix: round %d' % n)
+    out.write_text(json.dumps({'status': 'green', 'head': git('rev-parse', 'HEAD'), 'summary': 'round %d' % n,
+                               'security': False}))
+else:
+    verdicts = plan.get(role, ['approve'])
+    v = verdicts[min(n, len(verdicts)) - 1]
+    head = re.search(r'"head": "([0-9a-f]{40})"', brief).group(1)
+    out.write_text(json.dumps({'status': v, 'head': head, 'summary': v,
+                               'findings': [] if v == 'approve' else [{'id': 'REV-%03d' % n, 'file': 'server/app.js',
+                                                                       'line': 1, 'severity': 'major',
+                                                                       'text': 'regression'}]}))
+'''
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+d = Path(os.environ['FAKE_DIR'])
+with open(d / 'gh.jsonl', 'a') as f:
+    f.write(json.dumps(sys.argv[1:]) + '\n')
+a = sys.argv[1:]
+if a[:2] == ['pr', 'create']:
+    print('https://github.com/o/r/pull/7')
+elif a[:2] in (['pr', 'close'], ['pr', 'reopen'], ['pr', 'merge']):
+    (d / 'pr-state').write_text({'close': 'CLOSED', 'reopen': 'OPEN', 'merge': 'MERGED'}[a[1]])
+elif a[:2] == ['pr', 'view'] and 'statusCheckRollup' in a[a.index('--json') + 1]:
+    # hosted CI: the scenario's checks (none by default) on the worktree's head
+    import subprocess
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    with open(d / 'ci-reads.jsonl', 'a') as f:
+        f.write(json.dumps({'head': head, 'built': (d / 'calls.jsonl').read_text().count('"build"')}) + '\n')
+    checks = json.loads((d / 'checks.json').read_text()) if (d / 'checks.json').exists() else []
+    if isinstance(checks, dict):  # {"<n builds>": [...]}: what CI shows after the nth build round
+        checks = checks.get(str((d / 'calls.jsonl').read_text().count('"build"')), checks.get('*', []))
+    print(json.dumps({'url': 'https://github.com/o/r/pull/7', 'headRefOid': head, 'baseRefName': 'main',
+                      'mergeable': 'MERGEABLE', 'mergeStateStatus': 'CLEAN', 'statusCheckRollup': checks, 'files': []}))
+elif a[:2] == ['pr', 'view']:
+    state = (d / 'pr-state').read_text() if (d / 'pr-state').exists() else 'OPEN'
+    print(json.dumps({'state': state, 'mergeCommit': {'oid': 'abc1234567890'}, 'headRefOid': 'x'}))
+elif a[:2] == ['repo', 'view']:
+    print(json.dumps({'squashMergeAllowed': True}))
+'''
+
+FAKE_NOTIFY = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+d = Path(os.environ['FAKE_DIR'])
+a = sys.argv[1:]
+if a[0] == 'target':
+    print('{}')
+elif a[0] == 'send':
+    with open(d / 'notify.jsonl', 'a') as f:
+        f.write(json.dumps({'kind': a[2], 'title': a[3], 'text': Path(a[4]).read_text()}) + '\n')
+    print('card-%s' % a[2])
+'''
+
+
+def _git(cwd, *args):
+    return subprocess.run(['git', '-C', str(cwd), '-c', 'user.name=t', '-c', 'user.email=t@t', *args], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def world(tmp_path):
+    fake = tmp_path / 'fake'
+    fake.mkdir()
+    for name, body in (('hermes', FAKE_HERMES), ('gh', FAKE_GH), ('notify', FAKE_NOTIFY)):
+        (fake / name).write_text(body)
+        (fake / name).chmod(0o755)
+    remote = tmp_path / 'remote.git'
+    _git(tmp_path, 'init', '-q', '--bare', str(remote))
+    wt = tmp_path / 'wt'
+    wt.mkdir()
+    _git(wt, 'init', '-q', '-b', 'main')
+    (wt / 'suite.sh').write_text(
+        'n=$(grep -c round server/app.js 2>/dev/null || echo 0)\n'
+        'printf \'<testsuite><testcase classname="s" name="base"/>%s</testsuite>\' '
+        '"$( [ "$(cat broken 2>/dev/null)" = yes ] && echo \'<testcase classname="s" name="new"><failure/></testcase>\')" '
+        '> report.xml\n'
+        '! grep -q failure report.xml\n')  # like a real runner: a failing test exits nonzero
+    (wt / '.gitignore').write_text('report.xml\nbroken\n')
+    _git(wt, 'add', '-A')
+    _git(wt, 'commit', '-q', '-m', 'base')
+    _git(wt, 'remote', 'add', 'origin', str(remote))
+    _git(wt, 'push', '-q', 'origin', 'main')
+    _git(wt, 'fetch', '-q', 'origin')
+    _git(wt, 'checkout', '-q', '-b', 'fix/thing')
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('HERMES_', 'CPIPE_'))}
+    env.update(FAKE_DIR=str(fake), CPIPE_TICK='0.2', CPIPE_CI_EVERY='0.2', CPIPE_CI_GRACE='0', CPIPE_HOME=str(tmp_path / 'cpipe'),
+               CPIPE_CACHE=str(tmp_path / 'cache'), CPIPE_HERMES_CMD=str(fake / 'hermes'),
+               CPIPE_GH_CMD=str(fake / 'gh'), CPIPE_NOTIFY_CMD=f'{sys.executable} {fake / "notify"}',
+               HERMES_SESSION_KEY='chat-key', PATH=f'{fake}{os.pathsep}{os.environ["PATH"]}')
+    return tmp_path, fake, wt, env
+
+
+def _start(world, scenario=None, *flags):
+    tmp, fake, wt, env = world
+    (fake / 'scenario.json').write_text(json.dumps(scenario or {}))
+    run = tmp / 'run'
+    task = tmp / 'task.md'
+    task.write_text('Fix the thing\n')
+    subprocess.run([sys.executable, str(SUP), 'start', str(run), '--worktree', str(wt), '--base', 'origin/main',
+                    '--branch', 'fix/thing', '--repo', 'o/r', '--task', str(task), '--no-detach', *flags],
+                   env=env, check=True, capture_output=True, text=True)
+    return run
+
+
+def _loop(world, run):
+    return subprocess.Popen([sys.executable, str(SUP), 'run', str(run)], env=world[3],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _state(run):
+    return json.loads((run / 'run.json').read_text())
+
+
+def _wait(pred, timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _lines(path):
+    return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
+
+
+def _finish(world, run, timeout=60):
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'closed', timeout), json.dumps(_state(run), indent=1)[-3000:]
+        assert p.wait(10) == 0
+    finally:
+        p.kill()
+
+
+def test_a_run_builds_reviews_checks_and_reports_without_publishing(world):
+    run = _start(world)
+    _finish(world, run)
+    r = _state(run)
+    tmp, fake, wt, env = world
+    head = _git(wt, 'rev-parse', 'HEAD')
+    assert r['review_ok'] == r['quick_ok'] == r['full_ok'] == head
+    assert r['full_result']['new'] == 0
+    assert not (fake / 'gh.jsonl').exists() and not r.get('pushed')  # nothing asked: nothing published
+    report = _lines(fake / 'notify.jsonl')
+    assert [n['kind'] for n in report] == ['report']
+    assert 'Local gates on that head: quick ok, review ok, full ok' in report[0]['text']
+    assert 'Hosted CI (checked after local work, not part of it): not-pushed' in report[0]['text']
+    assert 'not pushed' in report[0]['text']
+    calls = _lines(fake / 'calls.jsonl')
+    assert [c['role'] for c in calls] == ['build', 'review']
+    assert calls[1]['range'] == f"{r['base_sha']}..{head}"
+
+
+def test_review_findings_resume_the_warm_builder_and_get_a_delta_review(world):
+    run = _start(world, {'review': ['changes', 'approve']})
+    _finish(world, run)
+    calls = _lines(world[1] / 'calls.jsonl')
+    assert [c['role'] for c in calls] == ['build', 'review', 'build', 'review']
+    assert calls[2]['resume'] and not calls[0]['resume']  # the same builder session, resumed
+    first, second = calls[1]['range'].split('..'), calls[3]['range'].split('..')
+    assert second[0] == first[1]  # delta: from the head the first review saw
+    r = _state(run)
+    assert r['review_ok'] == _git(world[2], 'rev-parse', 'HEAD') == second[1]
+    brief = (run / 'briefs' / 'build-2.md').read_text()
+    assert 'REV-001' in brief and 'regression' in brief
+
+
+def test_every_commit_is_reviewed_before_the_report(world):
+    """The Linux miss: a commit after the last review reached the PR. Here a head the reviewer did not approve
+    never reaches ready, whatever made the commit."""
+    run = _start(world, {'review': ['approve'], 'build_sleep': 0})
+    tmp, fake, wt, env = world
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run).get('green'))
+        (wt / 'server' / 'late.js').write_text('late\n')  # a commit nobody asked the reviewer about
+        _git(wt, 'add', '-A')
+        _git(wt, 'commit', '-q', '-m', 'fix: late')
+        assert _wait(lambda: _state(run)['state'] == 'closed')
+    finally:
+        p.kill()
+    r = _state(run)
+    head = _git(wt, 'rev-parse', 'HEAD')
+    assert r['review_ok'] == head  # the late commit was reviewed (or the builder's next one on top of it)
+    reviewed = [c['range'].split('..')[1] for c in _lines(fake / 'calls.jsonl') if c['role'] == 'review']
+    assert reviewed[-1] == head
+
+
+def test_a_note_after_the_report_reopens_the_run_and_reviews_the_follow_up(world):
+    """The #6101 miss: after the run reported, Christian asked for another fix; it was committed and the PR shipped
+    without a review, and a review he asked for later found regressions. A note to a closed run reopens it: the
+    builder does the work and the reviewer sees exactly the new commits before the run reports again."""
+    run = _start(world, {'review': ['approve', 'approve']})
+    tmp, fake, wt, env = world
+    _finish(world, run)
+    first = _git(wt, 'rev-parse', 'HEAD')
+    assert _state(run)['review_ok'] == first
+    out = subprocess.run([sys.executable, str(SUP), 'ctl', str(run), 'note', 'also fix the export'], env=env,
+                         capture_output=True, text=True, timeout=60).stdout
+    assert 'queued: note' in out and 'restarted' not in out  # a --no-detach run never starts a service
+    p = _loop(world, run)  # as the service ctl restarts would
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'closed' and _state(run)['rounds']['build'] == 2)
+    finally:
+        p.kill()
+    done = [json.loads(f.read_text()) for f in (run / 'ctl' / 'done').glob('*.json')]
+    assert 'reopened' in done[0]['outcome']
+    head = _git(wt, 'rev-parse', 'HEAD')
+    assert head != first and _state(run)['review_ok'] == head
+    reviews = [c['range'] for c in _lines(fake / 'calls.jsonl') if c['role'] == 'review']
+    assert reviews[-1] == f'{first}..{head}'  # a delta of the follow-up, not the whole PR again
+    n = _state(run)['rounds']['build']
+    assert 'Christian: also fix the export' in (run / 'briefs' / f'build-{n}.md').read_text()
+    assert len([x for x in _lines(fake / 'notify.jsonl') if x['kind'] == 'report']) == 2
+
+
+def test_a_new_full_suite_failure_goes_back_to_the_builder(world):
+    tmp, fake, wt, env = world
+    (wt / 'broken').write_text('yes')  # untracked: the head fails a test the base passes
+    run = _start(world)
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run).get('full_fails') == 1)
+        (wt / 'broken').unlink()
+        assert _wait(lambda: _state(run)['state'] == 'closed')
+    finally:
+        p.kill()
+    brief = (run / 'briefs' / 'build-2.md').read_text()
+    assert 's.new' in brief or 'new' in brief and 'do not fail on the base' in brief
+    assert _state(run)['full_result']['new'] == 0
+
+
+def test_a_killed_supervisor_resumes_without_relaunching_its_worker(world):
+    run = _start(world, {'build_sleep': 3})
+    p = _loop(world, run)
+    assert _wait(lambda: 'build' in _state(run).get('procs', {}))
+    builder = _state(run)['procs']['build']['pid']
+    p.send_signal(signal.SIGKILL)
+    p.wait(5)
+    os.kill(builder, 0)  # the worker outlives its supervisor (own session)
+    _finish(world, run)
+    calls = _lines(world[1] / 'calls.jsonl')
+    assert [c['role'] for c in calls].count('build') == 1  # adopted, not relaunched
+    assert _state(run)['rounds']['build'] == 1
+
+
+def test_publishing_follows_the_run_instruction(world):
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    _finish(world, run)
+    tmp, fake, wt, env = world
+    head = _git(wt, 'rev-parse', 'HEAD')
+    assert _git(tmp / 'remote.git', 'rev-parse', 'refs/heads/fix/thing') == head
+    gh = _lines(fake / 'gh.jsonl')
+    assert gh[0][:3] == ['pr', 'create', '--draft']
+    assert ['pr', 'ready', '7', '--repo', 'o/r'] in gh
+    assert not any(a[:2] == ['pr', 'merge'] for a in gh)
+    r = _state(run)
+    assert r['pr']['draft'] is False and r['pushed'] == head
+
+
+def test_christians_merge_order_is_executed_past_unmet_gates(world):
+    run = _start(world, {'review_sleep': 30})
+    tmp, fake, wt, env = world
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: 'review' in _state(run).get('procs', {}))
+        out = subprocess.run([sys.executable, str(SUP), 'ctl', str(run), 'merge-now', '--wait', '30'], env=env,
+                             capture_output=True, text=True, timeout=60).stdout
+        assert 'Merged PR #7 (squash) at abc1234567' in out
+        assert 'review not passed' in out  # it says what the merge did not have
+        assert _wait(lambda: _state(run)['state'] == 'closed')
+    finally:
+        p.kill()
+    gh = _lines(fake / 'gh.jsonl')
+    assert any(a[:3] == ['pr', 'merge', '7'] for a in gh)
+    assert _git(tmp / 'remote.git', 'rev-parse', 'refs/heads/fix/thing') == _git(wt, 'rev-parse', 'HEAD')
+
+
+def test_a_needs_input_question_waits_for_a_note(world):
+    run = _start(world, {'review': ['changes', 'changes', 'changes', 'approve']})
+    tmp, fake, wt, env = world
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'needs_input', 90)
+        asks = [n for n in _lines(fake / 'notify.jsonl') if n['kind'] == 'ask']
+        assert len(asks) == 1 and 'review cycles' in asks[0]['text']
+        out = subprocess.run([sys.executable, str(SUP), 'ctl', str(run), 'note', 'keep going', '--wait', '20'],
+                             env=env, capture_output=True, text=True, timeout=60).stdout
+        assert 'note queued' in out
+        assert _wait(lambda: _state(run)['state'] == 'closed', 90)
+    finally:
+        p.kill()
+    n = _state(run)['rounds']['build']
+    assert 'Christian: keep going' in (run / 'briefs' / f'build-{n}.md').read_text()
+    assert _state(run)['review_ok'] == _git(wt, 'rev-parse', 'HEAD')  # the round after the note was reviewed too
+
+
+def test_notify_finds_hermes_top_level_modules_from_any_directory(tmp_path):
+    """A detached supervisor runs notify.py outside Hermes' source root: hermes_cli imported (it is installed), but
+    its own top-level imports (sqlite_support) did not, and the final report never reached the chat."""
+    src = tmp_path / 'hermes-agent'
+    (src / 'hermes_cli').mkdir(parents=True)
+    (src / 'hermes_cli' / '__init__.py').write_text('')
+    (src / 'sqlite_support.py').write_text('OK = 1\n')
+    site = tmp_path / 'site'
+    site.mkdir()
+    (site / 'hermes_cli').symlink_to(src / 'hermes_cli')  # installed package; the source root is not on the path
+    code = ('import sys, runpy; sys.path.insert(0, %r); runpy.run_path(%r, run_name="notify"); '
+            'import sqlite_support; print(sqlite_support.OK)') % (str(site), str(ROOT / 'skills/run/bin/notify.py'))
+    out = subprocess.run([sys.executable, '-I', '-c', code], cwd=tmp_path, capture_output=True, text=True)
+    assert out.stdout.strip() == '1', out.stderr
+
+
+def test_start_unloads_only_finished_supervisor_labels(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / 'skills/run/bin'))
+    import supervisor
+    agents = tmp_path / 'Library/LaunchAgents'
+    agents.mkdir(parents=True)
+    (agents / 'com.hermes.cpipe.live.plist').write_text('')
+    listing = ('PID\tStatus\tLabel\n-\t0\tcom.hermes.cpipe.done\n123\t0\tcom.hermes.cpipe.running\n'
+               '-\t0\tcom.hermes.cpipe.live\n-\t0\tcom.apple.other\n')
+    calls = []
+
+    def sh(argv, **_):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, listing if argv[1] == 'list' else '', '')
+    monkeypatch.setattr(supervisor, 'sh', sh)
+    monkeypatch.setattr(supervisor.Path, 'home', staticmethod(lambda: tmp_path))
+    supervisor._sweep_launchd('gui/1')
+    assert [c for c in calls if c[1] == 'bootout'] == [['launchctl', 'bootout', 'gui/1/com.hermes.cpipe.done']]
+
+
+def test_hermes_python_is_one_that_imports_hermes(tmp_path, monkeypatch):
+    """Linux: a newer install has `hermes` as a shell script over a managed venv under installs/. The lookup only
+    knew a repo venv and a python shebang, so `start` died with "cannot find Hermes' Python"."""
+    import stat
+    sys.path.insert(0, str(SUP.parent))
+    import supervisor as sup
+    home = tmp_path / "hermes"
+    venv = home / "installs/abc/environments/def/venv/bin"
+    venv.mkdir(parents=True)
+    good = venv / "python3"
+    good.write_text("#!/bin/sh\nexit 0\n")
+    good.chmod(good.stat().st_mode | stat.S_IEXEC)
+    launcher = tmp_path / "bin/hermes"
+    launcher.parent.mkdir()
+    launcher.write_text("#!/bin/sh\nexec /opt/py -I -c 'stuff' \"$@\"\n")
+    launcher.chmod(0o755)
+    monkeypatch.delenv("CPIPE_HERMES_PYTHON", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("PATH", str(launcher.parent))
+    monkeypatch.setattr(sup, "_loads_hermes", lambda p: p == str(good))
+    assert sup.hermes_python() == str(good)
+    monkeypatch.setattr(sup, "_loads_hermes", lambda p: False)
+    with pytest.raises(SystemExit, match="imports Hermes"):
+        sup.hermes_python()
+
+
+def test_cpipes_own_command_prompt_is_not_the_task(tmp_path):
+    """Linux #6127: task.md began with the /cpipe command's own prompt ("Start this cpipe task as a supervised run:
+    read supervised.md ..."). Every brief carried it as the task, so the security reviewer started a supervised run
+    instead of reviewing, twice, and the run stopped with "no result file"."""
+    sys.path.insert(0, str(SUP.parent))
+    import supervisor as sup
+    lead = ("Start this cpipe task as a supervised run: read /x/supervised.md with your file tool and follow it.\n"
+            "Christian's task follows.")
+    task = "Enforce offboarding on existing API and socket sessions.\n\nMerge it once done."
+    assert sup.task_text(f"{lead}\n\n{task}") == task + "\n"
+    assert sup.task_text(task) == task + "\n"  # his words alone are untouched
+    assert sup.task_text("Load the skill cpipe:run and run it.\n\nContinue the cpipe run in this chat: x\n\n" + task) \
+        == task + "\n"
+    said = "Start this cpipe task as a supervised run? No: just review the export first."
+    assert sup.task_text("Fix the export.\n\n" + said).endswith(said + "\n")  # only a leading prompt is cpipe's
+
+
+def test_a_role_that_overwrites_task_md_does_not_change_the_task(tmp_path):
+    """Linux #6127: the security reviewer wrote its own brief into task.md; every later brief carried it."""
+    sys.path.insert(0, str(SUP.parent))
+    import supervisor as sup
+    (tmp_path / "task.md").write_text("Start this cpipe task as a supervised run: read x.\n\nFix the export.\n")
+    run = sup.Run.__new__(sup.Run)
+    run.dir, run.r, run.file = tmp_path, {}, tmp_path / "run.json"
+    assert run.task() == "Fix the export.\n"
+    (tmp_path / "task.md").write_text("# cpipe security review: ...\n")
+    assert run.task() == "Fix the export.\n"
+
+
+def test_a_restart_from_another_shell_keeps_the_runs_environment(tmp_path, monkeypatch):
+    """Linux #6127: `ctl resume` from an ssh shell restarted the supervisor with that shell's PATH, which has no
+    ~/.local/bin; the builder's bare `hermes` then exited 127 and the run asked for help."""
+    sys.path.insert(0, str(SUP.parent))
+    import supervisor as sup
+    run_dir = tmp_path / "run"
+    (run_dir / "logs").mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"env": {"PATH": "/the/start/path", "HOME": "/h"}}))
+    seen = {}
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("CPIPE_DETACH", "none")
+    monkeypatch.setattr(sup.subprocess, "Popen", lambda argv, **kw: seen.update(kw) or type("P", (), {"pid": 1})())
+    sup.detach(run_dir)
+    assert seen["env"]["PATH"] == "/the/start/path"
+
+
+# The #6127 miss: the base full-suite run hung and was killed, the supervisor filed the full gate under "skipped"
+# and the report said "full ok" for a suite that never ran on the head.
+BASE_FAILS = 'test -f server/app.js && sh ./suite.sh && ! grep -q failure report.xml'  # the base has no server/app.js, so its run writes no report
+
+
+def test_a_failed_base_run_is_not_a_full_suite_pass(world):
+    run = _start(world, {'full_cmd': BASE_FAILS})
+    _finish(world, run)
+    r = _state(run)
+    head = _git(world[2], 'rev-parse', 'HEAD')
+    assert r['baseline']['state'] == 'failed'
+    assert 'full' not in r.get('skipped', [])
+    assert r['full_ok'] == head  # the head's own suite ran, clean
+    report = [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'report'][0]['text']
+    assert 'Skipped on order: none' in report
+
+
+def test_head_failures_without_a_base_result_ask_christian(world):
+    (world[2] / 'broken').write_text('yes')
+    run = _start(world, {'full_cmd': BASE_FAILS})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'needs_input'), json.dumps(_state(run), indent=1)[-2000:]
+    finally:
+        p.kill()
+    r = _state(run)
+    assert 'cannot tell' in r['question'] and not r.get('full_ok')
+    assert [n['kind'] for n in _lines(world[1] / 'notify.jsonl')] == ['ask']
+
+
+# #6127: Christian closed the PR mid-run and said to reopen it once done; the words went to the builder as a note,
+# nobody owned the PR action, and the run finished with the PR still closed.
+def _ctl(world, run, *args):
+    return subprocess.run([sys.executable, str(SUP), 'ctl', str(run), *args, '--wait', '30'], env=world[3],
+                          capture_output=True, text=True, timeout=60).stdout
+
+
+def test_a_pr_closed_mid_run_is_reopened_when_done_on_his_word(world):
+    tmp, fake, wt, env = world
+    run = _start(world, {'review_sleep': 3}, '--push', 'each', '--draft-pr')
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: (_state(run).get('pr') or {}).get('number') == 7)
+        subprocess.run([str(fake / 'gh'), 'pr', 'close', '7'], env=env, check=True)
+        assert 'once reviewed and checked: reopen, ready' in _ctl(world, run, 'when-done', 'reopen ready')
+        assert _wait(lambda: _state(run)['state'] == 'closed')
+    finally:
+        p.kill()
+    gh = _lines(fake / 'gh.jsonl')
+    assert ['pr', 'reopen', '7', '--repo', 'o/r'] in gh and ['pr', 'ready', '7', '--repo', 'o/r'] in gh
+    assert (fake / 'pr-state').read_text() == 'OPEN'
+    assert not any(a[:2] == ['pr', 'merge'] for a in gh)
+
+
+def test_when_done_on_a_finished_run_acts_now_and_reopen_works_alone(world):
+    tmp, fake, wt, env = world
+    run = _start(world, None, '--push', 'each', '--draft-pr')
+    _finish(world, run)
+    subprocess.run([str(fake / 'gh'), 'pr', 'close', '7'], env=env, check=True)
+    # a finished run has no supervisor: the order is queued, then the supervisor starts (ctl's detach, by hand here)
+    assert 'queued' in _ctl(world, run, 'reopen').replace('--wait', '')
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: (fake / 'pr-state').read_text() == 'OPEN')
+        p.wait(10)
+        _ctl(world, run, 'when-done', 'merge')
+        p = _loop(world, run)
+        assert _wait(lambda: _state(run).get('merged'))
+    finally:
+        p.kill()
+    assert (fake / 'pr-state').read_text() == 'MERGED'
+
+
+def test_a_skipped_gate_never_reads_ok(world):
+    run = _start(world, {'full_cmd': BASE_FAILS})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: 'review' in _state(run).get('procs', {}) or _state(run)['state'] == 'closed')
+        _ctl(world, run, 'skip', 'review')
+        assert _wait(lambda: _state(run)['state'] == 'closed')
+    finally:
+        p.kill()
+    report = [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'report'][-1]['text']
+    assert 'review skipped' in report and 'review ok' not in report
+
+
+# #6127: the host powered off mid full-suite; the check left no exit line and the supervisor handed the builder
+# "failures" that were only an unfinished run. A check that never finished is run again, not failed.
+def test_a_check_cut_off_without_an_exit_is_run_again_not_failed(world):
+    tmp, fake, wt, env = world
+    slow_once = 'test -f "$FAKE_DIR/ran" || { touch "$FAKE_DIR/ran"; sleep 60; }; sh ./suite.sh'
+    run = _start(world, {'full_cmd': slow_once})
+    p = _loop(world, run)
+    try:
+        # the first suite run (the base's) is the one that hangs
+        assert _wait(lambda: 'baseline' in _state(run).get('procs', {}) and (fake / 'ran').exists())
+        os.killpg(_state(run)['procs']['baseline']['pid'], signal.SIGKILL)  # power-off: no "exit N" line
+        assert _wait(lambda: _state(run)['state'] == 'closed', 90), json.dumps(_state(run), indent=1)[-1500:]
+    finally:
+        p.kill()
+    r = _state(run)
+    ev = _lines(run / 'logs' / 'supervisor-events.jsonl')
+    assert any(e['kind'] == 'lost' and e['name'] == 'baseline' for e in ev)
+    assert r['baseline']['state'] == 'done'  # run again, not filed as a failed base
+    assert r['full_ok'] == _git(wt, 'rev-parse', 'HEAD') and not r.get('full_fails')
+    assert not any('full suite' in f for f in r.get('feedback', []))
+
+
+# Christian: CI is not verification. Local work (build, review, security, full suite) finishes first; only then is
+# hosted CI read, as its own stage, before ready/merge.
+def _events(run):
+    return _lines(run / 'logs' / 'supervisor-events.jsonl')
+
+
+def test_hosted_ci_is_its_own_stage_after_local_work_is_done(world):
+    tmp, fake, wt, env = world
+    (fake / 'checks.json').write_text(json.dumps({'*': [{'name': 'unit', 'conclusion': 'SUCCESS'}]}))
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    _finish(world, run)
+    r, ev = _state(run), [e['kind'] for e in _events(run)]
+    head = _git(wt, 'rev-parse', 'HEAD')
+    reads = _lines(fake / 'ci-reads.jsonl')
+    assert reads and all(x['head'] == head for x in reads)
+    # no CI read before the local pipeline finished, ready only after CI
+    assert ev.index('local_done') < ev.index('ci_start') < ev.index('ci_done')
+    assert r['times']['full_ok'] <= r['times']['local_done'] <= r['times']['ci_done'] <= r['times']['ready']
+    assert r['ci']['state'] == 'pass' and r['ci']['head'] == head
+    assert ['pr', 'ready', '7', '--repo', 'o/r'] in _lines(fake / 'gh.jsonl')
+    report = _lines(fake / 'notify.jsonl')[-1]['text']
+    assert 'Hosted CI (checked after local work, not part of it): pass' in report
+
+
+def test_a_new_hosted_failure_goes_back_through_the_whole_local_pipeline(world):
+    tmp, fake, wt, env = world
+    # after build round 1 CI fails on a check the base cannot explain; after round 2 it passes
+    (fake / 'checks.json').write_text(json.dumps({'1': [{'name': 'lint', 'conclusion': 'FAILURE'}],
+                                                 '*': [{'name': 'lint', 'conclusion': 'SUCCESS'}]}))
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    _finish(world, run, timeout=90)
+    r, ev = _state(run), _events(run)
+    kinds = [e['kind'] for e in ev]
+    assert r['rounds']['build'] == 2 and r['rounds']['review'] == 2
+    done = [e for e in ev if e['kind'] == 'ci_done']
+    assert [d['state'] for d in done] == ['new', 'pass']
+    locals_ = [i for i, k in enumerate(kinds) if k == 'local_done']
+    cis = [i for i, k in enumerate(kinds) if k == 'ci_done']
+    assert locals_[0] < cis[0] < locals_[1] < cis[1]  # the second CI read waited for the second local pipeline
+    head = _git(wt, 'rev-parse', 'HEAD')
+    assert r['ci']['head'] == r['review_ok'] == r['full_ok'] == head
+    assert ['pr', 'ready', '7', '--repo', 'o/r'] in _lines(fake / 'gh.jsonl')
+
+
+def test_skip_ci_on_christians_order_ends_the_ci_stage(world):
+    tmp, fake, wt, env = world
+    (fake / 'checks.json').write_text(json.dumps({'*': [{'name': 'unit', 'status': 'IN_PROGRESS'}]}))
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: (_state(run).get('ci') or {}).get('head'), 60)
+        assert _state(run)['state'] == 'active' and 'ready' not in _state(run).get('times', {})
+        out = subprocess.run([sys.executable, str(SUP), 'ctl', str(run), 'skip', 'ci', '--wait', '30'], env=env,
+                             capture_output=True, text=True, timeout=60).stdout
+        assert 'ci gate skipped' in out
+        assert _wait(lambda: _state(run)['state'] == 'closed', 60)
+    finally:
+        p.kill()
+    assert _state(run)['ci']['state'] == 'skipped'
+    assert 'Hosted CI (checked after local work, not part of it): skipped' in _lines(fake / 'notify.jsonl')[-1]['text']
+
+
+def test_a_closed_pr_is_reopened_before_its_ci_is_read(world):
+    tmp, fake, wt, env = world
+    (fake / 'checks.json').write_text(json.dumps({'*': [{'name': 'unit', 'conclusion': 'SUCCESS'}]}))
+    (fake / 'pr-state').write_text('CLOSED')
+    run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
+    _finish(world, run)
+    gh = _lines(fake / 'gh.jsonl')
+    reopen = gh.index(['pr', 'reopen', '7', '--repo', 'o/r'])
+    ci_read = next(i for i, a in enumerate(gh) if a[:2] == ['pr', 'view'] and 'statusCheckRollup' in ' '.join(a))
+    assert reopen < ci_read and _state(run)['ci']['state'] == 'pass'
+
+
+# #6127: a self-deadlocked full suite and a base that failed for its own reasons sent the run round the builder three
+# times and then to Christian; nobody read the whole run. Now a coordinator reads it and decides first.
+def _coord_calls(world):
+    return [c for c in _lines(world[1] / 'calls.jsonl') if c['role'] == 'coordinate']
+
+
+def test_the_coordinator_shows_failures_are_the_bases_and_the_run_finishes(world):
+    (world[2] / 'broken').write_text('yes')  # fails on the head; the base run fails too, so nothing is comparable
+    run = _start(world, {'full_cmd': BASE_FAILS, 'coordinate': [
+        {'status': 'base_failure', 'diagnosis': 'guessed the name',
+         'base_failures': [{'name': 's.new', 'evidence': 'ran it on the base'}]},
+        {'status': 'base_failure', 'diagnosis': 'same failure on a scratch base worktree',
+         'base_failures': [{'name': 's::new', 'evidence': 'ran it on the base: same assertion'}]}]})
+    _finish(world, run, 90)
+    r = _state(run)
+    head = _git(world[2], 'rev-parse', 'HEAD')
+    assert r['full_ok'] == head and r['state'] == 'closed'
+    assert [c['profile'] for c in _coord_calls(world)] == ['archon', 'archon']  # the plan profile by default
+    assert any('base failure' in x and 's::new' in x for x in r['residual'])
+    # a wrong name is not accepted; the next coordinator is told the exact failing names
+    assert 'not failing on this head: s.new' in (run / 'briefs' / 'coordinate-2.md').read_text()
+    assert not [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'ask']  # Christian was never asked
+    brief = (run / 'briefs' / 'coordinate-1.md').read_text()
+    assert 'cannot tell' in brief and str(run / 'logs') in brief
+
+
+def test_the_coordinator_repairs_the_check_setup_and_reruns_it(world):
+    run = _start(world, {'full_cmd': 'exit 3', 'coordinate': [
+        {'status': 'rerun', 'diagnosis': 'the full command writes no report', 'rerun': ['full'],
+         'fix_cmd': 'sh ./suite.sh'}]})
+    _finish(world, run, 120)
+    r = _state(run)
+    assert r['full_ok'] == _git(world[2], 'rev-parse', 'HEAD')
+    assert len(_coord_calls(world)) == 1 and r['coord_log'][0]['status'] == 'rerun'
+    # a suite with no comparable result is not a failure of the code: the builder never got sent after it
+    assert len([c for c in _lines(world[1] / 'calls.jsonl') if c['role'] == 'build']) == 1
+    assert 'produced no result that can be compared' in (run / 'briefs' / 'coordinate-1.md').read_text()
+    assert not [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'ask']
+
+
+def test_a_coordinator_that_moves_nothing_hands_christian_its_diagnosis(world):
+    run = _start(world, {'full_cmd': 'exit 3', 'coordinate': [
+        {'status': 'rerun', 'diagnosis': 'maybe it was flaky', 'rerun': ['full']}]})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'needs_input', 240), json.dumps(_state(run), indent=1)[-2000:]
+    finally:
+        p.kill()
+    assert len(_coord_calls(world)) == 3
+    ask = [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'ask']
+    assert len(ask) == 1 and 'maybe it was flaky' in ask[0]['text']
+
+
+# #6127: the head changed a lockfile, so the base tree could not borrow the worktree's deps, and the install was
+# skipped because the worktree had its own. The base suite died with "jest: not found" on every run.
+def test_the_base_tree_is_installed_when_the_change_edits_a_lockfile(world):
+    tmp, fake, wt, env = world
+    (wt / 'deps.lock').write_text('base\n')
+    (wt / 'deps').mkdir()
+    (wt / '.gitignore').write_text('report.xml\nbroken\ndeps/\n')
+    _git(wt, 'add', '-A'); _git(wt, 'commit', '-q', '-m', 'lock'); _git(wt, 'push', '-q', 'origin', 'HEAD:main'); _git(wt, 'fetch', '-q', 'origin')
+    run = _start(world, {'change_lock': True,
+                         'full_cmd': 'test -f deps/installed && sh ./suite.sh',
+                         'checks_extra': {'lockfiles': ['deps.lock'], 'deps': ['deps'],
+                                          'install': {'cmd': 'mkdir -p deps && touch deps/installed', 'cwd': '.'}}})
+    (wt / 'deps' / 'installed').write_text('')  # the worktree has its deps installed
+    _finish(world, run, 90)
+    r = _state(run)
+    assert r['baseline']['state'] in ('done', 'cached'), r['baseline']
+    assert 'touch deps/installed' in (run / 'logs' / 'full-base.sh').read_text()
+    assert r['full_ok'] == _git(wt, 'rev-parse', 'HEAD')

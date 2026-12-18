@@ -68,8 +68,11 @@ acting when the result is not the newest thing in the chat. `DONE` writes the su
 file, a checklist change, a check result, a report) or it has new input in `inbox.md`. One run without either
 gets one more try; after that `lanes` shows it `⛔ stalled` with the line its last reply stopped on, and stops
 resuming it. Every `ASK lane <n> …` line (stalled, or a lane's own ❓ question) goes to the user in this same
-reply, even while other lanes run: one ❓ line per lane naming what it needs, with your recommendation, after
-reading that lane's last reply and `now.md` for the cause. Never hide one in a status line. A blocker you
+turn, even while other lanes run, with the clarify tool (one question per lane, up to five in one call, each
+naming what the lane needs, your recommended choice first), after reading that lane's last reply and `now.md`
+for the cause. A ❓ line in the reply alone notifies no one: write the answers to the lanes' `inbox.md` and go
+on; only a call that comes back unanswered ends the turn on those ❓ lines. Never hide one in a status line.
+An approval a lane cannot get (`lane.md`, Approvals) is asked the same way when the lane's report names it. A blocker you
 can clear yourself (a path, a dependency another lane owns, a wrong assumption) is not a question: write the
 fix to its `inbox.md`, and `lanes` resumes it. The answer goes to `inbox.md` too. `lanes … --read-only`
 prints without recording.

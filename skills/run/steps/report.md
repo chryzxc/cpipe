@@ -154,8 +154,8 @@ to the lines that changed. Pairs QA could not judge come first. Omit for a chang
   **What** names it (`Setup: no UI design skill`); **Why it matters** what a better setup would add here;
   **Recommended** the profile line for `cpipe.yaml`, the kind of skill or the toolset that would close it;
 - an open finding, a baseline failure that stays, an unmet instruction, a step left ⚠️, ⏳ or ❌;
-- **Changed after review**: each behavioral edit made after the last review round (files, why, the focused check
-  that proves it), so you can read those lines yourself;
+- **Changed after review**: only docs edited after the last review round (files, why); code is never here,
+  because every code edit gets a delta review before the report (steps/review.md, Every change is reviewed);
 - **consider** and **noted** findings, out-of-scope problems and known limits, and a follow-up delivery (a
   hotfix's root cause), with what you recommend and why; never only "unresolved".
 
@@ -164,8 +164,9 @@ Findings that were fixed are not rows here: Proof counts them. Omit the section 
 **Proof**: what the run proved, one line per kind, numbers over words, `✅` or `⚠️` first:
 - **Tests**: the bug reproduced; new tests RED → GREEN, how many.
 - **Checks**: each check and its state (lint, types, the related tests with pass and baseline counts, the
-  build, and any required broader coverage). If relevant, note hosted CI separately as advisory, naming failed,
-  pending, skipped or unavailable checks without treating them as local blockers or test evidence. Report any
+  build, and any required broader coverage). Hosted CI is not one of them.
+- **CI** (its own stage, after local work): the `hosted` verdict on the head, naming failed, pending, skipped or
+  unavailable checks and any base-branch failures; never counted as test evidence. Report any
   host-enforced merge requirement as a remote condition, not a failure of local verification.
 - **QA**: scenarios run on the real surface and how many passed; must-not-change items held.
 - **Review**: findings by outcome (fixed, noted, dismissed), with the fixed ones named in a few words each, and

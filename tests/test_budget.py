@@ -102,7 +102,9 @@ def test_continue_reuses_the_loaded_skill():
     assert cpipe._start(ctx, "continue merge it").startswith("**cpipe** · resuming")
     assert ctx.text.startswith("Continue the cpipe run") and f"has its version {cpipe._version()}" in ctx.text
     assert cpipe.SCOPE in ctx.text  # the user's answer to "may I go beyond the named fix?" travels with the run
-    cpipe._start(ctx, "fix the date filter")
+    cpipe._start(ctx, "fix the date filter")  # the default: the chat only starts a detached supervisor
+    assert ctx.text.startswith("Start this cpipe task as a supervised run") and cpipe.SCOPE in ctx.text
+    cpipe._start(ctx, "--classic fix the date filter")
     assert ctx.text.startswith("Load the skill cpipe:run") and cpipe.SCOPE in ctx.text
     assert "Lanes" in cpipe._start(ctx, "--parallel fix #1 and #2") and ctx.text.endswith("--parallel fix #1 and #2")
     assert "one tracking card" in cpipe._start(ctx, "—kanban --parallel fix #1 and #2")
@@ -295,7 +297,11 @@ def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkey
 
     assert "Do the next item" in turn("I could not finish R1, here is a summary.")
     assert "turn limit" in turn("⏳ Paused by the turn limit at 6/11 build, not finished: x")
-    assert turn("ok, stopping", user="please stop the run") is None  # the user's stop wins
+    assert "please stop the run" in turn("ok, stopping", user="please stop the run")  # the model reads it first
+    (run / "hold.json").write_text('{"words": "please stop the run"}')
+    assert turn("Held.", user="please stop the run") is None  # held: the user's stop wins
+    (run / "hold.json").unlink()
+    (run / "watch.txt").unlink(missing_ok=True)
     for _ in range(4):
         last = turn("same summary")
     assert "Change it" in last  # nudges that change nothing ask for another approach
@@ -303,8 +309,19 @@ def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkey
         last = turn("same summary")
     assert last is None  # and never loop forever
     verdict["v"] = "ASK: answer: R2"
-    assert turn("❓ 6/11 Build · waiting on your answer · R2: which?") is None
-    assert "❓" in turn("Still working.")
+    cpipe._ASKED.clear(); cpipe._ASKED_FOR.clear()
+    question = "❓ 6/11 Build · waiting on your answer · R2: which?"
+    # A ❓ line alone notifies no one: the turn must ask with the clarify tool.
+    assert "clarify tool" in turn(question, user="[cpipe] lane 2 finished")
+    cpipe._clarified(tool_name="clarify", session_id="s",
+                     result='{"responses":[{"status":"unanswered"}],"outcome":"timed_out"}')
+    assert turn(question, user="[cpipe] lane 2 finished 2") is None  # asked; nobody answered: end on the ❓ line
+    cpipe._ASKED.clear()  # next turn: a lane wake, same open question, already asked once
+    assert turn(question, user="[cpipe] lane 3 finished") is None
+    verdict["v"] = "ASK: answer: R3"  # a new question is asked again
+    assert "clarify tool" in turn("❓ R3: which?", user="[cpipe] lane 4 finished")
+    verdict["v"] = "ASK: answer: R2"
+    assert "ASK: answer: R2" in turn("Still working.")  # a reply without the question still gets nudged
     verdict["v"] = "PASS: every item done"
     assert "write the report" in turn("All done!")
     assert "write the report" in (turn("✅ Done · fix it") or "")  # prose cannot close a registered run
@@ -354,10 +371,12 @@ def test_a_run_that_skips_registration_is_still_pinned_and_watched(tmp_path, mon
     monkeypatch.delenv("CPIPE_STEP", raising=False)
     monkeypatch.setattr(cpipe, "_waiting", lambda _: False)
     chat = _Chat()
-    cpipe._start(chat, "fix the clock audit")
+    cpipe._start(chat, "fix the clock audit")  # supervised: the chat carries no in-chat run contract
+    assert cpipe._pinned({"session_id": "chat1"}) == ""
+    cpipe._start(chat, "--classic fix the clock audit")
     assert "cpipe.py active <run dir>" in cpipe._pinned({"session_id": "chat1"})
     assert cpipe._pinned({"session_id": "other"}) == ""
-    history = [{"role": "user", "content": chat.sent[0]}]
+    history = [{"role": "user", "content": chat.sent[-1]}]
     cpipe._watch(chat, session_id="chat1", user_message="x", assistant_response="Both changes are merged.",
                  conversation_history=history)
     assert "no run folder is registered" in chat.sent[-1]

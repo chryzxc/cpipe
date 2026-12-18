@@ -1,0 +1,173 @@
+"""The plugin's ready/merge check: a PR ships only at a reviewed head, also after its run reported (the #6101 miss).
+
+#6101: the run reported, Christian asked for one more fix, the chat committed it and ran `gh pr ready`, and a review
+he asked for afterwards found regressions in that commit. The run's own gate never saw the chat's later commands.
+"""
+import importlib.util
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('ship_plugin', ROOT / '__init__.py')
+plugin = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(plugin)
+
+
+def _git(cwd, *a, **env):
+    return subprocess.run(['git', '-C', str(cwd), *a], check=True, capture_output=True, text=True,
+                          env={**__import__('os').environ, **env}).stdout.strip()
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """A repo with a cpipe worktree whose run dir sits in .git/worktrees/<name>/cpipe, as on Linux."""
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'home'))
+    monkeypatch.delenv('CPIPE_STEP', raising=False)
+    monkeypatch.delenv('CPIPE_RUN', raising=False)
+    monkeypatch.setattr(plugin, '_lineage', lambda sid: [sid])
+    plugin._SAID.clear()
+    repo, wt = tmp_path / 'repo', tmp_path / 'wt'
+    repo.mkdir()
+    _git(repo, 'init', '-q', '-b', 'main')
+    (repo / 'app.js').write_text('one\n')
+    _git(repo, 'add', '.')
+    _git(repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'base')
+    _git(repo, 'worktree', 'add', '-q', '-b', 'fix', str(wt))
+    run = Path(_git(wt, 'rev-parse', '--absolute-git-dir')) / 'cpipe'
+    (run / 'logs').mkdir(parents=True)
+    (run / 'spec.md').write_text('# spec\n')
+    return wt, run
+
+
+def _commit(wt, name, text):
+    (wt / name).write_text(text)
+    _git(wt, 'add', '.')
+    _git(wt, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', f'change {name}')
+    return _git(wt, 'rev-parse', 'HEAD')
+
+
+def _review(run, head):
+    """A finished review round of `head`, as step.sh leaves it."""
+    (run / 'logs' / 'query-review-1.md').write_text('review it')
+    (run / 'logs' / 'review-1.txt').write_text(f'APPROVE\ncpipe_head: {head}\n')
+    time.sleep(0.01)
+
+
+def _ship(cmd, wt, said='', sid='chat'):
+    if said:
+        plugin._SAID[sid] = said
+    return plugin._ship_guard(tool_name='terminal', args={'command': cmd, 'workdir': str(wt)}, session_id=sid)
+
+
+def test_ready_after_an_unreviewed_follow_up_commit_is_refused_with_the_delta_to_review(world):
+    wt, run = world
+    reviewed = _commit(wt, 'app.js', 'two\n')
+    _review(run, reviewed)
+    _commit(wt, 'app.js', 'three\n')  # the follow-up fix the chat made after the report
+    out = _ship('gh pr ready 6101', wt, said='Also make the assigned list respect the role. Then mark it ready')
+    assert out and out['action'] == 'block'
+    assert f'{reviewed[:9]}..HEAD' in out['message'] and 'app.js' in out['message']
+    assert 'delta review' in out['message']
+
+
+def test_a_reviewed_head_ships(world):
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    assert _ship('gh pr merge 6101 --squash', wt) is None
+    assert _ship('cd /elsewhere && gh pr ready 1', wt) is None
+
+
+def test_a_docs_only_follow_up_ships(world):
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'README.md', 'notes\n')
+    assert _ship('gh pr ready 6101', wt) is None
+
+
+def test_the_worktree_is_found_from_a_cd_in_the_command(world):
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'app.js', 'three\n')
+    out = plugin._ship_guard(tool_name='terminal', session_id='other',
+                             args={'command': f'cd {wt} && gh pr merge 6101 --squash --admin'})
+    assert out and out['action'] == 'block'
+    out = plugin._ship_guard(tool_name='terminal', session_id='other',
+                             args={'command': f'gh api -X PUT repos/o/r/pulls/6101/merge', 'workdir': str(wt)})
+    assert out and out['action'] == 'block'
+
+
+@pytest.mark.parametrize('said', ['Merge it now', 'merge it', 'skip the review and mark it ready',
+                                  'Undraft it, no need to review', 'Yes undraft and merge it',
+                                  'mark it ready then merge', 'ship it, I checked it myself', 'Yes proceed'])
+def test_christians_own_order_ships_unreviewed_code(world, said):
+    """Any wording works: the model reads his message and puts his words on the command; no phrase list decides."""
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'app.js', 'three\n')
+    assert _ship('gh pr merge 6101 --squash', wt, said=said)['action'] == 'block'  # the model has not acted on it
+    assert _ship(f"CPIPE_ORDER='{said}' gh pr merge 6101 --squash", wt, said=said) is None
+
+
+def test_words_he_did_not_say_never_ship(world):
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'app.js', 'three\n')
+    for said, quoted in [('looks good, carry on', 'merge it now'), ('Fix the export and merge it', 'merge'),
+                         ('[cpipe watcher] the run is still open', 'the run is still open')]:
+        assert _ship(f"CPIPE_ORDER='{quoted}' gh pr merge 6101", wt, said=said)['action'] == 'block'
+    # part of his message, at least three words, is his: the model chose the order out of a longer message
+    assert _ship('CPIPE_ORDER="undraft and merge" gh pr merge 6101', wt,
+                 said='Thanks. Undraft and merge, then close the issue') is None
+
+
+def test_an_order_answered_in_a_clarify_form_ships(world):
+    """Linux #6125: asked with clarify, Christian answered "Yes undraft and merge it"; the guard read only the typed
+    message, refused, and the agent asked him to type the same order again."""
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'app.js', 'three\n')
+    plugin._SAID['form'] = '[cpipe] lane 2 finished'
+    plugin._ANSWERED.pop('form', None)
+    order = "CPIPE_ORDER='Yes undraft and merge it' gh pr ready 6125"
+    assert _ship(order, wt, sid='form')['action'] == 'block'
+    plugin._clarified(tool_name='clarify', session_id='form', result=json.dumps({'responses': [
+        {'question': 'Undraft and merge PR #6125?', 'status': 'answered', 'user_response': 'Yes undraft and merge it'}],
+        'outcome': 'submitted'}))
+    assert _ship(order, wt, sid='form') is None
+    plugin._ANSWERED.pop('form', None)  # the next turn starts without it
+    assert _ship(order, wt, sid='form')['action'] == 'block'
+
+
+def test_the_refusal_tells_the_model_how_to_act_on_his_words(world):
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'app.js', 'three\n')
+    out = _ship('gh pr merge 6101 --squash', wt, said='Yes undraft and merge it')
+    assert 'CPIPE_ORDER=' in out['message'] and 'type' not in out['message'].lower().split('cpipe_order')[0][-40:]
+
+
+def test_other_commands_and_roles_are_untouched(world):
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two\n'))
+    _commit(wt, 'app.js', 'three\n')
+    assert _ship('gh pr view 6101', wt) is None
+    assert _ship('gh pr ready 6101 --undo', wt) is None
+    assert plugin._ship_guard(tool_name='read_file', args={'path': 'gh pr ready'}, session_id='chat') is None
+
+
+def test_a_supervised_run_with_unreviewed_commits_points_back_to_the_run(world, tmp_path):
+    wt, _ = world
+    reviewed = _commit(wt, 'app.js', 'two\n')
+    _commit(wt, 'app.js', 'three\n')
+    run5 = tmp_path / 'run5'
+    run5.mkdir()
+    (run5 / 'run.json').write_text(json.dumps({'worktree': str(wt), 'last_reviewed': reviewed, 'state': 'closed'}))
+    reg = tmp_path / 'home' / 'cpipe' / 'runs5'
+    reg.mkdir(parents=True)
+    (reg / 'a.json').write_text(json.dumps({'run_dir': str(run5), 'session_id': 'chat'}))
+    out = plugin._ship_guard(tool_name='terminal', session_id='chat', args={'command': 'gh pr ready 7'})
+    assert out and 'ctl' in out['message'] and 'note' in out['message'] and 'reopens' in out['message']

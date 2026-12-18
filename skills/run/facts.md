@@ -45,7 +45,7 @@ and prints data and a verdict, and you act on what it prints:
   and the limit that stops it> · recommended: <your advice>` (`spec.md`, Permission; `gate` asks it like a spec
   question). `track` and
   `gate` refuse any other: which fix, the scope or how the code behaves is the run's to decide. Unclear, "not established" or "inconclusive" stays open and is work for the loop.
-- `gate <run dir> --before-ready` / `--before-merge`: prerequisites for the named authorized PR action. `READY` is not delivery: read back the result, record it, then use the normal gate. Record standalone transition receipts separately from conditions such as QA and approvals; these conditions must already have evidence. A standalone readiness instruction can say why the user wants the PR ready (for example, to review and merge it) without making that purpose a prerequisite. Nothing that follows the action is its prerequisite: an instruction ending in the action ("…do incremental commits and merge it once done") is set `implemented` with evidence for every other part and `done` after the action, and an open report item is covered by a checked draft report (`report <run dir> --draft --check`); the final report follows the action and carries its outcome.
+- `gate <run dir> --before-ready` / `--before-merge`: prerequisites for the named authorized PR action. `READY` is not delivery: read back the result, record it, then use the normal gate. Record standalone transition receipts separately from conditions such as QA and approvals; these conditions must already have evidence. A standalone readiness instruction can say why the user wants the PR ready (for example, to review and merge it) without making that purpose a prerequisite. Nothing that follows the action is its prerequisite: an instruction whose only part left is the action ("…do incremental commits and merge it once done"; you read the words, the gate reads only the field) is set `implemented` with evidence for every other part and `--after merge|ready` (`track set <id> implemented <evidence> --after merge`), and `done` after the action, and an open report item is covered by a checked draft report (`report <run dir> --draft --check`); the final report follows the action and carries its outcome.
 - `report <run dir> --draft [--check]`: prepare/check `report-draft.md` without publishing it or closing the run; it cannot substitute for the final report.
 - `gate <run dir>`: the run's verdict. `FIX: …` is the loop's next work; `WAIT: …` ends the turn on a wait line;
   `SPEC: …` the spec is still drafted with the user (`spec.md`, --spec);
@@ -54,8 +54,8 @@ and prints data and a verdict, and you act on what it prints:
   `NEEDS-USER: …` is what only the user may do; `PASS` means the checklist is settled, with any machine-only
   verification exceptions kept explicit in the report. It never proves absent CI green. Merge only when asked
   and its conditions hold, then report.
-- `ci <run dir> <pull request>`: records one advisory `results/ci.json` snapshot without polling. It is not a
-  local, report, or PR readiness gate. `--wait` is available only for a specifically requested hosted check.
+- `ci <run dir> <pull request>`: records one `results/ci.json` snapshot without polling. It is never local
+  proof; the CI stage itself, after local work, uses `hosted`. `--wait` is available only for a specifically requested hosted check.
 - `hosted <run dir> <pull request>`: the PR's finished hosted checks against the base branch's last completed
   runs of the same workflow: `PASS`, `BASELINE` (every failing test or job step also fails on the base: not
   this change's, never held for), `NEW` (the only failures to fix), `RERUN` (one rerun of a cancelled job) or

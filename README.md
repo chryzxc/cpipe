@@ -314,7 +314,7 @@ scope: whatever the goal needs inside the worktree is authorized, and a limit yo
 | Build: change, narrow test, keep or undo | One change at a time; never two unverified changes stacked |
 | A failing check, back to build | 3 attempts per approach, each a different idea; then a new approach |
 | QA failures, back to build | Fix and re-run the failed items until they pass; a new idea after 3 rounds |
-| Review, back to build | 2 rounds: one full review, one delta review of the fixes; a fix after that is proven by its test and the checks (plus a security delta). Review and security rounds count over the whole run, so a re-plan never starts them again |
+| Review, back to build | 2 full rounds; every later code change, after the report too, gets a delta review of exactly the diff since the last reviewed commit (plus a security delta when it touches security). `gate` and the plugin's ready/merge check refuse unreviewed code unless Christian orders otherwise. Review and security rounds count over the whole run, so a re-plan never starts them again |
 | Fixes for checks, conflicts, the cleanup | Recheck only changed behavior and build inputs |
 | No progress | 3 rounds in a row: change the approach and loop again |
 | Build rounds | 3 since the last plan or review: re-plan before another, so a fix that keeps growing is cut back early. Each step prints the run's round counts, and a role at its cap gets no further round |

@@ -81,3 +81,25 @@ def test_a_node_test_timeout_the_command_chose_is_kept(tmp_path):
     assert args(v24, 'x.js') == 'args: --test-timeout=300000 --test-force-exit --test x.js'
     assert args(v24, '--test-timeout=9', 'x.js') == 'args: --test-force-exit --test --test-timeout=9 x.js'
     assert args(v18, 'x.js') == 'args: --test x.js'
+
+
+def test_a_heavy_check_inside_a_heavy_check_runs_in_the_same_turn(tmp_path):
+    # a checks.json command that itself goes through check.sh -h, wrapped again by the supervisor's check.sh -h
+    inner = f"sh {BIN / 'check.sh'} -h 60 {tmp_path / 'inner.txt'} sh -c 'echo inner ran'"
+    started = time.time()
+    result = subprocess.run(['sh', str(BIN / 'check.sh'), '-h', '60', str(tmp_path / 'outer.txt'), 'sh', '-c', inner],
+                            capture_output=True, text=True, env=_env(tmp_path, CPIPE_HANG_SECONDS='3'), timeout=60)
+    assert result.returncode == 0, (tmp_path / 'outer.txt').read_text()
+    assert time.time() - started < 10
+    assert 'inner ran' in (tmp_path / 'inner.txt').read_text()
+    assert 'stopped hung process' not in (tmp_path / 'outer.txt').read_text()
+
+
+def test_a_separate_heavy_job_still_waits_for_the_turn(tmp_path):
+    env = _env(tmp_path)
+    first = subprocess.Popen(['perl', str(BIN / 'limit.pl'), '-h', '30', 'sleep', '3'], env=env)
+    time.sleep(0.5)
+    started = time.time()
+    subprocess.run(['perl', str(BIN / 'limit.pl'), '-h', '30', 'true'], env=env, timeout=60, check=True)
+    assert time.time() - started >= 2
+    first.wait(10)

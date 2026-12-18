@@ -39,9 +39,9 @@ gate or a check.
   Continue with the smallest materially different verification route, fix or diagnostic. An independent gate
   remains open until its exact uncovered proof arrives; never replace it with self-review, a skipped check,
   or a new attempt at a provider-refused action.
-- Review: one full review and one delta for its fixes; that is the whole review budget, and `step.sh` refuses a
-  third. A later edit (a fix of the delta's findings, a conflict, cleanup) is proven by its focused check and
-  affected QA in this chat and listed under Changed after review in the report, never by another review round.
+- Review: one full review and one delta for its fixes. A later code edit (a fix of the delta's findings, a
+  conflict, cleanup) gets a delta review of exactly its diff before the run reports, is marked ready or merges;
+  `step.sh` allows it past the cap and `gate` blocks on unreviewed code (steps/review.md, Every change is reviewed).
 - A reply that offers less than the goal (part of it, a gap left open and disclosed, "not feasible within
   the constraint") is not a result, and neither is no progress for three rounds in a row. Step back to the
   user's words in `now.md`: every constraint, test and Done when in the way names the instruction it serves,

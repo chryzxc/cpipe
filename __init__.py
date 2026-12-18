@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import sys
 import sqlite3
 import time
 from pathlib import Path
@@ -31,6 +32,18 @@ START = ("Load the skill cpipe:run with skill_view (without skill_view, read {sk
          "it to deliver this task: its files decide how the work is done, whichever profile this chat is. The "
          "Hermes root: {root}. Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), "
          "keep working while they are open, and wait on them only when nothing else is left. " + SCOPE + "\n\n")
+# The default engine (cpipe 5): the chat only sets up and starts a detached supervisor (supervised.md).
+SUPERVISED_START = ("Start this cpipe task as a supervised run: read {supervised} with your file tool (or "
+                    "skill_view(name='cpipe:run', file_path='supervised.md')) and follow only it, not the rest of "
+                    "the cpipe:run skill. The Hermes root: {root}. " + SCOPE + "\n\n")
+SUPERVISED_STARTED = """**cpipe** · {task}
+
+Setting it up here, then a supervisor outside the gateway runs it: pushes and a PR only as you asked for this
+task; one builder session does every round; reviewers stay independent; the full suite runs once,
+compared with the base. You hear back here when it needs you or is done.
+
+Your word wins at any time: `/cpipe merge`, `/cpipe push`, `/cpipe ready`, `/cpipe skip <gate>`, `/cpipe pause`,
+`/cpipe resume`, `/cpipe stop`, `/cpipe note <text>`, `/cpipe status`."""
 # --spec: the spec is worked out with the user first, so the unattended wording above must not reach the planner.
 SPEC_START = START.replace(
     "Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), keep working while "
@@ -59,7 +72,9 @@ USAGE = f"""**cpipe** delivers a coding task unattended in this chat and reports
 
 | Command | What it does |
 |---|---|
-| `/cpipe <task>` | start a run |
+| `/cpipe <task>` | start a supervised run: it survives gateway restarts, pushes as it goes, reports here |
+| `/cpipe merge\\|push\\|ready\\|skip <gate>\\|pause\\|resume\\|stop\\|status\\|note <text>` | your order to this chat's run, executed at once |
+| `/cpipe --classic <task>` | the previous in-chat engine |
 | `/cpipe-spec <task>` | first work out the spec with you (choices to pick from), then it delivers on its own |
 | `/cpipe-parallel <issues>` | several issues, each in a sub-agent of this chat, reporting here |
 | `/cpipe-kanban [--parallel] <task>` | one Kanban tracking card for the entire run; specialists work in separate profile sessions under it |
@@ -158,6 +173,12 @@ def register(ctx):
                 if len(turns) >= 128:
                     turns.pop(next(iter(turns)), None)
                 turns[session_id] = (turn_id, _text(user_message)[:240])
+            if session_id and not os.environ.get("CPIPE_STEP"):
+                if len(_SAID) >= 128:
+                    _SAID.pop(next(iter(_SAID)), None)
+                _SAID[session_id] = _text(user_message)[:4000]
+                _ASKED.pop(session_id, None)
+                _ANSWERED.pop(session_id, None)
             return _steering(user_message=user_message, session_id=session_id)
 
         def finish(session_id="", turn_id="", response_text="", **_):
@@ -171,12 +192,15 @@ def register(ctx):
             return f"{reply}\n\n{notice}" if reply and notice else notice
 
         def verify(session_id="", **kw):
-            if not _halt(turns.get(session_id, (None, ""))[1]):
-                return _unfinished(session_id=session_id, **kw)
+            said = turns.get(session_id, (None, ""))[1]
+            if not _halt(said):
+                return _unfinished(session_id=session_id, user_message=said, **kw)
 
         ctx.register_hook("pre_llm_call", before)
         ctx.register_hook("pre_verify", verify)
         ctx.register_hook("transform_llm_output", finish)
+        ctx.register_hook("pre_tool_call", _ship_guard)
+        ctx.register_hook("post_tool_call", _clarified)
     if hasattr(ctx, "register_system_prompt_section"):
         ctx.register_system_prompt_section("cpipe.run", _pinned, max_chars=PINNED_MAX)
 
@@ -344,7 +368,12 @@ def _text(content):
 RUN_CONTEXT = ("Interpret the user's message in light of the open run, not by matching a command. If it asks for "
                "the outcome, adds evidence, or settles a decision, use the current gate to do the next permitted "
                "action now. A status question is not new authorization: inspect the evidence and answer it. "
-               "If the message changes or stops the task, honor that instead. Never infer permission to publish or "
+               "If the message changes or stops the task, honor that instead. Record what you "
+               "read in their words, quoted word for word under now.md's Instructions first: told to wait, pause "
+               "or stop, `cpipe.py active {run} --hold \"<their words>\"` (no wake pushes the run on); told to "
+               "carry on or finish the rest, `cpipe.py active {run} --resume \"<their words>\"` (lifts a hold and "
+               "restarts the recovery budget); a yes to more rounds or to skipping hosted CI, `cpipe.py grant` "
+               "(spec.md, Permission). Never infer permission to publish or "
                "retry an explicitly refused action. Finish independent work; if none remains, state the unmet "
                "criterion, owner, obstacle, what you tried, and what it prevents. Ask only for action the user alone can take.")
 
@@ -356,7 +385,9 @@ def _steering(user_message=None, session_id="", **_):
         return None
     run = _run_dir({"session_id": session_id})
     if run and run.is_dir():
-        return {"context": f"{STEERING}\n{RUN_CONTEXT}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
+        held = _held(run)
+        hold = f'\nThe user holds this run ("{_short(held, 300)}"): it waits for them; act on this message as they ask.' if held else ""
+        return {"context": f"{STEERING}\n{RUN_CONTEXT.format(run=run)}{hold}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
     return {"context": STEERING} if _pending(session_id) else None
 
 
@@ -419,6 +450,160 @@ def _facts():
 def _gate(run, session_id):
     """`cpipe.py gate` on the run: the facts decide what is left, not the chat's last reply."""
     return _facts().gate(run, str(session_id or "") or None)
+
+
+# Shipping a PR: marking it ready or merging it, from this chat (gh, the GitHub API, or a supervised run's ctl).
+SHIP = re.compile(r"\bgh\s+pr\s+(?:ready|merge)\b(?![^;&|\n]*--undo)|\bgh\s+api\b[^;&|\n]*/pulls/\d+/merge\b"
+                  r"|\bsupervisor\.py\s+ctl\s+\S+\s+(?:ready|merge-now|when-done\b[^;&|\n]*\b(?:ready|merge))\b")
+# The user's own word in the current turn decides, never the model's judgment alone. The model reads what the user
+# said and decides what it means; when that is an order to ship past this check, it puts their words on the command
+# (`CPIPE_ORDER='<their exact words>' gh pr merge ...`) and the guard checks only that the user said them in this
+# turn (typed, or answered in a clarify form). No keyword list decides what a message means.
+ORDER = re.compile(r"""\bCPIPE_ORDER=(?:'([^']*)'|"((?:[^"\\]|\\.)*)")""")
+
+_SAID = {}  # session id -> the user's message of its current turn (pre_llm_call)
+# session id -> what this turn's clarify calls returned: "answered", or "open" (nobody answered, or this chat has
+# no clarify tool). Reset at each turn's start. A ❓ or ⚠️ line in the reply notifies no one; only the call does.
+_ASKED = {}
+_ANSWERED = {}  # session id -> the user's answers in clarify forms during its current turn
+_ASKED_FOR = {}  # session id -> the gate a clarify call went unanswered on: asked once, not again on every wake
+
+
+def _clarified(tool_name="", result=None, session_id="", **_):
+    """post_tool_call: note that this turn asked the user with the clarify tool, and whether they answered."""
+    if tool_name != "clarify" or not session_id:
+        return
+    try:
+        data = json.loads(result) if isinstance(result, str) else (result or {})
+    except ValueError:
+        data = {}
+    said = [str(r.get("user_response") or "") for r in (data.get("responses") or ()) if isinstance(data, dict)
+            and isinstance(r, dict) and r.get("status") == "answered"]
+    if len(_ASKED) >= 128:
+        _ASKED.pop(next(iter(_ASKED)), None)
+    _ASKED[session_id] = "answered" if said else _ASKED.get(session_id) or "open"
+    if said:  # an answer in the clarify form is the user's own words in this turn, the same as a typed message
+        if len(_ANSWERED) >= 128:
+            _ANSWERED.pop(next(iter(_ANSWERED)), None)
+        _ANSWERED.setdefault(session_id, []).extend(s[:2000] for s in said)
+
+SHIP_BLOCKED = ("[cpipe] Not shipped: code changed after the last review ({reviewed}..HEAD: {files}). One cpipe run "
+                "ships only reviewed code (steps/review.md, Every change is reviewed), including work done after "
+                "the run reported. First {route}; fix its **act** findings the same way, then run this command "
+                "again. If Christian's message in this turn (typed, or answered in a clarify form) tells you to ship "
+                "anyway, as you read his words, run the command again with his exact words in front of it: "
+                "`CPIPE_ORDER='<his words>' gh pr merge ...`. The guard checks only that the words are his; never "
+                "put words on it that he did not say.")
+
+
+_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
+
+
+def _norm(text):
+    return " ".join(_text(text).translate(_QUOTES).lower().split())
+
+
+def _ordered(command, said):
+    """True when the command carries the user's own words from this turn (CPIPE_ORDER): their whole message or
+    answer, or 3+ words of it. Their meaning is the model's reading; this checks only that the words are theirs."""
+    found = ORDER.search(str(command or ""))
+    quote = _norm(found and (found[1] if found[1] is not None else found[2].replace('\\"', '"')))
+    if not quote:
+        return False
+    for message in said:
+        if _text(message).lstrip().startswith(("[", *MARKS)):
+            continue  # a watcher wake, a notification or a cpipe step is not the user speaking
+        message = _norm(message)
+        if message and (quote == message or (len(quote.split()) >= 3 and quote in message)):
+            return True
+    return False
+
+
+def _git_lines(tree, *args):
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", str(tree), *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return p.stdout.split("\n") if p.returncode == 0 else []
+
+
+def _ship_dirs(args):
+    """The directories the command works in: its workdir and any `cd <dir>` / `git -C <dir>` it runs."""
+    cmd = str(args.get("command") or "")
+    dirs = [args.get("workdir")] + re.findall(r"(?:^|[;&|(]\s*)cd\s+([^\s;&|)]+)", cmd) + \
+        re.findall(r"\bgit\s+-C\s+([^\s;&|)]+)", cmd)
+    return [Path(os.path.expanduser(d.strip("'\""))) for d in dirs if d]
+
+
+def _v5_unreviewed(run_dir):
+    """A supervised run's (reviewed, [files]) changed since its last review, or None (no review yet, skipped)."""
+    try:
+        r = json.loads((Path(run_dir) / "run.json").read_text())
+    except (OSError, ValueError):
+        return None
+    reviewed, wt = r.get("last_reviewed"), r.get("worktree")
+    if not reviewed or not wt or "review" in r.get("skipped", []):
+        return None
+    head = "".join(_git_lines(wt, "rev-parse", "HEAD")).strip()
+    if not head or head == reviewed:
+        return None
+    exempt = _facts().UNREVIEWED_EXEMPT
+    files = sorted({f for f in _git_lines(wt, "diff", "--name-only", reviewed, "HEAD") +
+                    _git_lines(wt, "diff", "--name-only", "HEAD") if f and not exempt.search(f)})
+    return (reviewed, files) if files else None
+
+
+def _ship_runs(session_id, args):
+    """(kind, run dir) of each cpipe run the command could ship: this chat's registered run, the run that owns the
+    command's worktree (also after it reported), and this chat's supervised runs (closed ones too)."""
+    found, trees = [], set()
+    if (run := _run_dir({"session_id": session_id})) and run.is_dir():
+        found.append(("classic", run))
+    for d in _ship_dirs(args):
+        top = "".join(_git_lines(d, "rev-parse", "--show-toplevel")).strip()
+        gitdir = "".join(_git_lines(d, "rev-parse", "--absolute-git-dir")).strip()
+        if top:
+            trees.add(str(Path(top).resolve()))
+        if gitdir and (Path(gitdir) / "cpipe" / "spec.md").is_file():
+            found.append(("classic", Path(gitdir) / "cpipe"))
+    ids = set(_lineage(str(session_id or "")))
+    for f in (_root() / "cpipe" / "runs5").glob("*.json"):
+        try:
+            reg = json.loads(f.read_text())
+            wt = json.loads((Path(reg["run_dir"]) / "run.json").read_text()).get("worktree")
+        except (OSError, ValueError, KeyError):
+            continue
+        if reg.get("session_id") in ids or (wt and str(Path(wt).resolve()) in trees):
+            found.append(("supervised", Path(reg["run_dir"])))
+    return list(dict.fromkeys(found))
+
+
+def _ship_guard(tool_name="", args=None, session_id="", **_):
+    """pre_tool_call: a PR is marked ready or merged only at a reviewed head (steps/review.md, Every change is
+    reviewed). Covers the chat's own commands after a run's last review, which the run's gate never sees."""
+    args = args if isinstance(args, dict) else {}
+    if tool_name != "terminal" or os.environ.get("CPIPE_STEP") or not SHIP.search(str(args.get("command") or "")):
+        return None
+    if _ordered(args.get("command"), (_SAID.get(session_id, ""), *_ANSWERED.get(session_id, ()))):
+        return None
+    for kind, run in _ship_runs(session_id, args):
+        try:
+            left = _facts().unreviewed(run) if kind == "classic" else _v5_unreviewed(run)
+        except Exception:
+            left = None
+        if not left:
+            continue
+        files = ", ".join(left[1][:8]) + (" …" if len(left[1]) > 8 else "")
+        if kind == "classic":
+            route = (f"launch a delta review of exactly `{left[0][:9]}..HEAD` with step.sh on the run {run} (past the "
+                     f"review cap too)")
+        else:
+            sup = Path(__file__).resolve().parent / "skills" / "run" / "bin" / "supervisor.py"
+            route = (f"send the change back through its supervised run, which reviews it: `python3 {sup} ctl {run} "
+                     f"note \"<Christian's request>\"` (this reopens a closed run)")
+        return {"action": "block", "message": SHIP_BLOCKED.format(reviewed=left[0][:9], files=files, route=route)}
+    return None
 
 
 def _lanes_line():
@@ -497,7 +682,7 @@ def _refusal_rejected(run):
     return REFUSAL_REJECTED.format(reason=rejected) if claimed and rejected else ""
 
 
-def _unfinished(session_id="", final_response="", **_):
+def _unfinished(session_id="", final_response="", user_message="", **_):
     """pre_verify: the chat is about to end its turn. While `cpipe.py gate` says FIX, only a wait or pause line
     (⏳) with work running may end it (ASK, only the user's answers left, ends on its ❓ lines); anything else (a question, a "not ready" summary, a wait on nothing)
     gets the gate's own verdict back."""
@@ -506,7 +691,7 @@ def _unfinished(session_id="", final_response="", **_):
         if not run or not run.is_dir():
             return None
         reply = _text(final_response).lstrip()
-        if _provider_pause(run):
+        if _provider_pause(run) or _held(run):
             return None
 
         if reply.startswith("⏳"):
@@ -517,7 +702,8 @@ def _unfinished(session_id="", final_response="", **_):
         verdict = _gate(run, session_id)
         if not verdict.startswith("FIX"):
             return None
-        return {"action": "continue", "message": _refusal_rejected(run) + UNFINISHED.format(verdict=_short(verdict, 1500))}
+        return {"action": "continue", "message": _their_word(run, user_message) + _refusal_rejected(run) +
+                UNFINISHED.format(verdict=_short(verdict, 1500))}
     except Exception:  # a hook never breaks a session
         return None
 
@@ -531,7 +717,7 @@ WATCH = ("[cpipe watcher] The registered run is still open. The gate: {verdict}\
 ASKS = {
     "paused": "The turn limit paused it: go on from its Next line.",
     "wait": "It ended on a ⏳ wait with nothing running: start what it waits on in the background, or do the work.",
-    "ask": "Only your questions are left: ask them with the clarify tool so the user is notified, the ❓ lines as its message; end the turn on those lines only when the call goes unanswered (spec.md, Nothing left but answers).",
+    "ask": "Only your questions are left, and no clarify call asked them this turn: a ❓ line in the reply notifies no one. Ask them with the clarify tool now so the user is notified, the ❓ lines as its message, then go on with the answers; end the turn on those lines only when the call goes unanswered (spec.md, Nothing left but answers).",
     "user": "Only the user's own items are left: end the turn on their ⚠️ lines, or finish what you still can.",
     "report": "Every item is done: write the report now (steps/report.md).",
     "fix": "Do the next item.",
@@ -541,32 +727,56 @@ ASKS = {
              "verification route, then check the remaining requirements. Preserve verified work.",
 }
 STUCK_AT, GIVE_UP = 3, 8  # wake budget for an unchanged gate/checklist, not a completion exception
-HALT = re.compile(r"^(?:please\s+)?(?:/cpipe-stop\b|/stop\b|"
-                  r"(?:stop|pause|hold|cancel|abort)(?:\s+(?:this|the|cpipe)\s+run\b|[.!?\s]*$))", re.I)
-
-
-_FINISH_ALL = re.compile(r"\b(?:complete|finish|continue|resume|keep going|carry on|do)\b.{0,40}?\b(?:all|every|"
-                         r"rest|remaining|everything)\b|\b(?:all|every|rest|remaining|everything)\b.{0,30}?\b(?:complete|"
-                         r"finish|done)\b", re.I | re.S)
-
-
-def _finish_all(message):
-    """The user, not a watcher wake or a notification, told this chat to complete all the remaining work."""
-    text = _text(message).lstrip()
-    return bool(text) and text[:1] != "[" and bool(_FINISH_ALL.search(text[:600]))
+# What the user's words mean is the model's call (RUN_CONTEXT): a wait or stop it records with `cpipe.py active
+# <run> --hold "<their words>"`, a go-on with `--resume "<their words>"`. Only the slash commands are read here.
+HALT = re.compile(r"^/(?:cpipe-)?stop\b")
 
 
 def _halt(message):
     return message.startswith(STOP) or bool(HALT.match(message.strip()))
 
 
-def _nudge(reply, verdict):
+THEIR_WORD = ("[cpipe] The user's message this turn comes before the run: \"{said}\". If, as you read it, it tells "
+              "the run to stop, wait or change course, do that and nothing else: append their words to now.md's "
+              "Instructions, record `cpipe.py active {run} --hold \"<their words>\"`, and end the turn on one line "
+              "saying the run is held. Otherwise act on it and go on.\n")
+
+
+def _their_word(run, message):
+    """Every automatic push after a turn the user started carries their message first, so the model, not a word
+    list, decides whether it was a stop; a run they hold is never pushed (_held)."""
+    said = _text(message).strip()
+    if not run or not said or said.startswith(("[", *MARKS)):
+        return ""  # a wake, a notification or a cpipe step, not the user
+    return THEIR_WORD.format(said=_short(said, 600), run=run)
+
+
+def _held(run):
+    """The user's words that hold the run (`active --hold`), or None: no wake pushes it on until they lift it."""
+    try:
+        return json.loads((Path(run) / "hold.json").read_text()).get("words") or "held"
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _asked(session_id, verdict):
+    """True when this turn put its questions to the user with the clarify tool, or an earlier turn already did for
+    this same gate and nobody answered. A ❓ line alone is a chat message: no prompt, no notification."""
+    state = _ASKED.get(session_id)
+    if state == "open":
+        if len(_ASKED_FOR) >= 128:
+            _ASKED_FOR.pop(next(iter(_ASKED_FOR)), None)
+        _ASKED_FOR[session_id] = verdict
+    return bool(state) or _ASKED_FOR.get(session_id) == verdict
+
+
+def _nudge(reply, verdict, asked=True):
     """What the watcher asks of the next turn, or None when this turn may end where it did."""
     kind = verdict.split(":", 1)[0]
     if reply.lstrip().startswith("⏳ Paused"):
         return "paused"
     if kind in ("SPEC", "ASK"):
-        return None if "❓" in reply else "ask"
+        return None if "❓" in reply and asked else "ask"
     if kind == "NEEDS-USER":
         return None if "⚠" in reply else "user"
     if kind == "PASS":
@@ -671,15 +881,16 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             run = None
             if not _pending(session_id):
                 return
-        if _subagent(session_id):
-            return
+        if _subagent(session_id) or (run and _held(run)):
+            return  # a run the user holds waits for them
         response = _text(assistant_response).lstrip()
         ids = _wake_ids(run, response)
         if response.startswith("⏳") and not response.startswith("⏳ Paused") and (
                 _waiting(session_id, ids) if ids else _waiting(session_id)):
             # Waiting on running lanes is fine, unless a lane is already blocked on the user and this reply did
             # not ask: that question goes out now, not when the other lanes finish (parallel.md, Stalled).
-            if not (run and "❓" not in response and _gate(run, session_id).startswith("ASK:")):
+            pending = _gate(run, session_id) if run else ""
+            if not (pending.startswith("ASK:") and not ("❓" in response and _asked(session_id, pending))):
                 return
         if _provider_pause(run):
             return _independent_work(ctx, session_id, run)
@@ -689,7 +900,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             if final.is_file() and final.read_text().strip() == response.strip():
                 if _facts().check_report(run, sid=session_id).startswith('PASS:'):
                     return
-        ask = "wait" if ids else _nudge(response, verdict)
+        ask = "wait" if ids else _nudge(response, verdict, _asked(session_id, verdict))
         if not ask:
             return
         # A repeated hook callback is not a new turn. Keep the recovery budget for actual turns, not duplicates.
@@ -700,8 +911,6 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if event_path.exists() and event_path.read_text() == event:
             return
         seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
-        if _finish_all(user_message):  # "complete all of it": the user asked for the work, the budget starts over
-            seen.unlink(missing_ok=True)
         n, stamp = _progress(run, verdict, seen)
         # The limit caps synthetic wakes, not the model's ability to act on a new user turn.
         if n > GIVE_UP:
@@ -709,7 +918,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                 return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
             return  # the ordinary turn already saw the gate; preserve its answer
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
-        accepted = _queue(ctx, session_id, _refusal_rejected(run) + WATCH.format(verdict=_short(verdict, 1500), ask=hint))
+        accepted = _queue(ctx, session_id, _their_word(run, user_message) + _refusal_rejected(run) +
+                          WATCH.format(verdict=_short(verdict, 1500), ask=hint))
         if not accepted:
             logger.warning("cpipe completion watcher could not queue the next turn")
             return "cpipe could not queue its next turn in Hermes. The run is still open."
@@ -909,7 +1119,8 @@ def _flags(task):
     """Leading mode flags and --budget <tier>, in any order; returns (flags, budget,
     rest, error)."""
     flags, budget, words = set(), None, task.split()
-    while words and words[0] in ("--parallel", "--kanban", "--role-cards", "--spec", "--inherit", "--budget"):
+    while words and words[0] in ("--parallel", "--kanban", "--role-cards", "--spec", "--inherit", "--budget",
+                                 "--classic"):
         flag = words.pop(0)
         if flag == "--role-cards":
             return flags, budget, "", "--role-cards is no longer supported. /cpipe-kanban uses one tracking card."
@@ -958,9 +1169,48 @@ def _short(text, n=100):
 DASHED = re.compile(r"(?<!\S)[—–](?=(parallel|kanban|role-cards|spec|inherit|budget|continue|restart|rules)\b)")
 
 
+CTL_VERBS = ("merge", "merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "status", "note")
+
+
+def _v5_run(key):
+    """This chat's newest supervised (cpipe 5) run that is still open, else its newest finished one: an order to a
+    finished run (reopen the PR, ready, merge, a follow-up note) still reaches it."""
+    best = last = None
+    for f in (_root() / "cpipe" / "runs5").glob("*.json"):
+        try:
+            reg = json.loads(f.read_text())
+            state = json.loads((Path(reg["run_dir"]) / "run.json").read_text()).get("state")
+        except (OSError, ValueError, KeyError):
+            continue
+        if not key or reg.get("session_key") != key:
+            continue
+        if state != "closed" and (best is None or reg["started"] > best["started"]):
+            best = reg
+        if last is None or reg["started"] > last["started"]:
+            last = reg
+    return best or last
+
+
+def _v5_ctl(reg, verb, arg):
+    """Christian's order to a supervised run, executed by the supervisor, never judged by a model."""
+    import subprocess
+    sup = Path(__file__).resolve().parent / "skills" / "run" / "bin" / "supervisor.py"
+    verb = "merge-now" if verb == "merge" else verb
+    argv = [sys.executable, str(sup), "status" if verb == "status" else "ctl", reg["run_dir"]]
+    if verb != "status":
+        argv += [verb, *([arg] if arg else []), "--wait", "60"]
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    return (p.stdout + p.stderr).strip() or f"cpipe: {verb} sent"
+
+
 def _start(ctx, raw):
     task = DASHED.sub("--", raw.strip())
     first, _, rest = task.partition(" ")
+    if first.lower() in CTL_VERBS:
+        from gateway.session_context import get_session_env
+        reg = _v5_run(get_session_env("HERMES_SESSION_KEY") or "")
+        if reg:
+            return _v5_ctl(reg, first.lower(), rest.strip())
     if first.lower() == "learnings" and not rest.strip():
         return _learnings()
     if first.lower() == "--rules":
@@ -981,14 +1231,21 @@ def _start(ctx, raw):
         first, _, rest = brief.partition(" ")
         resume = first.lower().rstrip(".!") in ("continue", "resume", "--continue", "--restart")
         sid = get_session_env("HERMES_SESSION_ID") or ""
+        # supervised unless a mode needs the in-chat engine: the spec dialogue, lanes, a Kanban card, an inherited
+        # model, a classic continue/restart, or --classic
+        supervised = not resume and not flags & {"--spec", "--parallel", "--kanban", "--inherit", "--classic"} \
+            and first.lower() != "feedback"
         text = (CONTINUE.format(skill=SKILL, root=_root(), version=_version(), verdict=_verdict(sid)) if resume
-                else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
+                else SUPERVISED_START.format(supervised=Path(SKILL).parent / "supervised.md", root=_root())
+                if supervised else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
         if not resume and kanban:
             text += ("Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
                      "run, including parallel lanes. Do not create role cards; spawn specialists through direct profile sessions "
                      "under that card. Only the coordinator updates the card.\n\n")
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
+            if supervised:
+                return SUPERVISED_STARTED.format(task=_short(brief))
             if not resume and first.lower() != "feedback" and "--parallel" not in flags and sid:
                 _register_pending(sid)
             if first.lower() == "feedback":

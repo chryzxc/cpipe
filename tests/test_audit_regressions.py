@@ -203,7 +203,8 @@ def test_user_questions_use_the_clarify_tool_so_herm_notifies():
     assert 'the clarify call was not answered' in lifecycle
     assert 'never by a plain ❓ or ⚠️ line' in contract
     hooks = (root.parents[1] / '__init__.py').read_text()
-    assert 'ask them with the clarify tool so the user is notified' in hooks
+    assert 'Ask them with the clarify tool now so the user is notified' in hooks
+    assert 'register_hook("post_tool_call", _clarified)' in hooks  # the watcher checks the call, not the text
 
 
 def test_devices_use_herm_simulator_and_pages_open_in_the_default_browser():

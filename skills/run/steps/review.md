@@ -2,8 +2,8 @@
 
 Step 9 of `cpipe:run`, started in the background as soon as the first verify's narrow tests and completion gate
 pass, while the related tests and the build run; QA (`steps/qa.md`) joins once those finish. The builder never
-approves its own work: the review runs in a context that did not write the code. A run has one full review and at
-most one delta review (section 3).
+approves its own work: the review runs in a context that did not write the code. A run has one full review, then a
+delta review of every later code change (section 3).
 
 ## 1. Brief the reviewer
 
@@ -144,15 +144,26 @@ after the base moved (an update onto it, a merge from it), read what the base no
 calling anything a regression. Behavior the base already has is not one; a test this change added that expects
 otherwise is wrong, so fix the test to the base's behavior and say so in the report.
 
-After the delta review, rerun only affected checks. A later behavioral edit (a fix of the delta's findings,
-conflict resolution, cleanup) is proven by its focused check and affected QA and listed under Changed after review
-in the report (files and why), with no further review round; a security-sensitive edit returns once to the security
-reviewer while security is under its cap. Record which revision each result covers.
+After the delta review, rerun only affected checks. Record which revision each result covers.
 
-**The loop ends at the cap.** Every delta review counts against the review cap, and `step.sh` refuses a review
-past it (`cpipe.py cap`). Once it is reached, fix the remaining **act** findings in this chat, prove each with its focused check, and stop handing
-off; a later finding is **act** only when it is a regression of this change or the goal is still unmet, and
-everything else goes to the report as a follow-up. A fresh round for the same finding is not progress.
+**Every change is reviewed.** No code reaches a report, a ready PR or a merge that a reviewer has not seen. A
+later code edit (a fix of the delta's findings, conflict resolution, cleanup, a fix after QA) gets its own delta
+review of exactly the diff since the last reviewed commit, with its focused check and affected QA; a
+security-sensitive edit also returns once to the security reviewer while security is under its cap. The review cap
+bounds full rounds, never these: `step.sh` allows a delta review of unreviewed code past the cap, and `gate` refuses
+to pass while code changed after the last review (`UNREVIEWED`). Each round's log ends with `cpipe_head:`, the
+commit it looked at. Edits that only touch docs are exempt. Past five reviews with code still unreviewed, revert
+those edits to the reviewed commit or ask the user for another round with your advice; never ship them unreviewed.
+
+**After the cap.** Once full rounds reach the cap, a later finding is **act** only when it is a regression of this
+change or the goal is still unmet; everything else goes to the report as a follow-up, and a fresh round for the
+same finding is not progress. A fix you make for an **act** finding past the cap is still code, so it still gets
+its delta review before it ships. The same holds after the report: work the user asks for on this branch (a
+follow-up fix, another review's findings) goes through the run again, a delta review of the new commits included,
+before the PR is marked ready or merged. The plugin refuses `gh pr ready` and `gh pr merge` while the run's
+worktree has unreviewed code, unless the user's message in this turn (typed or answered in a clarify form) tells you to ship it anyway, as you
+read their words: then put their exact words on the command (`CPIPE_ORDER='<their words>' gh pr merge …`), and the
+plugin checks only that the words are theirs.
 
 ## Rules
 

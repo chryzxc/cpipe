@@ -127,7 +127,10 @@ themselves), the run asks once, with what it recommends:
 
 `gate` treats it like a spec question (`ASK`): post it as a `❓` line, keep working on everything the answer does
 not change, and ask it with the clarify tool once nothing else is left, the recommendation as the first choice.
-Never report the goal as blocked, unresolved or "a follow-up" instead of asking. A yes is built in this run; a no
+Never report the goal as blocked, unresolved or "a follow-up" instead of asking. A yes is built in this run: append
+their words to now.md's Instructions, then for a cap record them with `grant <run dir> <role> <rounds> "<their
+words>"` so `cap` lets the granted rounds launch (and `grant <run dir> ci "<their words>"` when they said not to
+wait for hosted CI). You decide what their words mean; the command checks only that they are theirs, and never ask again for what they already gave; a no
 closes the item with their words and the report names what the goal is missing. cpipe's own scope paragraph in
 the run's message is cpipe's, not the user's: it is never an R, C or N line.
 
