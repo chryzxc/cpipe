@@ -103,14 +103,17 @@ def alive(rec):
 
 
 CHECKS = ("baseline", "full", "quick", "review", "security")  # processes whose only job is to judge a head
+BASELINE_INTERRUPTED = "cpipe: baseline interrupted"
 
 
-def exit_code(log):
+def exit_code(log, *, baseline=False):
     try:
         lines = Path(log).read_text(errors="replace").splitlines()
     except OSError:
         return None
     for line in reversed(lines[-20:]):
+        if baseline and line == BASELINE_INTERRUPTED:
+            return None  # inner check previews can contain exit lines, but the baseline did not finish
         if m := re.fullmatch(r"exit (-?\d+)", line.strip()):
             return int(m.group(1))
     return None
@@ -336,6 +339,11 @@ class Run:
         log.write_text("")
         q = shlex.quote(str(log))
         script = f'{shlex.join(map(str, argv))} >>{q} 2>&1; echo "exit $?" >>{q}'
+        if name == "baseline":
+            # A caught trap runs after the foreground script (including its queued cleanup), without
+            # making the child ignore signals. An outside interruption is retried, not recorded as a failure.
+            interrupted = f"printf '\\n%s\\n' {shlex.quote(BASELINE_INTERRUPTED)} >>{q}; exit 124"
+            script = f"trap {shlex.quote(interrupted)} INT TERM; {script}"
         env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_SESSION")}
         env.update(CPIPE_RUN=str(self.dir), CPIPE_STEP=name)
         p = subprocess.Popen(["sh", "-c", script], cwd=cwd, start_new_session=True, env=env,
@@ -707,47 +715,60 @@ class Run:
         dest = self.dir / "results" / "full.base.json"
         dest.parent.mkdir(exist_ok=True)
         try:
-            good = cached.is_file() and not json.loads(cached.read_text()).get("incomplete")
+            result = cached.read_text()
+            good = not json.loads(result).get("incomplete")
         except (OSError, ValueError, AttributeError):
             good = False
-        if not good and cached.exists():
-            cached.unlink()  # an older cpipe cached a killed base run's record
         if good:
-            shutil.copyfile(cached, dest)
+            atomic_write(dest, result)
             self.r["baseline"] = {"key": key, "state": "cached"}
             self.event("baseline", how="cached", key=key)
             return
-        tree = CACHE / "trees" / key
+        # Share completed reports, never a mutable worktree: two cache misses can run concurrently.
+        run_key = hashlib.sha256(os.fsencode(self.dir.resolve())).hexdigest()[:20]
+        tree = CACHE / "trees" / f"{key}-{run_key}"
         full = c["full"]
+        heavy = "--parallel-heavy" if full.get("parallel_heavy") is True else "-h"
         cow = "cp -c -R" if sys.platform == "darwin" else "cp -R --reflink=auto"
-        lines = ["set -e", f"git -C {shlex.quote(self.wt)} worktree remove --force {shlex.quote(str(tree))} "
-                           f"2>/dev/null || rm -rf {shlex.quote(str(tree))}",
+        remove = f"git -C {shlex.quote(self.wt)} worktree remove --force {shlex.quote(str(tree))}"
+        # The supervisor signals the script and limiter together. Re-enter the queue before removing the
+        # tree on cancellation so the running check's limiter has stopped its workers first.
+        check = shlex.quote(str(BIN / "check.sh"))
+        cleanup_log = shlex.quote(str(self.dir / "logs" / "full-base-cleanup.check.txt"))
+        cancel = f"trap - 0; sh {check} -h 120 {cleanup_log} {remove} || true; exit 124"
+        lines = ["set -e", f"{remove} 2>/dev/null || rm -rf {shlex.quote(str(tree))}",
                  f"mkdir -p {shlex.quote(str(tree.parent))}",
+                 f"trap {shlex.quote(remove + ' || true')} 0",
+                 f"trap {shlex.quote(cancel)} INT TERM",
                  f"git -C {shlex.quote(self.wt)} worktree add --detach {shlex.quote(str(tree))} {self.r['base_sha']}"]
-        cloned = []
+        cloned, prep = [], []
         for dep, lock in zip(c.get("deps", []), c.get("lockfiles", [])):
             same = (self.git("show", f"{self.r['base_sha']}:{lock}", check=False)
                     == (Path(self.wt, lock).read_text() if Path(self.wt, lock).is_file() else None))
             src, dst = shlex.quote(str(Path(self.wt, dep))), shlex.quote(str(tree / dep))
             if same and Path(self.wt, dep).is_dir():
-                lines.append(f"{cow} {src} {dst} || cp -R {src} {dst}")
+                prep.append(f"{cow} {src} {dst} || cp -R {src} {dst}")
                 cloned.append(dep)
         # The base tree gets its own install whenever any dependency could not be cloned (a head that changed a
         # lockfile, or a worktree without its deps): what the worktree has says nothing about the base tree.
         if c.get("install") and any(d not in cloned for d in c.get("deps", [])):
             inst = c["install"]
-            lines.append(f"(cd {shlex.quote(str(tree / inst.get('cwd', '.')))} && {inst['cmd']})")
+            prep.append(f"(cd {shlex.quote(str(tree / inst.get('cwd', '.')))} && {inst['cmd']})")
+        if prep:
+            log = self.dir / "logs" / "full-base-deps.check.txt"
+            command = "\n".join(["set -e", *prep])
+            lines.append(f"sh {shlex.quote(str(BIN / 'check.sh'))} -h 900 {shlex.quote(str(log))} "
+                         f"sh -c {shlex.quote(command)}")
         raw = tree / full["report"]
         lines += [f"rm -f {shlex.quote(str(raw))}",  # --begin fingerprints its cwd: the base tree, as --root does
                   f"(cd {shlex.quote(str(tree))} && python3 {shlex.quote(str(BIN / 'cpipe.py'))} results "
                   f"{shlex.quote(str(dest))} --begin)",
                   f"(cd {shlex.quote(str(tree / full.get('cwd', '.')))} && sh {shlex.quote(str(BIN / 'check.sh'))} "
-                  f"-h {full.get('timeout', 3600)} {shlex.quote(str(self.dir / 'logs' / 'full-base.check.txt'))} "
+                  f"{heavy} {full.get('timeout', 3600)} {shlex.quote(str(self.dir / 'logs' / 'full-base.check.txt'))} "
                   f"sh -c {shlex.quote(full['cmd'])}) || true",
                   f"python3 {shlex.quote(str(BIN / 'cpipe.py'))} results {shlex.quote(str(dest))} {full['format']} "
                   f"{shlex.quote(str(raw))} --root {shlex.quote(str(tree))} "
-                  f"--log {shlex.quote(str(self.dir / 'logs' / 'full-base.check.txt'))}",
-                  f"git -C {shlex.quote(self.wt)} worktree remove --force {shlex.quote(str(tree))} || true"]
+                  f"--log {shlex.quote(str(self.dir / 'logs' / 'full-base.check.txt'))}"]
         script = self.dir / "logs" / "full-base.sh"
         atomic_write(script, "\n".join(lines) + "\n")
         self.r["baseline"] = {"key": key, "state": "running", "cache": str(cached)}
@@ -756,13 +777,14 @@ class Run:
     def start_full(self, h):
         c = self.checks()
         full = c["full"]
+        heavy = "--parallel-heavy" if full.get("parallel_heavy") is True else "-h"
         dest = self.dir / "results" / "full.head.json"
         raw = Path(self.wt, full["report"])
         log = self.dir / "logs" / f"full-head-{h[:10]}.check.txt"
         lines = ["set -e", f"rm -f {shlex.quote(str(raw))}",
                  f"python3 {shlex.quote(str(BIN / 'cpipe.py'))} results {shlex.quote(str(dest))} --begin",
                  f"(cd {shlex.quote(str(Path(self.wt, full.get('cwd', '.'))))} && sh "
-                 f"{shlex.quote(str(BIN / 'check.sh'))} -h {full.get('timeout', 3600)} {shlex.quote(str(log))} "
+                 f"{shlex.quote(str(BIN / 'check.sh'))} {heavy} {full.get('timeout', 3600)} {shlex.quote(str(log))} "
                  f"sh -c {shlex.quote(full['cmd'])}) || true",
                  f"python3 {shlex.quote(str(BIN / 'cpipe.py'))} results {shlex.quote(str(dest))} {full['format']} "
                  f"{shlex.quote(str(raw))} --root {shlex.quote(self.wt)} --log {shlex.quote(str(log))}"]
@@ -805,7 +827,7 @@ class Run:
             if alive(rec):
                 continue
             del r["procs"][name]
-            code = exit_code(rec["log"])
+            code = exit_code(rec["log"], baseline=name == "baseline")
             self.event("exited", name=name, code=code, killed=bool(rec.get("killed")))
             if rec.get("killed"):
                 self.save()
@@ -952,8 +974,7 @@ class Run:
         self.r["baseline"]["state"] = "done" if ok else "failed"
         if ok and self.r["baseline"].get("cache"):
             cached = Path(self.r["baseline"]["cache"])
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(dest, cached)
+            atomic_write(cached, json.dumps(data) + "\n")
         if not ok:
             if dest.exists():
                 dest.replace(dest.with_name("full.base.failed.json"))

@@ -4,12 +4,14 @@ The real loop runs as a separate process (as launchd/systemd would run it); only
 builder commits real code in a real git worktree, the fake reviewers return verdicts from a scenario, and the full
 suite writes a real JUnit report that cpipe.py compares with the base.
 """
+import fcntl
 import json
 import os
 import signal
 import subprocess
 import sys
 import time
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -148,20 +150,21 @@ def world(tmp_path):
     _git(wt, 'checkout', '-q', '-b', 'fix/thing')
     env = {k: v for k, v in os.environ.items() if not k.startswith(('HERMES_', 'CPIPE_'))}
     env.update(FAKE_DIR=str(fake), CPIPE_TICK='0.2', CPIPE_CI_EVERY='0.2', CPIPE_CI_GRACE='0', CPIPE_HOME=str(tmp_path / 'cpipe'),
-               CPIPE_CACHE=str(tmp_path / 'cache'), CPIPE_HERMES_CMD=str(fake / 'hermes'),
+               CPIPE_CACHE=str(tmp_path / 'cache'), CPIPE_HEAVY_LOCK=str(tmp_path / 'heavy.lock'),
+               CPIPE_HERMES_CMD=str(fake / 'hermes'),
                CPIPE_GH_CMD=str(fake / 'gh'), CPIPE_NOTIFY_CMD=f'{sys.executable} {fake / "notify"}',
                HERMES_SESSION_KEY='chat-key', PATH=f'{fake}{os.pathsep}{os.environ["PATH"]}')
     return tmp_path, fake, wt, env
 
 
-def _start(world, scenario=None, *flags):
+def _start(world, scenario=None, *flags, run_name='run', branch='fix/thing'):
     tmp, fake, wt, env = world
     (fake / 'scenario.json').write_text(json.dumps(scenario or {}))
-    run = tmp / 'run'
+    run = tmp / run_name
     task = tmp / 'task.md'
     task.write_text('Fix the thing\n')
     subprocess.run([sys.executable, str(SUP), 'start', str(run), '--worktree', str(wt), '--base', 'origin/main',
-                    '--branch', 'fix/thing', '--repo', 'o/r', '--task', str(task), '--no-detach', *flags],
+                    '--branch', branch, '--repo', 'o/r', '--task', str(task), '--no-detach', *flags],
                    env=env, check=True, capture_output=True, text=True)
     return run
 
@@ -214,6 +217,51 @@ def test_a_run_builds_reviews_checks_and_reports_without_publishing(world):
     calls = _lines(fake / 'calls.jsonl')
     assert [c['role'] for c in calls] == ['build', 'review']
     assert calls[1]['range'] == f"{r['base_sha']}..{head}"
+    assert 'heavy mode=exclusive' in (run / 'logs' / 'full-base.check.txt').read_text()
+
+
+def test_supervised_base_and_head_full_checks_can_opt_into_parallel_slots(world):
+    checks = world[0] / 'opt-in.json'
+    checks.write_text(json.dumps({'quick': ['test -f server/app.js'], 'full': {
+        'cmd': 'sh ./suite.sh', 'report': 'report.xml', 'format': 'junit', 'parallel_heavy': True}}))
+    run = _start(world, None, '--checks', str(checks))
+    _finish(world, run)
+    head = _state(run)['full_ok']
+    for name in ('full-base.check.txt', f'full-head-{head[:10]}.check.txt'):
+        log = (run / 'logs' / name).read_text()
+        assert 'heavy mode=parallel' in log
+        assert log.endswith('exit 0\n')
+
+
+def test_concurrent_baselines_with_the_same_cache_key_each_keep_their_worktree(world):
+    tmp, fake, wt, env = world
+    second = tmp / 'wt2'
+    _git(wt, 'worktree', 'add', '-qb', 'fix/other', str(second), 'origin/main')
+    checks = tmp / 'opt-in.json'
+    # Keep both baseline commands live until the second arrives, independently of the two head checks.
+    sync = ('if ! grep -qs round server/app.js; then touch "$FAKE_DIR/base-$(basename "$PWD")"; '
+            'for i in 1 2 3 4 5 6 7 8 9 10; do '
+            'set -- "$FAKE_DIR"/base-*; [ "$#" -ge 2 ] && break; sleep .2; done; '
+            '[ "$#" -ge 2 ] || exit 9; fi; sh ./suite.sh')
+    checks.write_text(json.dumps({'quick': ['test -f server/app.js'], 'full': {
+        'cmd': sync, 'report': 'report.xml', 'format': 'junit', 'parallel_heavy': True}}))
+    a = _start(world, None, '--checks', str(checks))
+    other = (tmp, fake, second, env)
+    b = _start(other, None, '--checks', str(checks), run_name='run2', branch='fix/other')
+    procs = [_loop(w, r) for w, r in ((world, a), (other, b))]
+    try:
+        assert all(p.wait(30) == 0 for p in procs)
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(10)
+    assert len(list(fake.glob('base-*'))) == 2
+    baselines = [_state(run)['baseline'] for run in (a, b)]
+    assert baselines[0]['key'] == baselines[1]['key']
+    assert all(baseline['state'] == 'done' for baseline in baselines), baselines
+    cache_file = tmp / 'cache' / 'baselines' / f"{baselines[0]['key']}.json"
+    assert json.loads(cache_file.read_text())['kind'] == 'tests'
 
 
 def test_review_findings_resume_the_warm_builder_and_get_a_delta_review(world):
@@ -736,4 +784,83 @@ def test_the_base_tree_is_installed_when_the_change_edits_a_lockfile(world):
     r = _state(run)
     assert r['baseline']['state'] in ('done', 'cached'), r['baseline']
     assert 'touch deps/installed' in (run / 'logs' / 'full-base.sh').read_text()
+    assert 'heavy mode=exclusive' in (run / 'logs' / 'full-base-deps.check.txt').read_text()
     assert r['full_ok'] == _git(wt, 'rev-parse', 'HEAD')
+
+
+def test_a_failed_baseline_install_cleans_up_its_worktree(world):
+    _, _, wt, _ = world
+    run = _start(world, {'checks_extra': {'lockfiles': ['deps.lock'], 'deps': ['deps'],
+                                         'install': {'cmd': 'exit 17', 'cwd': '.'}}})
+    _finish(world, run)
+    assert _state(run)['baseline']['state'] == 'failed'
+    assert 'exit 17' in (run / 'logs' / 'full-base-deps.check.txt').read_text()
+    assert _git(wt, 'worktree', 'list', '--porcelain').count('worktree ') == 1
+
+
+def test_cancelled_baseline_cleans_up_after_dependency_prep_stops(world):
+    _, fake, wt, _ = world
+    install = ('trap \'test -f suite.sh && touch "$FAKE_DIR/prep-stopped"; exit 0\' TERM; '
+               'touch "$FAKE_DIR/prep-ready"; sleep 30')
+    run = _start(world, {'checks_extra': {'lockfiles': ['deps.lock'], 'deps': ['deps'],
+                                         'install': {'cmd': install, 'cwd': '.'}}})
+    loop = _loop(world, run)
+    try:
+        assert _wait((fake / 'prep-ready').exists, 15)
+        baseline = _state(run)['procs']['baseline']['pid']
+        os.killpg(baseline, signal.SIGTERM)
+        assert _wait(lambda: _git(wt, 'worktree', 'list', '--porcelain').count('worktree ') == 1, 15)
+        assert (fake / 'prep-stopped').is_file()
+    finally:
+        loop.kill()
+        loop.wait(timeout=5)
+
+
+@pytest.mark.parametrize('external', [False, True], ids=['rerun', 'external-term'])
+def test_a_baseline_retry_waits_for_cancelled_attempt_cleanup(world, monkeypatch, external):
+    tmp, fake, wt, env = world
+    checks = tmp / 'checks.json'
+    started = fake / 'baseline-started'
+    checks.write_text(json.dumps({'full': {
+        'cmd': 'if mkdir "$FAKE_DIR/baseline-started" 2>/dev/null; then exec sleep 30; fi; sh ./suite.sh',
+        'report': 'report.xml', 'format': 'junit', 'timeout': 20, 'parallel_heavy': True}}))
+    run = _start(world, None, '--checks', str(checks))
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    monkeypatch.setattr(sup, 'CACHE', tmp / 'cache')
+    for name in ('CPIPE_HEAVY_HELD', 'CPIPE_HEAVY_PARALLEL_HELD', 'CPIPE_HEAVY_GROUP_OWNER'):
+        monkeypatch.delenv(name, raising=False)
+    for name in ('FAKE_DIR', 'CPIPE_HEAVY_LOCK'):
+        monkeypatch.setenv(name, env[name])
+    monkeypatch.setenv('CPIPE_HANG_SECONDS', '0')
+    supervisor = sup.Run(run)
+    supervisor.r['state'] = 'needs_input'  # Drive real ticks without starting a builder or head check.
+    cleanup_log = run / 'logs' / 'full-base-cleanup.check.txt'
+    try:
+        with open(env['CPIPE_HEAVY_LOCK'], 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)  # Let the parallel suite start, but block its exclusive cleanup.
+            supervisor.step()
+            assert _wait(started.is_dir, 10)
+            pid = supervisor.r['procs']['baseline']['pid']
+            if external:
+                os.killpg(pid, signal.SIGTERM)
+            else:
+                supervisor.rerun('baseline')
+            assert _wait(cleanup_log.exists, 10), 'cancelled baseline never queued cleanup'
+            supervisor.step()
+            assert supervisor.r['procs']['baseline']['pid'] == pid, 'retry started before old cleanup finished'
+        assert _wait(lambda: not supervisor.running('baseline'), 15)
+        assert cleanup_log.read_text().endswith('exit 0\n')
+        assert _git(wt, 'worktree', 'list', '--porcelain').count('worktree ') == 1
+
+        supervisor.step()
+        assert supervisor.r['procs']['baseline']['pid'] != pid
+        assert any(e['kind'] == 'lost' and e['name'] == 'baseline' for e in _events(run)) is external
+        assert _wait(lambda: not supervisor.running('baseline'), 10)
+        supervisor.reap()
+        assert supervisor.r['baseline']['state'] == 'done'
+        assert json.loads((run / 'results' / 'full.base.json').read_text())['kind'] == 'tests'
+    finally:
+        if not _wait(lambda: not supervisor.running('baseline'), 10):
+            supervisor.kill('baseline')
+            _wait(lambda: not supervisor.running('baseline'), 10)

@@ -126,11 +126,13 @@ run. Deliveries of one run from the same base commit share one baseline and its 
 A hung test (an open handle, a server that never closes) never ends its command, so its completion notification
 never comes, and nothing else may wake the run. Every command the run starts that installs, builds or tests, or runs
 a profile, in the background or not, in this chat or in a role's session, runs under
-`perl <skill dir>/bin/limit.pl [-h] <seconds> <command>`: at the limit it stops the command and everything it
+`perl <skill dir>/bin/limit.pl [-h|--parallel-heavy] <seconds> <command>`: at the limit it stops the command and everything it
 started, and exits 124. It also runs it at low priority (nice 10, and on macOS the utility QoS clamp), so the user's
-own work on the machine stays responsive. A heavy job (an install, a large test run, a build) passes `-h`: it first
-waits its turn, so heavy jobs from every run and lane on the machine go one at a time, and its time limit starts
-once its turn comes.
+own work on the machine stays responsive. A heavy job (an install, a large test run, a build) passes `-h` by
+default: it waits its turn and runs alone. Only use `--parallel-heavy` for a check that the operator has explicitly
+opted in after measuring the workload on this host. At most two opted-in jobs can overlap; neither can overlap an
+exclusive job. The time limit starts once the command gets its turn, not while it waits. Use the same heavy-lock
+path across runs on the host. The check log includes `wait_s` and `run_s` for each heavy invocation.
 
 A command with shell syntax of its own goes in as `sh -c '<command>'`. Limits: an install 15 minutes; a baseline
 check its CI time limit, else 20 minutes; a check in verify twice its time on the base, at least 5 minutes; a

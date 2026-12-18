@@ -378,7 +378,7 @@ Automated acceptance promises name their exact tests. A missing, skipped or fail
 
 - **Fast checks.** While building, only the narrow tests run. Every verify runs the tests related to the changed
   files, never the full suite, which the pull request's CI runs; build initially and again only for changed build inputs, never
-  beside another heavy job, with the runner's own parallel workers. Serial or single-worker flags are used
+  beside another heavy job by default, with the runner's own parallel workers. Serial or single-worker flags are used
   only when the project's CI uses them. Long checks run in the background with a completion notification.
 - **Same tree, same result.** Each check result carries a tree id built from the content of the files, so a
   commit does not change it; a check is not run again while the id is unchanged, and QA reuses verify's result.
@@ -389,9 +389,9 @@ Automated acceptance promises name their exact tests. A missing, skipped or fail
   was already red is never chased.
 - **Nothing hangs the run.** Every background job (installs, checks, profiles) runs under a time limit that also
   stops everything it started, so a hung test still ends and its notification still wakes the run.
-- **The machine stays usable.** Background jobs run at low priority (on macOS also clamped to utility QoS, so the
-  apps you use always win the fast cores), and installs, test runs and builds take turns across every run on the
-  machine, so two lanes never load every core at once.
+- **The machine stays usable.** Background jobs run at low priority (on macOS also clamped to utility QoS).
+  Installs, large test runs and builds run exclusively by default; independently measured checks can opt into
+  the shared heavy queue described below.
 - **Proven cause.** A bug is reproduced with a failing test during explore, so the plan is built on the cause,
   not a guess.
 - **A thin chat.** The chat resends its whole history with every reply, so with a build profile it never reads
@@ -964,6 +964,24 @@ and helper syntax load from `lifecycle.md` and `facts.md` when needed. Role foll
 read the current acceptance contract and instructions rather than starting exploration again.
 
 Checks can use `bin/check.sh` to save full logs and print a short tail while preserving the actual exit status.
+
+**Heavy-work scheduling.** Use `check.sh -h <seconds> <log> <command> ...` for an exclusive turn. After profiling
+the same check with its normal workers, operators can opt an independent, bounded check into two-job concurrency
+with `check.sh --parallel-heavy <seconds> <log> <command> ...`. Supervised runs accept the JSON boolean
+`"parallel_heavy": true` in the `full` check in `checks.json` for both base and head invocations. Leave it unset
+for builds, installs, checks that share writable state, or commands that already saturate the machine. Re-evaluate
+the opt-in when reusing a check manifest on another machine. Keep the same absolute `CPIPE_HEAVY_LOCK` across runs;
+changing it creates a separate queue. Use a regular lock file on a local filesystem. The lock's owner uses a private
+directory beside it for the two slots; if the directory or slots cannot be opened safely, the check runs exclusively.
+New wrappers block admission to shared turns while an exclusive job waits on existing shared jobs. Older wrappers
+still exclude shared jobs through the primary lock, but do not participate in admission ordering. Heavy checks must
+not detach workers from their process group or start services that outlive the check. Shared checks cannot nest heavy
+wrappers; in an exclusive check, a nested wrapper's timeout cancels the whole check. Do not mix old and new wrappers
+within a check. Concurrent baselines share completed reports, not writable worktrees, and prepare dependencies in an
+exclusive turn. The queue limits overlapping commands, not the number of lanes or CPU workers. Timing lines separate
+queue wait from run time. Compare total batch time and peak memory pressure before enabling more overlap; remove the
+opt-in to go back to exclusive runs.
+
 The checklist distinguishes code that is `implemented` from an outcome verified as `done`. A `not-verified`
 item requires a concrete machine limitation and stays visible in the final report as an exception; missing CI
 records are not reported as green. These distinctions do not remove QA or independent review.
