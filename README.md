@@ -43,7 +43,8 @@ missing, it works around the obstacle, records what it could not verify, and kee
   - [Evidence over claims](#evidence-over-claims) · [Proof by playbook](#proof-by-playbook) ·
     [Blast-radius mapping](#blast-radius-mapping)
   - [Decide, don't ask](#decide-dont-ask) · [Independent review](#independent-review) ·
-    [Durable state and recovery](#durable-state-and-recovery) · [Learning loop](#learning-loop)
+    [Supervised runs](#supervised-runs) · [Durable state and recovery](#durable-state-and-recovery) ·
+    [Learning loop](#learning-loop)
 - [Steps](#steps) · [Playbooks](#playbooks)
 - [Configuration](#configuration)
 - [The report](#the-report)
@@ -57,6 +58,14 @@ missing, it works around the obstacle, records what it could not verify, and kee
 
 - **Unattended, end to end.** The task is the last message you send. No plan approval, no stops to ask: open
   questions are decided and listed with their reasons in the report.
+- **Supervised by default.** `/cpipe <task>` sets the run up in the chat and hands it to a supervisor that runs
+  outside the gateway (launchd on macOS, systemd on Linux). It drives build, review, security and the full suite
+  to the end, survives gateway restarts and reboots, and writes back to the chat only when it needs you or is done.
+- **A coordinator for stuck runs.** When the fixed rules run out (a check that keeps vanishing, no green after three
+  rounds, a suite cut off before it compares, head and base that cannot be compared, the review cap, repeated CI
+  failures), a coordinator agent reads the whole run, reproduces what it needs and decides: fix the check setup
+  and rerun, give the builder the real cause, show the failures are the base's, re-plan, or ask you one question
+  that already carries its diagnosis.
 - **A completion loop, not a partial report.** On both the standard Hermes loop and Codex app-server, cpipe
   checks the registered run as the turn finishes. If work is still open, it queues the next turn with the gate's
   evidence; a “Done” line or a missing chat history cannot close the run. It changes approach when stuck and
@@ -163,7 +172,9 @@ In any Hermes chat, inside or near the repository:
 
 | Command | Does |
 |---|---|
-| `/cpipe <task>` | Delivers the task unattended and reports back in the same chat |
+| `/cpipe <task>` | Delivers the task as a supervised run that survives gateway restarts and reports back in the same chat |
+| `/cpipe merge\|push\|ready\|reopen\|skip <gate>\|pause\|resume\|stop\|status\|note <text>` | Your order to this chat's supervised run, carried out at once without a model |
+| `/cpipe --classic <task>` | The previous engine, run turn by turn in the chat |
 | `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to four at once, each reporting back here |
 | `/cpipe-kanban [--parallel] <task>` | One Kanban tracking card for the entire run, with separate specialist sessions under it |
 | `/cpipe-inherit <task>` | The same, with every profile inheriting this chat's model and provider for this run only |
@@ -537,6 +548,34 @@ has in the same form is **consider**, and only what the adaptation to the target
 that reads two ways (both ends, or every item between) is asked, never guessed. What a builder reports as
 remaining is sorted like a finding before it becomes another round.
 
+### Supervised runs
+
+The default engine. The chat only prepares the worktree and writes your task verbatim to the run's `task.md`,
+then starts `bin/supervisor.py`, which a service manager keeps alive (launchd, systemd, or `setsid` where neither
+exists). From there the supervisor runs the delivery on its own:
+
+- **One warm builder.** Every round resumes the same builder session, so it keeps what it learned.
+- **Independent gates.** A quick check, the reviewer and, when the change warrants it, the security reviewer run
+  against the same frozen head.
+- **The full suite once, compared with the base.** The base result is computed in its own tree (with its own
+  install when the change edits a lockfile) and cached by base commit; only a complete result is cached. A
+  failure the base already has is never the change's. A suite with no comparable result (cut off by its time
+  limit, crashed, no report) is not a verdict on the code and never goes to the builder as failures.
+- **Two stages.** All local work finishes on one head first; the PR's hosted CI is read only after that, as its
+  own stage. A new CI failure sends the builder back and the local pipeline runs again.
+- **Heavy work in turns.** Full suites take a machine-wide lock so parallel runs do not starve each other; a
+  heavy check started inside another shares its turn instead of waiting on itself.
+- **A coordinator when it is stuck.** When a fixed rule runs out, the supervisor starts a coordinator
+  (`--coordinate <profile>`, the plan profile by default) with the whole run in front of it. It decides
+  `rerun`, `builder`, `base_failure`, `replan` or `ask`; a base-failure claim is checked against the actual head
+  failures. After three decisions in a row that move nothing forward, the run asks you.
+- **Your word, executed.** Push, PR and merge happen only as you asked for this task (`--push each|end`,
+  `--draft-pr`, `--ready-when-done`, `--merge-when-done`). Later orders go through `/cpipe <verb>` or
+  `supervisor.py ctl <run dir> <verb>` and are carried out, never judged: `merge-now`, `push`, `ready`, `reopen`,
+  `when-done reopen|ready|merge`, `skip <gate>`, `pause`, `resume`, `stop`, `note <text>`.
+
+Check a run with `supervisor.py status <run dir>`; its events are in `<run dir>/logs/supervisor-events.jsonl`.
+
 ### Durable state and recovery
 
 Each run keeps an append-only **run log** at `<git-dir>/cpipe/run.md` in its worktree: one row per round, every
@@ -891,6 +930,8 @@ Details: fix/invoice-discount · a1b2c3d fix(invoices): keep the discount on edi
 | `<git-dir>/cpipe/now.md` | Your instructions, the current step, running processes, roles and skill rules; read to resume | Never |
 | `<git-dir>/cpipe/track.json` | The run's checklist (each step's Done when, your instructions, the merge conditions), each item closed with its evidence | Never |
 | `<git-dir>/cpipe/results/` | Each check's failing names on the base and the change, as JSON, for the comparison | Never |
+| `<git-common-dir>/worktrees/<name>/cpipe5/` | A supervised run: `task.md`, `run.json` (its state), `checks.json`, `results/`, `logs/` (with `supervisor-events.jsonl`) and `briefs/` | Never |
+| `~/.hermes/cpipe/cache/` | Supervised runs' base trees and cached complete base results, by base commit | — |
 | `<Hermes root>/cpipe/active/` | Which sessions are running a delivery, so their rules are pinned; removed at the report | — |
 | `<git-dir>/cpipe/logs/` | Long command output | Never |
 | `<git-dir>/cpipe/brief-<role>-<round>.md`, `<role>-reply.md` | Briefs to profiles and their long replies | Never |
@@ -952,6 +993,10 @@ cpipe/
 ├── AGENTS.md             rules for changing cpipe
 └── skills/run/
     ├── SKILL.md          small entry point, authority, scope-based routing
+    ├── supervised.md     the default: set up and start a supervised run, then relay its orders and reports
+    ├── briefs5/          briefs for a supervised run's builder, reviewers, planner and coordinator
+    ├── bin/supervisor.py the detached supervisor: rounds, gates, base comparison, CI stage, coordinator, orders
+    ├── bin/notify.py     reaches the chat from the supervisor through Hermes' notification path
     ├── lightweight.md    read-only inspection and bounded edits
     ├── delivery.md       full flow, run log, limits and guard rails
     ├── lifecycle.md      detailed waits, steering, notifications and turn-limit recovery, loaded when needed
