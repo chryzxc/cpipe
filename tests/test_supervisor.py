@@ -137,7 +137,8 @@ def world(tmp_path):
         'n=$(grep -c round server/app.js 2>/dev/null || echo 0)\n'
         'printf \'<testsuite><testcase classname="s" name="base"/>%s</testsuite>\' '
         '"$( [ "$(cat broken 2>/dev/null)" = yes ] && echo \'<testcase classname="s" name="new"><failure/></testcase>\')" '
-        '> report.xml\n')
+        '> report.xml\n'
+        '! grep -q failure report.xml\n')  # like a real runner: a failing test exits nonzero
     (wt / '.gitignore').write_text('report.xml\nbroken\n')
     _git(wt, 'add', '-A')
     _git(wt, 'commit', '-q', '-m', 'base')
@@ -681,6 +682,9 @@ def test_the_coordinator_repairs_the_check_setup_and_reruns_it(world):
     r = _state(run)
     assert r['full_ok'] == _git(world[2], 'rev-parse', 'HEAD')
     assert len(_coord_calls(world)) == 1 and r['coord_log'][0]['status'] == 'rerun'
+    # a suite with no comparable result is not a failure of the code: the builder never got sent after it
+    assert len([c for c in _lines(world[1] / 'calls.jsonl') if c['role'] == 'build']) == 1
+    assert 'produced no result that can be compared' in (run / 'briefs' / 'coordinate-1.md').read_text()
     assert not [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'ask']
 
 

@@ -961,11 +961,20 @@ class Run:
             self.r.setdefault("residual", []).append(f"base full-suite run failed (see {rec['log']})")
 
     def done_full(self, rec, code):
-        self.judge_full(rec["head"])
+        self.judge_full(rec["head"], code, rec.get("log"))
 
-    def judge_full(self, h):
+    def judge_full(self, h, code=None, log=None):
         r = self.r
         rc, cmp_, err = self.compare_full()
+        if rc != 0 and not cmp_:
+            # No comparison at all (the suite was cut off by its limit, crashed, or wrote no report): that is not a
+            # verdict on the code, so it never goes to the builder as failures. The coordinator finds out why.
+            r["full_result"] = {"head": h, "rc": rc, "err": err[:300], "exit": code}
+            limit = (self.checks() or {}).get("full", {}).get("timeout", 3600)
+            why = (f"it hit its {limit}s limit (exit 124)" if code == 124 else f"exit {code}") if code is not None else ""
+            self.stuck("full", f"The full suite on {h[:10]} produced no result that can be compared"
+                       + (f" ({why})" if why else "") + f": {err or 'no error text'}. Log: {log}")
+            return
         accepted = r.get("base_failures") or {}  # the coordinator reproduced these on the base
         known = sorted({n for v in cmp_.values() for n in v} & set(accepted))
         cmp_ = {k: [n for n in v if n not in accepted] for k, v in cmp_.items()}
