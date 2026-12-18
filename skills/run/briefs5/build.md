@@ -18,7 +18,8 @@ ${task}
    "lockfiles": ["<lockfile>"], "deps": ["<node_modules dir for that lockfile>"], "install": {"cmd": "<install>",
    "cwd": "<dir>"}, "runtime": "node -v", "security_paths": "<optional regex of authz/data paths>"}`.
    `{files}` is replaced by the changed files' paths (relative to the worktree); `cd` inside a command when the
-   project root differs. Leave `full` out only when the project has no test suite.
+   project root differs. Leave `full` out only when the project has no test suite. Do not enable
+   `full.parallel_heavy` unless the operator explicitly opted this suite in on this host.
 3. When this run includes a pull request (see Publishing below), write its title to `${pr_title}` (Conventional
    Commits style) and the body to `${pr_body}` before your first commit, and update both whenever the change
    grows. Christian's own PR-writing skill decides the text: find it among the installed skills (for example

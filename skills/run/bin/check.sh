@@ -1,11 +1,11 @@
 . "$(dirname "$0")/preview.sh" || exit 2
-# sh check.sh [-h] <seconds> <log> <command> [<arguments>]: run one check under the time limit (`limit.pl`), its whole
+# sh check.sh [-h|--parallel-heavy] <seconds> <log> <command> [<arguments>]: run one check under `limit.pl`, its whole
 # output and an `exit <code>` line in <log>, then print the log's end. It exits with the check's own status, so no
 # pipe (`| tail`, `| grep`) stands between the check and the code that says whether it passed.
 heavy=
-[ "$1" = -h ] && { heavy=-h; shift; }
+case "$1" in -h|--parallel-heavy) heavy=$1; shift ;; esac
 if [ $# -lt 3 ]; then
-  echo "usage: check.sh [-h] <seconds> <log> <command> [<arguments>]" >&2
+  echo "usage: check.sh [-h|--parallel-heavy] <seconds> <log> <command> [<arguments>]" >&2
   exit 2
 fi
 seconds=$1 log=$2; shift 2

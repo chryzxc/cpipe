@@ -67,10 +67,10 @@ Start with tests for the change. Run each local check where it proves something 
   workers. Never add serial or single-worker flags (`--runInBand`, a single thread or fork, `--workers=1`) unless
   the project's CI uses them. A parallel option the project already has (such as `pytest -n auto` with
   pytest-xdist installed) is used; one it does not have is never installed.
-- **One heavy job at a time.** A large test run and the build each use every core: run them one after the other,
-  never together or beside another suite, or both slow down and tests time out. Each takes its turn with `-h`
-  (`steps/setup.md`, Time limit), which also holds it while another run's heavy job runs. Lint, typecheck and
-  format checks can run alongside.
+- **Exclusive heavy jobs by default.** A large test run and the build may use every core. Each takes its turn
+  with `-h` (`steps/setup.md`, Time limit). Only use `--parallel-heavy` for independent checks the operator has
+  explicitly opted in after measuring on this host. Keep the same runner, check selection and proof. Lint,
+  typecheck and format checks can run alongside when they are light.
 - **In the background.** The related tests and the build run in the background with their output in a file
   (`logs/verify-<check>.txt`) and a completion notification, under the time limit (`steps/setup.md`, Time
   limit): `sh <skill dir>/bin/check.sh -h <seconds> <run dir>/logs/verify-<check>.txt <command>`, twice the check's time on
