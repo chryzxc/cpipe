@@ -2559,7 +2559,7 @@ def _batch_gate(batch):
     return "WAIT: lanes " + ", ".join(live)
 
 
-def lanes(batch, at_once=8, report_of=None, record=True, compact=False):
+def lanes(batch, at_once=8, report_of=None, record=True, compact=False, render_context=None):
     """Each lane of a --parallel batch with its state, then what to do: START, RESUME, WAIT or DONE. A START or
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
     record=False only reads (the batch's gate)."""
@@ -2567,7 +2567,7 @@ def lanes(batch, at_once=8, report_of=None, record=True, compact=False):
     rows, todo, running, queued, now, needed, stalled = [], [], 0, [], time.time(), set(), []
     limit = _delegation_key("max_concurrent_children")
     at_once = min(at_once, max(1, int(limit)) if limit.isdecimal() else 10)
-    pending_stalls, counts = {}, {}
+    pending_stalls, counts, workers = {}, {}, {}
     issues = {}  # issue number -> lane, from each brief's first line ("# 74 Feat: ...")
     titles, labels = {}, {}
     for lane in sorted(batch.iterdir(), key=lambda p: (len(p.name), p.name)):
@@ -2615,6 +2615,7 @@ def lanes(batch, at_once=8, report_of=None, record=True, compact=False):
             state = f"taken over in its chat · {_now_step(lane)}"
             running += 1
         elif s and s["running"]:  # with its time and rounds, so a progress answer has the figures (parallel.md)
+            workers[lane.name] = sid
             elapsed = max(0, int(now - s["started"]) // 60)
             state = "running" if compact and lane.name != report_of else (
                 f"running · {_now_step(lane)} · {elapsed} min" + _lane_rounds(lane))
@@ -2683,7 +2684,8 @@ def lanes(batch, at_once=8, report_of=None, record=True, compact=False):
     if not todo:
         todo = ["WAIT"] if running or queued or stalled or deferred else ["DONE"]
     # Each lane that needs the user is asked now, in this reply, not when the other lanes finish (parallel.md).
-    out = ([note] if note else []) + rows + [f"ASK {q}" for q in stalled] + todo
+    asks = render_context(stalled, workers) if render_context else [f"ASK {q}" for q in stalled]
+    out = ([note] if note else []) + rows + asks + todo
     if requested_report:
         out += ["", f"Report of {report_of}:", requested_report]
     return "\n".join(out)

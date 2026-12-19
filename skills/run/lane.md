@@ -11,6 +11,20 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
   `active <run dir>`: the dispatcher reads this session and the current step from them, and the run's rules stay
   pinned in this session. A lane folder that already has a `run` (the lane was started again), or a brief that
   names a run folder: write it there, run `active <run dir>` first, then continue that run (`continue.md`).
+- **Context budget.** In the same command as a step boundary or recovery, run
+  `python <skill dir>/bin/lean.py meter <step>`; keep its `mark` with the step in `now.md`. At the next
+  boundary measure the old step with `--since <mark>` before starting the new one. Record its delta
+  (calls / uncached input plus output) once in `run.md`. No separate monitoring turns. Missing counters
+  or a reset mean unknown, not zero; existing cost tracking remains authoritative. `PRESSURE` (50 calls
+  or 100000 tokens per window) is a soft budget. Save HEAD/base, open criterion, changed evidence, live
+  job handles, blockers and next check in the checkpoint. Narrow to that criterion; on no progress change
+  strategy per recovery.md. At normal worker exit return only that handoff or the required final report.
+  Never stop for budget, clone a live owner, skip gates or start another review on unchanged evidence.
+- **Read once.** Reuse visible instructions. For potentially changed text use
+  `python <skill dir>/bin/lean.py read <file> --lines <first>:<last>` (omit lines for a short whole file).
+  Pass `--seen <key>` from that slice on recheck only while its contents are still visible. `unchanged`
+  means reuse the slice, not that any check passed. After context loss omit the key. Keep large output
+  on disk and return the failing lines and evidence path only. Reuse the configured role profiles.
 - **Keep handoffs small.** On resume read the checkpoint, new inbox entries and open criterion first.
   Reuse verified evidence only for the same revision, inputs and scope. Send file references and the
   failing assertion instead of full logs. Before another build check `rounds`: apply `recovery.md`'s

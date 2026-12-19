@@ -11,6 +11,21 @@ A delivery this chat was already running when parallel is asked (the user asks f
 for parallel mid-run) becomes a lane too: its brief names its run folder, and the lane continues that run. From
 then on this chat registers the batch, not the run, and never touches that run's worktree or role steps again.
 
+## Lean dispatch
+
+Use `python <skill dir>/bin/lean.py batch <batch dir>` for compact status (read-only). Add `--record`
+only once per actual refill after reconciling owners. Pass the same `--at-once` limit. The `seen` key covers
+only the set of ASK lines: pass `--seen <key>` after handling them while their details remain in context.
+`ASK unchanged` keeps those blockers open; never ask again just because another worker finished. Omit the
+key after context loss or to inspect them. Actions and pressure notices always print. Use the original
+`lanes` command for detailed status and reports; always add `--read-only` unless actually dispatching.
+
+One status snapshot per group of completions. Keep only lane IDs, outstanding decisions, evidence paths and
+live ownership in the dispatcher; never reload unchanged briefs, skill bundles or finished logs. For each
+`PRESSURE` lane (current worker session ≥50 calls or ≥100000 uncached input plus output tokens), check the
+last checkpoint once, not every wake. On a stalled strategy steer once to the lane's context budget below
+(`lane.md`); on real progress leave it alone. No pressure notice authorizes a restart or waives a gate.
+
 ## In this chat
 
 1. **Batch.** In board mode with an explicit card ID, resolve that card first (`kanban.md`). Split the task
@@ -41,7 +56,7 @@ then on this chat registers the batch, not the run, and never touches that run's
    - For a board-tracked batch: give the exact `Board:` and `Tracking card:` from the parent checkpoint.
      The lane uses direct profile sessions and never writes the board. Keep that binding on restart or resume.
    - The other lanes: `Lane <n> of <total>; others: <their issues>`.
-3. **Start.** `lanes <batch dir> --compact` prints counts and what to do (`START <n>`), and a ⚠️ line first when the
+3. **Start.** `python <skill dir>/bin/lean.py batch <batch dir> --record` prints counts and what to do (`START <n>`), and a ⚠️ line first when the
    lanes would not run on this chat's model: post that line as it is. Start each lane with its own
    `delegate_task` call, all in one reply, one task each, so each lane's result comes back on its own. The goal's
    first line names the lane wherever Hermes lists it (its title, the sub-agent's row): `Lane <n> · <the issue in
@@ -57,13 +72,14 @@ then on this chat registers the batch, not the run, and never touches that run's
 4. **Wait.** End the turn with `⏳ <running> lanes running, <queued> queued · each reports here · resumes on its
    own`. A lane's result starts the next turn.
 
-**A lane's result.** Run `lanes <batch dir> --compact --report <n>`: counts, the changed lane, what to do, and the lane's report
+**A lane's result.** Use lean dispatch above for interim results. For a final report not already delivered,
+run `lanes <batch dir> --compact --read-only --report <n>`: counts, the changed lane, and the lane's report
 (its run's `report.md`). Post that report, else the lane's final reply as Hermes returned it, under
 `Lane <n> · <issue>`. A lane `taken over in its chat` is the user's: never start it again. Then act on each
-verdict in the same reply: `START <n>` and `RESUME <n>` start that lane as in Start (a resumed lane finds its
+recorded refill verdict in the same reply: `START <n>` and `RESUME <n>` start that lane as in Start (a resumed lane finds its
 run and goes on where it was: the turn limit, the time limit, a crash); `RESUME <n> after <s>` (a lane that
 stopped within minutes) starts `sleep <s>` in the background with a completion notification, whose
-notification runs `lanes` again; `WAIT` ends the turn on the wait line. Run `lanes <batch dir>` again before
+notification runs `lanes` again; `WAIT` ends the turn on the wait line. Refresh lean status before
 acting when the result is not the newest thing in the chat. `DONE` writes the summary.
 
 **Stalled.** A stopped lane is resumed only for what changed: its last run left evidence (a commit, an edited
@@ -109,7 +125,7 @@ restart its run in a chat of their own): stop the lane (`delegate_task` with act
 action `stop`) and any role step it left running (`pkill -f <its run dir>/logs/`); the chat that registers its
 run takes the lane over. Then end the turn on the wait line.
 
-**Continue** (or a restart): `active <batch dir>`, recover the tracking card in board mode, then `lanes <batch dir>` and act on its verdicts. Hermes stops
+**Continue** (or a restart): `active <batch dir>`, recover the tracking card in board mode, then use lean dispatch above. Hermes stops
 every lane with this chat (`/stop`, `/new`, the app closing): each shows as stopped and is resumed, so a result
 that never came loses nothing.
 

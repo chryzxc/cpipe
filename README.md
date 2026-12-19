@@ -269,6 +269,12 @@ request, run one after another and reported together. The role sessions carry ov
 next, so the codebase is explored once per run. When you ask for parallel, each issue runs in a lane of its own
 (In parallel). Issues ship together only when one cannot work without the other.
 
+Parallel dispatch uses `skills/run/bin/lean.py batch <batch>` (read-only by default). Its optional `--seen`
+receipt summarizes previously handled, unchanged questions without hiding new ones. `read` provides
+content receipts for text slices. `meter <step>` and `meter <step> --since <mark>` report session counters
+and deltas when available. These are advisory, not billing totals: cached reads are separate, specialist
+sessions are not included, and missing counters do not block work. No model or profile settings change.
+
 ## Core concepts
 
 ### Graph engineering
