@@ -97,6 +97,21 @@ def test_batch_omits_only_acknowledged_questions(tmp_path):
     assert (tmp_path / "2/started").exists()
 
 
+def test_batch_selective_dispatch(tmp_path):
+    for name in "123":
+        lane = tmp_path / name
+        lane.mkdir()
+        (lane / "brief.md").write_text(f"# Issue #{name}")
+    args = ("batch", tmp_path, "--dispatch", "3")
+    for flags in ([], ["--record", "--dispatch", "3"]):
+        result = subprocess.run([sys.executable, BIN, *args, *flags], capture_output=True,
+                                env=dict(os.environ, HERMES_HOME=str(tmp_path)))
+        assert result.returncode == 2 and not list(tmp_path.glob("*/started"))
+    result = cli(tmp_path, *args, "--record", "--dispatch", "2")
+    assert result.splitlines()[-2:] == ["START 3", "START 2"]
+    assert {p.parent.name for p in tmp_path.glob("*/started")} == {"2", "3"}
+
+
 def test_refill_respects_saved_limit_and_bypasses_cooling_lane(tmp_path):
     import time
     for n in "123":

@@ -94,7 +94,8 @@ def batch(args):
 
     if args.at_once is not None and args.at_once < 1:
         raise ValueError("expected positive concurrency")
-    text = cpipe.lanes(args.path, args.at_once, record=args.record, compact=True, render_context=context)
+    text = cpipe.lanes(args.path, args.at_once, record=args.record, compact=True,
+                       render_context=context, dispatch=args.dispatch)
     return f"seen {key}\n{text}"
 
 
@@ -121,6 +122,8 @@ def main():
     lanes.add_argument("path", type=Path)
     lanes.add_argument("--seen")
     lanes.add_argument("--record", action="store_true")
+    lanes.add_argument("--dispatch", action="append", metavar="LANE",
+                       help="with --record, acknowledge only this lane (repeat for more)")
     lanes.add_argument("--at-once", type=int)
     lanes.set_defaults(run=batch)
     args = parser.parse_args()

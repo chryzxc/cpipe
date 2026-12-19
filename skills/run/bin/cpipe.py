@@ -29,12 +29,13 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py preview <log>
   python3 cpipe.py reply <role log>
   python3 cpipe.py compacted <profile> <role log>
-  python3 cpipe.py lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only]
+  python3 cpipe.py lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only | --dispatch <lane> ...]
   python3 cpipe.py cost <run dir> <worktree> [--start [--reopen] | --final]
   python3 cpipe.py port <source commit or from..to> <base> [--repo <source repository>]
 """
 
 from collections import Counter
+from contextlib import contextmanager
 import shutil
 import hashlib
 import importlib.util
@@ -1189,12 +1190,15 @@ def _usage_snapshot(path, tree):
 
 
 def _write_json_atomic(path, data, *, replace=True):
+    _write_atomic(path, (json.dumps(data, sort_keys=True) + "\n").encode(), replace=replace)
+
+
+def _write_atomic(path, data, *, replace=True):
     import tempfile
     fd, temp = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w") as out:
-            json.dump(data, out, sort_keys=True)
-            out.write("\n")
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
         if replace:
             os.replace(temp, path)
         else:
@@ -1451,12 +1455,14 @@ def active(run_dir, done=False, *, session_id=None, hold=None, resume=None):
     for lane in (hermes_root() / "cpipe" / "lanes").glob("*/*/run"):
         if lane.read_text().strip() not in (run_dir, run):
             continue
-        own = _session(_read(lane.parent / "session"))
-        if chat and own and own["running"] and not own["chat"]:
-            continue  # its sub-agent still runs it
-        # The dispatcher reads the lane's state from this session (lanes()); a chat that picked a stopped lane's
-        # run up takes the lane over, and the dispatcher leaves it to that chat.
-        (lane.parent / "session").write_text(sid + "\n")
+        with _batch_lock(lane.parent.parent):
+            if lane.parent.is_symlink() or _read(lane) not in (run_dir, run):
+                continue
+            marker = lane.parent / "session"
+            own = _session(_read(marker))
+            if own and own["running"] and own["id"] != sid:
+                continue  # only a stopped lane can change hands
+            _write_atomic(marker, (sid + "\n").encode())
         if chat:
             out += f"\nlane {lane.parent}: taken over by this chat; the dispatcher posts this run's report.md"
     if (chat or not me) and (line := _project(run_dir, sid)):
@@ -2559,13 +2565,87 @@ def _batch_gate(batch):
     return "WAIT: lanes " + ", ".join(live)
 
 
-def lanes(batch, at_once=None, report_of=None, record=True, compact=False, render_context=None):
+def _ended_continuation(lane, started):
+    # Continuing a delegate updates ended_at in place, without a new start or goal.
+    try:
+        sid, end, reservation = _read(lane / "resume-from").split()
+        if float(reservation) != started or not float(end) < started or sid != _read(lane / "last-session"):
+            return None
+    except ValueError:
+        return None
+    owner = _session(sid)
+    if owner and owner["id"] == sid and not owner["chat"] and (owner["ended"] or 0) > started:
+        return owner
+    return None
+
+
+def _record_markers(changes, registrations, selective):
+    """Journal selective writes, including failures raised after replacement."""
+    import stat
+    undo = {}
+    try:
+        for path, value in changes.items():
+            if path.name == "session" and _read(path) != registrations[path.parent]:
+                raise OSError(f"registration changed during dispatch: {path}")
+            if selective:
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    undo[path] = None
+                else:
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise OSError(f"expected a private regular marker: {path}")
+                    undo[path] = (info, path.read_bytes())
+            if value is None:
+                path.unlink(missing_ok=True)
+            else:
+                _write_atomic(path, value.encode())
+    except OSError as error:
+        failures = []
+        for path, saved in reversed(undo.items()):
+            try:
+                if saved is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    info, data = saved
+                    _write_atomic(path, data)
+                    path.chmod(stat.S_IMODE(info.st_mode))
+                    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            except OSError as failure:
+                failures.append(f"{path}: {failure}")
+        if failures:
+            raise OSError(f"{error}; rollback failed: {'; '.join(failures)}") from error
+        raise
+
+
+def lanes(batch, at_once=None, report_of=None, record=True, compact=False, render_context=None, dispatch=None):
     """Each lane of a --parallel batch with its state, then what to do: START, RESUME, WAIT or DONE. A START or
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
-    record=False only reads (the batch's gate)."""
+    record=False only reads (the batch's gate). dispatch acknowledges only the named lanes."""
     batch = Path(batch)
+    args = (batch, at_once, report_of, record, compact, render_context, dispatch)
+    if not record:
+        return _lanes(*args)
+    with _batch_lock(batch):
+        return _lanes(*args)
+
+
+@contextmanager
+def _batch_lock(batch):
+    # Serialize registration with the eligibility scan and marker transaction.
+    import fcntl
+    fd = os.open(batch, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch):
     rows, todo, running, queued, now, needed, stalled = [], [], 0, [], time.time(), set(), []
     capacity = batch / "at-once"
+    requested_limit = at_once
     if at_once is None:
         try:
             saved = _read(capacity)
@@ -2575,11 +2655,9 @@ def lanes(batch, at_once=None, report_of=None, record=True, compact=False, rende
         at_once = at_once or 8
     elif at_once < 1:
         raise ValueError("expected positive concurrency")
-    elif record:
-        _write_json_atomic(capacity, at_once)
     limit = _delegation_key("max_concurrent_children")
     at_once = min(at_once, max(1, int(limit)) if limit.isdecimal() else 10)
-    pending_stalls, counts, workers = {}, {}, {}
+    pending_stalls, previous_sessions, counts, workers = {}, {}, {}, {}
     issues = {}  # issue number -> lane, from each brief's first line ("# 74 Feat: ...")
     titles, labels = {}, {}
     for lane in sorted(batch.iterdir(), key=lambda p: (len(p.name), p.name)):
@@ -2591,9 +2669,10 @@ def lanes(batch, at_once=None, report_of=None, record=True, compact=False, rende
             issues.setdefault(m[1], lane.name)
             labels[lane] = m[1]
     requested_report = ""
+    registrations, recovered = {}, {}
     for lane, issue in titles.items():
         label = labels.get(lane, issue.split(" ", 1)[0])
-        sid = _read(lane / "session")
+        sid = registrations[lane] = _read(lane / "session")
         started = float(_read(lane / "started") or 0) or None
         if started is None:  # started by hand, outside `lanes`: its session or run file says when
             marks = [f.stat().st_mtime for f in (lane / "session", lane / "run") if f.exists()]
@@ -2611,12 +2690,24 @@ def lanes(batch, at_once=None, report_of=None, record=True, compact=False, rende
             else:
                 since = max(started - 60, s["started"]) if s else started - 60
                 candidate = _lane_session(f"{batch.name}/{lane.name}", since, live_only=bool(sid))
+                # The goal lookback can recover live owners, but its ended fallback must
+                # belong to this attempt. Keep subsecond precision for fast retries.
+                if candidate and not candidate["running"]:
+                    last = _read(lane / "last-session")
+                    if candidate["id"] == last or candidate["started"] < started:
+                        candidate = None
+                if not candidate and not sid:
+                    candidate = _ended_continuation(lane, started)
                 if candidate:
                     sid, s = candidate["id"], candidate
-            if sid and record and sid != _read(lane / "session"):
-                (lane / "session").write_text(sid + "\n")
+            if sid and record and dispatch is None and sid != registrations[lane]:
+                if lane.is_symlink():
+                    raise OSError(f"cannot register through a lane symlink: {lane}")
+                recovered[lane / "session"] = sid + "\n"
         if s:
             sid = s["id"]
+        if sid:
+            previous_sessions[lane.name] = (sid, s["ended"] if s else None)
         ended = s["ended"] if s else None
         waits = [n for n in re.findall(r"\d+", _read(lane / "waits-on") or "") if n in issues and issues[n] != lane.name]
         if text := _lane_report(lane, sid):
@@ -2659,7 +2750,8 @@ def lanes(batch, at_once=None, report_of=None, record=True, compact=False, rende
                 inbox.exists() and inbox.stat().st_mtime > (ended or started or 0))
             stalls = 0 if fresh else int(_read(lane / "stalls") or 0)
             if stalls >= STALL_AT:
-                why = _last_reply(sid) or "no reply"
+                # History can explain a stall, never establish ownership or validate a report.
+                why = _last_reply(sid or _read(lane / "last-session")) or "no reply"
                 state = f"⛔ stalled · {stalls + 1} runs, no new evidence · {why}"
                 stalled.append(f"lane {lane.name} (#{label}): {why}")
             else:
@@ -2679,19 +2771,44 @@ def lanes(batch, at_once=None, report_of=None, record=True, compact=False, rende
     # Prerequisites first; never charge a retry or reserve a slot for deferred work.
     todo.extend(f"START {name}" for name in queued)
     todo.sort(key=lambda action: (" after " in action, action.split()[1] not in needed))
-    deferred = len(todo) > max(0, at_once - running)
-    todo = todo[:max(0, at_once - running)]
-    for verdict in todo:
-        name = verdict.split()[1]
-        if record and " after " not in verdict:
+    slots = max(0, at_once - running)
+    deferred = len(todo) > slots
+    if dispatch is not None:
+        if not record or not dispatch or isinstance(dispatch, str) or len(set(dispatch)) != len(dispatch):
+            raise ValueError("dispatch requires recording and distinct lane names")
+        # Ranking may have changed since preview. Check eligibility before truncating.
+        eligible = {action.partition(" ")[2]: action for action in todo if " after " not in action}
+        for name in dispatch:
+            if name not in eligible or name.split() != [name]:
+                raise ValueError(f"lane {name!r} is not eligible for dispatch")
+        if len(dispatch) > slots:
+            raise ValueError(f"only {slots} dispatch slots available")
+        todo = [eligible[name] for name in dispatch]
+    else:
+        todo = todo[:slots]
+    if record:
+        changes: dict[Path, str | None] = {capacity: f"{requested_limit}\n"} if requested_limit is not None else {}
+        for verdict in todo:
+            if " after " in verdict:
+                continue
+            name = verdict.split()[1]
+            lane = batch / name
+            if lane.is_symlink():
+                raise OSError(f"cannot dispatch through a lane symlink: {lane}")
             if name in pending_stalls:
-                marker = batch / name / "stalls"
-                if pending_stalls[name]:
-                    marker.write_text(f"{pending_stalls[name]}\n")
-                else:
-                    marker.unlink(missing_ok=True)
-            (batch / name / "started").write_text(f"{now:.0f}\n")
-            (batch / name / "session").unlink(missing_ok=True)
+                stalls = pending_stalls[name]
+                changes[lane / "stalls"] = f"{stalls}\n" if stalls else None
+            changes[lane / "started"] = f"{now}\n"
+            if name in previous_sessions:
+                previous, end = previous_sessions[name]
+                changes[lane / "last-session"] = previous + "\n"
+                if end is not None and end < now:
+                    changes[lane / "resume-from"] = f"{previous} {end} {now}\n"
+            changes[lane / "session"] = None
+        for lane, registered in registrations.items():
+            if _read(lane / "session") != registered:
+                raise ValueError(f"lane {lane.name} registration changed during dispatch")
+        _record_markers(recovered | changes, registrations, selective=dispatch is not None)
     note = delegation_note() if any(" after " not in t for t in todo) else ""
     if not todo:
         todo = ["WAIT"] if running or queued or stalled or deferred else ["DONE"]
@@ -2847,8 +2964,8 @@ ARGS = {
     "cost": (2, 2, {"--start": False, "--reopen": False, "--final": False},
              "cost <run dir> <worktree> [--start [--reopen] | --final]"),
     "port": (2, 2, {"--repo": True}, "port <source commit or from..to> <base> [--repo <source repository>]"),
-    "lanes": (1, 1, {"--at-once": True, "--report": True, "--read-only": False, "--compact": False},
-              "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only] [--compact]"),
+    "lanes": (1, 1, {"--at-once": True, "--report": True, "--dispatch": True, "--read-only": False, "--compact": False},
+              "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only | --dispatch <lane> ...] [--compact]"),
 }
 # Commands whose first argument is a run or batch directory that must already exist.
 NEEDS_DIR = {"compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
@@ -3046,9 +3163,19 @@ def main(argv):
         record = "--read-only" not in args
         compact = "--compact" in args
         args = [a for a in args if a not in ("--read-only", "--compact")]
-        opt = dict(zip(args[1::2], args[2::2]))
+        if args[0].startswith("--"):
+            print("lanes: expected batch directory first", file=sys.stderr)
+            return 2
+        pairs = list(zip(args[1::2], args[2::2]))
+        dispatch = [value for flag, value in pairs if flag == "--dispatch"]
+        opt = dict(pairs)
         limit = int(opt["--at-once"]) if "--at-once" in opt else None
-        print(lanes(args[0], limit, opt.get("--report"), record=record, compact=compact))
+        try:
+            print(lanes(args[0], limit, opt.get("--report"), record=record, compact=compact,
+                        dispatch=dispatch or None))
+        except (OSError, ValueError) as error:
+            print(f"lanes: {error}", file=sys.stderr)
+            return 2
     else:
         raise SystemExit(__doc__)
 

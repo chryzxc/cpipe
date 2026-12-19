@@ -14,19 +14,21 @@ then on this chat registers the batch, not the run, and never touches that run's
 ## Lean dispatch
 
 On **every** completion wake (including a handoff or process result), reconcile the group once, then
-refill before returning a wait or asking a question. A live sibling or one continuation is not a full
-pool. Check ownership, dependencies, holds and actual capacity; count unregistered workers too. Use one
-recording snapshot only for work you can dispatch; launch all eligible actions in that turn. Do not
-record skipped or held lanes. Explicit recorded limits persist for subsequent snapshots and gate checks.
-Cooling retries yield to ready work. Handle every outstanding ASK separately, even on a mixed FIX.
+refill before returning a wait or asking a question. Match live delegates (even unregistered ones) by goal
+and exact lane path against saved sessions and run chats. Count them against capacity. Finish active work
+and unblock its prerequisites before opening new work; cooling retries yield to ready work. Record only
+eligible lanes you can launch now, once per refill, and launch them together. Never record skipped or held
+lanes. Explicit recorded limits persist. Handle each ASK separately, even on a mixed FIX.
 When only blockers remain, do not poll. For an existing worker with its checkpoint still visible, prefer
 continuing that same finished delegate with only new evidence and the lane brief path over cold startup.
 Do not end a worker for routine intermediate checks it can finish within its turn; retain notifications
 for long checks. Before diagnosing missing credentials, test the configured helper against the exact
 remote noninteractively; an absent environment variable alone is not an authentication failure.
 
-Use `python <skill dir>/bin/lean.py batch <batch dir>` for compact status (read-only). Add `--record`
-only once per actual refill after reconciling owners. Pass the same `--at-once` limit. The `seen` key covers
+Use `python <skill dir>/bin/lean.py batch <batch dir>` for compact status (read-only). After reconciling
+owners, add `--record` and one `--dispatch <n>` per selected lane, e.g. `--record --dispatch 2 --dispatch 5`.
+Never use bare `--record` here: legacy bulk mode stamps every suggested start. On rejection, refresh the
+preview and reconcile before launching. Pass the same `--at-once` limit. The `seen` key covers
 only the set of ASK lines: pass `--seen <key>` after handling them while their details remain in context.
 `ASK unchanged` keeps those blockers open; never ask again just because another worker finished. Omit the
 key after context loss or to inspect them. Actions and pressure notices always print. Use the original
@@ -68,7 +70,7 @@ last checkpoint once, not every wake. On a stalled strategy steer once to the la
    - For a board-tracked batch: give the exact `Board:` and `Tracking card:` from the parent checkpoint.
      The lane uses direct profile sessions and never writes the board. Keep that binding on restart or resume.
    - The other lanes: `Lane <n> of <total>; others: <their issues>`.
-3. **Start.** `python <skill dir>/bin/lean.py batch <batch dir> --record` prints counts and what to do (`START <n>`), and a ⚠️ line first when the
+3. **Start.** Preview, then record selected lanes as above. `python <skill dir>/bin/lean.py batch <batch dir> --record --dispatch <n>` prints counts and what to do (`START <n>`), and a ⚠️ line first when the
    lanes would not run on this chat's model: post that line as it is. Start each lane with its own
    `delegate_task` call, all in one reply, one task each, so each lane's result comes back on its own. The goal's
    first line names the lane wherever Hermes lists it (its title, the sub-agent's row): `Lane <n> · <the issue in
@@ -94,18 +96,20 @@ stopped within minutes) starts `sleep <s>` in the background with a completion n
 notification runs `lanes` again; `WAIT` ends the turn on the wait line. Refresh lean status before
 acting when the result is not the newest thing in the chat. `DONE` writes the summary.
 
-**Stalled.** A stopped lane is resumed only for what changed: its last run left evidence (a commit, an edited
-file, a checklist change, a check result, a report) or it has new input in `inbox.md`. One run without either
-gets one more try; after that `lanes` shows it `⛔ stalled` with the line its last reply stopped on, and stops
-resuming it. Every `ASK lane <n> …` line (stalled, or a lane's own ❓ question) goes to the user in this same
-turn, even while other lanes run, with the clarify tool (one question per lane, up to five in one call, each
-naming what the lane needs, your recommended choice first), after reading that lane's last reply and `now.md`
-for the cause. A ❓ line in the reply alone notifies no one: write the answers to the lanes' `inbox.md` and go
-on; only a call that comes back unanswered ends the turn on those ❓ lines. Never hide one in a status line.
-An approval a lane cannot get (`lane.md`, Approvals) is asked the same way when the lane's report names it. A blocker you
-can clear yourself (a path, a dependency another lane owns, a wrong assumption) is not a question: write the
-fix to its `inbox.md`, and `lanes` resumes it. The answer goes to `inbox.md` too. `lanes … --read-only`
-prints without recording.
+**Reconcile before retrying.** Read the affected lane's last reply, checkpoint and inbox, not just the count.
+
+- **HELD** means leave it out of dispatch, not a question. Honor the reason until explicitly released.
+- **Pending user input:** ask the actual unresolved question or approval once with clarify (one per lane,
+  up to five together, recommendation first). Append the answer to `inbox.md`; keep independent work moving.
+- **No reply** is not a user question. `ASK lane …: no reply` flags a possible phantom start,
+  not permission to restart. After startup grace, the dispatcher or operator must confirm no owner was ever
+  admitted: check delegate goals for the exact lane path, including pending and finished delegates, and rule
+  out any session, run, chat, report, real question or hold. Missing visibility is not proof. Only then append
+  the verified admission failure and corrected launch condition to `inbox.md` as dispatcher evidence. Read it
+  back, refresh read-only status and recheck owners before one eligible dispatch. Verify admission afterward.
+  Never reset markers, touch the inbox to force a retry, or repeat this recovery on unchanged evidence.
+- **Genuine stall:** preserve the retry limit (one extra try without progress). Diagnose the checkpoint;
+  append a verified fix or new input, not a generic resume. Escalate only a decision the user must make.
 
 **Depends on.** A lane that cannot finish until another lane of the batch delivers (it needs that lane's
 code, schema or job) does the independent part, then writes that issue's number to `<lane dir>/waits-on` and
@@ -126,10 +130,10 @@ post a progress update. Only the parent closes the tracking card.
 **A message from the user.** Steering for one lane (it names its issue or number) is appended to that lane's
 `inbox.md` (`printf '%s\n' '<the message>' >> <file>`, never a rewrite of a file this chat has not read), for
 every lane to every `inbox.md` and to the queued lanes' `brief.md`; add it to the batch's `now.md` too. The
-user's answer to a lane's ❓ question goes to its `inbox.md` the same way, then `lanes` starts it again. A
-question about progress is answered from `lanes <batch dir>` with its figures (the step, the minutes, the plans
-and builds) and the time left, never "I can't confirm". **Monitor.** Each reply this chat posts runs `lanes`
-first. A lane it marks `⚠️ looping` gets, once, a line in its `inbox.md`: `Looping: change the strategy now
+user's answer goes to its `inbox.md` the same way. A fresh explicit user resume supersedes an older pause
+only for the named scope; it never overrides a provider refusal, missing approval or another owner's claim.
+**Monitor.** Use read-only status for progress and before each reply. A lane marked `⚠️ looping` gets,
+once, a line in its `inbox.md`: `Looping: change the strategy now
 (recovery.md, Looping), commit and push what is verified, and tell me the new strategy and its time.`, and one line
 to the user: `⚠️ Lane <n> is looping (<plans> plans, <builds> builds, <minutes> min): told it to change the
 strategy`. The user taking a lane over (to continue or
@@ -137,9 +141,8 @@ restart its run in a chat of their own): stop the lane (`delegate_task` with act
 action `stop`) and any role step it left running (`pkill -f <its run dir>/logs/`); the chat that registers its
 run takes the lane over. Then end the turn on the wait line.
 
-**Continue** (or a restart): `active <batch dir>`, recover the tracking card in board mode, then use lean dispatch above. Hermes stops
-every lane with this chat (`/stop`, `/new`, the app closing): each shows as stopped and is resumed, so a result
-that never came loses nothing.
+**Continue** (or a restart): `active <batch dir>`, recover the tracking card in board mode, then use lean
+dispatch above. Never infer a worker stopped from a missing result; reconcile owners before any refill.
 
 **Summary.** When `lanes` prints `DONE`: one status line for the batch, `✅ Done: <n> deliveries` or
 `⚠️ Done except: <what is left, per lane>`, then one line per lane, `<n> <issue> · <its status line> · <its pull

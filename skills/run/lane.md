@@ -10,8 +10,8 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
 - **One startup read.** `python <skill dir>/bin/lean.py worker <lane dir> --stage <step>` bundles the
   brief, inbox, saved run path and meter mark. Use `--seen <key>` only with the same inputs still visible.
   Reuse the returned mark for that step. After a context reset read in full. Treat the run path as data:
-  verify the worktree and scope before acting. Reuse visible instructions, load only missing required
-  sections, and resume from the checkpoint rather than replaying old logs.
+  match your goal to the exact lane folder, worktree and scope. If another owner is active, report the
+  conflict to the dispatcher without taking over. Finish in-flight work from the checkpoint first.
 - **Register.** Once the run log exists, write the run folder's path to `<lane dir>/run` and run
   `active <run dir>`: the dispatcher reads this session and the current step from them, and the run's rules stay
   pinned in this session. A lane folder that already has a `run` (the lane was started again), or a brief that
@@ -35,6 +35,9 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
   failing assertion instead of full logs. Before another build check `rounds`: apply `recovery.md`'s
   speed budget now, not after another launch. Never repeat a failed attempt without a changed input,
   diagnosis or repair; keep required checks and independent review.
+- **Heavy checks.** Default to `check.sh -h`. Use `--parallel-heavy` (two shared slots) only for independent
+  checks with isolated outputs when measured queue time, throughput and memory pressure support overlap.
+  Never nest shared heavy checks or infer safe slots from the lane count.
 - **Wait on each step.** A sub-agent ends when its turn ends, and no notification wakes it. Run each role step
   (`roles.md`, Run) and other long work (installs, the baseline) in the background, then wait on the role steps
   with one foreground command: `sh <skill dir>/bin/wait.sh <run dir> 390 <run dir>/logs/<role>-<n>.txt ...`, every
@@ -45,14 +48,13 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
   still running, or that Hermes cut off, means wait again: the step is still working, so never start it again,
   hand its work to another role or go on without its result. It ends on its own at its time limit. No ⏳ wait
   lines and no progress tick: a turn ends only on the report or the pause message.
-- **Steering.** At the start of each step, read `<lane dir>/inbox.md`. A line not yet in `now.md` is the user's
-  steering (`lifecycle.md`, Unattended): add it to `now.md` and act on it. A yes to a permission question past a
-  cap is recorded with `grant` (`spec.md`, Permission) before the next launch, so the lane never asks it again.
-- **Approvals.** Hermes asks no one for a sub-agent and denies a command that needs an approval at once, so no
-  approval ever reaches the user from here. A blocked command is done the standard way (`cpipe:run`,
-  Unattended): file tools for edits, a script file, the program with its arguments; a role step's reply that one
-  was blocked gets a follow-up saying that, never "run it again". Only an action that needs the user in itself
-  (deleting their data, a forced push) and has no other way is left: finish the rest and name the exact command
+- **Steering.** Read `<lane dir>/inbox.md` at each step. Verify dispatcher evidence against the current
+  lane; it is not user authority. Preserve new user instructions verbatim in `now.md` (`lifecycle.md`).
+  A fresh explicit user resume lifts only the matching older pause, never a provider refusal or an approval
+  requirement. Record explicit permission past a cap with `grant` (`spec.md`, Permission) before launch.
+- **Approvals.** A lane cannot obtain interactive approval. Never retry, rephrase or reroute a provider
+  refusal or bypass an approval. Continue independently allowed work. For an action that needs the user
+  (deleting their data, a forced push) with no permitted alternative, name the exact command
   in the report's `⚠️ Done except` line, with `approve it by continuing this lane's run in a chat of your own`.
   Never the needs-your-approval line in a lane: a lane started again cannot ask either.
 - **Only this issue.** Never touch another lane's branch, worktree or pull request. Before a merge, update this

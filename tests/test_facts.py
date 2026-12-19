@@ -512,6 +512,155 @@ def test_lane_capacity_replaces_saved_limit_atomically(tmp_path):
     assert saved.read_text() == "2\n"
 
 
+@pytest.mark.parametrize("first", [None, ["1"]])
+def test_lane_recorders_share_batch_lock(tmp_path, monkeypatch, first):
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    from threading import Event
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in "12":
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "brief.md").write_text(f"# issue {name}")
+    writing, competing, release = Event(), Event(), Event()
+    write = facts._write_atomic
+
+    def pause(path, text):
+        if path == tmp_path / "1/started":
+            writing.set()
+            assert release.wait(5)
+        return write(path, text)
+
+    def compete():
+        competing.set()
+        return facts.lanes(tmp_path, dispatch=["2"])
+
+    monkeypatch.setattr(facts, "_write_atomic", pause)
+    with ThreadPoolExecutor(2) as pool:
+        owner = pool.submit(facts.lanes, tmp_path, 1, dispatch=first)
+        try:
+            assert writing.wait(5)
+            other = pool.submit(compete)
+            assert competing.wait(5)
+            with pytest.raises(TimeoutError):
+                other.result(timeout=0.2)
+        finally:
+            release.set()
+        assert "START 1" in owner.result()
+        with pytest.raises(ValueError, match="only 0 dispatch slots"):
+            other.result()
+    assert not (tmp_path / "2/started").exists()
+
+
+@pytest.mark.parametrize("rollback_error", [False, True])
+def test_selective_dispatch_second_lane_io_failure(tmp_path, monkeypatch, rollback_error):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in "123":
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "brief.md").write_text(f"# issue {name}")
+    for name, value in {"at-once": "7", "1/session": "old", "1/started": "1", "1/stalls": "1",
+                        "1/inbox.md": "retry", "1/last-session": "older", "3/session": "untouched"}.items():
+        path = tmp_path / name
+        path.write_text(value)
+        os.utime(path, ns=(12345678901, 12345678901))
+
+    def snapshot():
+        return {f: (f.read_bytes(), f.stat().st_mtime_ns) for f in tmp_path.rglob("*") if f.is_file()}
+
+    before = snapshot()
+    write, unlink = facts._write_atomic, Path.unlink
+
+    def fail_second(path, text):
+        result = write(path, text)
+        if path == tmp_path / "2/started":
+            assert not (tmp_path / "1/session").exists()
+            assert not (tmp_path / "1/stalls").exists()
+            raise OSError("second write failed")
+        return result
+
+    def fail_cleanup(path, **kwargs):
+        if rollback_error and path == tmp_path / "2/started":
+            raise OSError("cleanup denied")
+        return unlink(path, **kwargs)
+
+    monkeypatch.setattr(facts, "_write_atomic", fail_second)
+    monkeypatch.setattr(Path, "unlink", fail_cleanup)
+    with pytest.raises(OSError, match="second write failed") as error:
+        facts.lanes(tmp_path, 2, dispatch=["1", "2"])
+    after = snapshot()
+    if rollback_error:
+        assert "rollback" in str(error.value) and "cleanup denied" in str(error.value)
+        after.pop(tmp_path / "2/started")
+    assert after == before
+
+
+@pytest.mark.parametrize("marker", ["last-session", "session"])
+@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+def test_legacy_marker_alias_cannot_corrupt_target(tmp_path, monkeypatch, marker, link):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    lane = tmp_path / "cpipe/lanes/b/1"
+    lane.mkdir(parents=True)
+    (lane / "brief.md").write_text("# issue 1")
+    (lane / "started").write_text("1")
+    target = tmp_path / "target"
+    target.write_text("untouched")
+    getattr(lane / marker, link)(target)
+    if marker == "session":
+        (lane / "run").write_text(str(tmp_path))
+        (tmp_path / "now.md").touch()
+        facts.active(tmp_path, session_id="worker")
+    else:
+        (lane / "session").write_text("worker")
+        assert "RESUME 1" in facts.lanes(lane.parent)
+    assert target.read_text() == "untouched"
+    assert (lane / marker).read_text().strip() == "worker"
+    assert not (lane / marker).samefile(target)
+
+
+def test_selective_dispatch_does_not_write_through_marker_alias(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in "12":
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "brief.md").write_text(f"# issue {name}")
+    (tmp_path / "1/started").symlink_to(tmp_path / "2/started")
+    with pytest.raises(OSError):
+        facts.lanes(tmp_path, 1, dispatch=["1"])
+    assert not (tmp_path / "2/started").exists()
+    assert not (tmp_path / "at-once").exists()
+
+
+def test_selective_dispatch_checks_all_lanes_before_writing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now, batch = time.time(), tmp_path / "batch"
+    sessions(tmp_path, ("live", "chat", now - 600, None, None, now, True),
+             ("quick", "chat", now - 5, now - 1, None, now - 1, True))
+    for name in "123456":
+        lane = batch / name
+        lane.mkdir(parents=True)
+        (lane / "brief.md").write_text(f"# issue {name}")
+    (batch / "1/session").write_text("old")
+    (batch / "1/started").write_text("1")
+    (batch / "1/stalls").write_text("0")
+    (batch / "2/session").write_text("quick")
+    (batch / "3/run").write_text(str(tmp_path))
+    (tmp_path / "chats").write_text("live")
+    (batch / "4/waits-on").write_text("1")
+    args = ["cpipe.py", "lanes", str(batch), "--at-once", "3", "--dispatch", "6"]
+    for invalid in ("", "../1", "99", "6", "2", "3", "4"):
+        assert facts.main(args + ["--dispatch", invalid]) == 2
+    assert facts.main(args + ["--read-only"]) == 2
+    assert facts.main(args + ["--dispatch", "5", "--dispatch", "1"]) == 2
+    assert not (batch / "at-once").exists()
+    assert not (batch / "6/started").exists()
+    assert "START 6" not in facts.lanes(batch, 3, record=False)
+    assert not facts.main(args)
+    assert capsys.readouterr().out.splitlines()[-1] == "START 6"
+    assert (batch / "6/started").exists() and not (batch / "5/started").exists()
+    assert (batch / "1/session").read_text() == "old"
+    assert (batch / "1/started").read_text() == "1"
+    assert (batch / "1/stalls").read_text() == "0"
+    assert not (batch / "3/session").exists()
+
+
 def test_lanes_start_resume_and_report(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     now, batch = time.time(), tmp_path / "b"
@@ -554,6 +703,25 @@ def test_lanes_start_resume_and_report(tmp_path, monkeypatch):
     for name in "1345678":
         (batch / name / "brief.md").unlink()
     assert facts.lanes(batch).splitlines()[-1] == "DONE"
+
+
+def test_dispatch_keeps_last_session_only_for_stall_display(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    lane = tmp_path / "batch/1"
+    lane.mkdir(parents=True)
+    (lane / "brief.md").write_text("# issue 1")
+    (lane / "session").write_text("previous")
+    (lane / "started").write_text("1")
+    monkeypatch.setattr(facts, "_last_reply", lambda sid: "Approve build?" if sid == "previous" else "")
+    assert "RESUME 1" in facts.lanes(lane.parent, dispatch=["1"])
+    assert not (lane / "session").exists()
+    assert (lane / "stalls").read_text().strip() == "1"
+    assert (lane / "last-session").read_text().strip() == "previous"
+    (lane / "started").write_text("2")  # no replacement ever registered
+    monkeypatch.setattr(facts, "_lane_report", lambda lane, sid: "old report" if sid else "")
+    assert "ASK lane 1 (#1): Approve build?" in facts.lanes(lane.parent, record=False)
+    (lane / "session").write_text("current")
+    assert "Approve build?" not in facts.lanes(lane.parent, record=False)
 
 
 def test_a_lane_that_stops_twice_without_evidence_goes_to_the_user(tmp_path, monkeypatch):
@@ -629,6 +797,67 @@ def test_delegation_note_only_for_a_pinned_sub_agent_model(tmp_path, monkeypatch
     assert facts.delegation_note() == ""
     config.write_text("delegation:\n  model: ''\n")
     assert facts.delegation_note() == ""
+
+
+def test_active_locks_batch_and_respects_live_owner(tmp_path, monkeypatch):
+    import fcntl
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    lane = tmp_path / "cpipe/lanes/b/1"
+    lane.mkdir(parents=True)
+    (lane / "run").write_text(str(tmp_path))
+    (tmp_path / "now.md").touch()
+    now = time.time()
+    sessions(tmp_path, *((sid, "parent", now, None, None, now, True) for sid in ("one", "two")))
+    locked = []
+    flock = fcntl.flock
+
+    def observe(fd, op):
+        flock(fd, op)
+        if op == fcntl.LOCK_EX and os.path.samestat(os.fstat(fd), lane.parent.stat()):
+            locked.append(True)
+
+    monkeypatch.setattr(fcntl, "flock", observe)
+    facts.active(tmp_path, session_id="one")
+    facts.active(tmp_path, session_id="two")
+    assert (lane / "session").read_text().strip() == "one"
+    assert len(locked) == 2
+
+
+def test_dispatch_rechecks_registration_after_scan(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    lane = tmp_path / "1"
+    lane.mkdir()
+    (lane / "brief.md").write_text("# issue 1")
+
+    def register(path, sid):
+        (path / "session").write_text("worker")
+        return ""
+
+    monkeypatch.setattr(facts, "_lane_report", register)
+    with pytest.raises(ValueError, match="registration changed"):
+        facts.lanes(tmp_path, dispatch=["1"])
+    assert (lane / "session").read_text() == "worker"
+    assert not (lane / "started").exists()
+
+
+def test_dispatch_preserves_registration_during_marker_writes(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    lane = tmp_path / "1"
+    lane.mkdir()
+    (lane / "brief.md").write_text("# issue 1")
+    write = facts._write_atomic
+
+    def register(path, data):
+        write(path, data)
+        if path == lane / "started":
+            (lane / "session").write_text("worker")
+
+    monkeypatch.setattr(facts, "_write_atomic", register)
+    with pytest.raises(OSError, match="registration changed"):
+        facts.lanes(tmp_path, dispatch=["1"])
+    assert (lane / "session").read_text() == "worker"
+    assert not (lane / "started").exists()
 
 
 def test_a_chat_that_continues_a_stopped_lane_takes_it_over(tmp_path, monkeypatch):
@@ -1719,6 +1948,86 @@ def test_lane_finds_live_goal_before_registration(tmp_path, monkeypatch, registe
         assert (lane / "session").read_text() == registered
     assert facts.lanes(lane.parent).endswith("WAIT")
     assert (lane / "session").read_text().strip() == "new"
+
+
+def test_late_ended_owner_without_session_keeps_reservation(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now, batch = time.time(), tmp_path / "batch"
+    for name in "12":
+        (batch / name).mkdir(parents=True)
+        (batch / name / "brief.md").write_text(f"# issue {name}")
+    lane = batch / "1"
+    (lane / "started").write_text("1")
+
+    (lane / "run").write_text(str(tmp_path))
+    (tmp_path / "chats").write_text("old")
+    (lane / "board-request.md").write_text("handoff")  # immediately resumable despite a short run
+    sessions(tmp_path, ("old", "chat", now - 30, now - 5, None, now - 5, True),
+             ("older", "chat", now - 45, now - 35, None, now - 35, True))
+    goal = "INSERT INTO messages VALUES (?, 'user', 'read batch/1/brief.md')"
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT)")
+
+    assert "RESUME 1" in facts.lanes(batch, 1, dispatch=["1"])
+    assert not (lane / "session").exists()
+    assert not (lane / "last-session").exists()
+    with db:
+        db.execute(goal, ("old",))
+    with pytest.raises(ValueError, match="only 0 dispatch slots"):
+        facts.lanes(batch, dispatch=["2"])
+    assert not (batch / "2/started").exists()
+    assert "· starting" in facts.lanes(batch)
+    assert not (lane / "session").exists()
+
+
+@pytest.mark.parametrize("replacement", ["live goal", "continued owner", "new ended goal", "ended continuation"])
+def test_recorded_resume_holds_slot_before_registration(tmp_path, monkeypatch, replacement):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now, batch = time.time(), tmp_path / "batch"
+    for name in "12":
+        (batch / name).mkdir(parents=True)
+        (batch / name / "brief.md").write_text(f"# issue {name}")
+    lane = batch / "1"
+    (lane / "started").write_text(str(now - 50))
+    (lane / "session").write_text("old")
+    (lane / "run").write_text(str(tmp_path))
+    (tmp_path / "chats").write_text("old")
+    (lane / "board-request.md").write_text("handoff")  # immediately resumable despite a short run
+    sessions(tmp_path, ("old", "chat", now - 30, now - 5, None, now - 5, True),
+             ("older", "chat", now - 45, now - 35, None, now - 35, True))
+    goal = "INSERT INTO messages VALUES (?, 'user', 'read batch/1/brief.md')"
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT)")
+        db.executemany(goal, [("older",), ("old",)])
+    assert "RESUME 1" in facts.lanes(batch, 1, dispatch=["1"])
+    assert not (lane / "session").exists()
+    with pytest.raises(ValueError, match="only 0 dispatch slots"):
+        facts.lanes(batch, dispatch=["2"])
+    assert not (batch / "2/started").exists()
+    assert "· starting" in facts.lanes(batch)
+    assert not (lane / "session").exists()
+
+    monkeypatch.setattr(facts.time, "time", lambda: now + 3)
+    if replacement == "ended continuation":
+        with db:
+            db.execute("UPDATE sessions SET ended_at = ? WHERE id='older'", (now + 1,))
+        assert "· starting" in facts.lanes(batch, record=False)
+        with db:
+            db.execute("UPDATE sessions SET ended_at = ? WHERE id='old'", (now + 2,))
+        db.close()
+        assert "RESUME 1" in facts.lanes(batch, record=False)
+        return
+    ended = replacement == "new ended goal"
+    with db:
+        db.execute("INSERT INTO sessions SELECT 'new', parent_session_id, ?, ?, NULL, ?, model_config, cwd, "
+                   "git_repo_root FROM sessions WHERE id='old'",
+                   (now + 1 if ended else now - 40, now + 2 if ended else None, now + 2))
+        if replacement == "continued owner":
+            (tmp_path / "chats").write_text("old\nnew")
+        else:
+            db.execute(goal, ("new",))
+    db.close()
+    assert ("RESUME 1" if ended else "· running") in facts.lanes(batch, record=False)
 
 
 def test_throughput_compact_budget(tmp_path, monkeypatch):
