@@ -60,6 +60,22 @@ def meter(args):
     return result + (" PRESSURE" if count >= args.calls or spend >= args.tokens else "")
 
 
+def worker(args):
+    """Bundle the lane inputs, not the contents of any path named by those inputs."""
+    parts = []
+    for name in ("brief.md", "inbox.md", "run"):
+        try:
+            text = (args.path / name).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            if name == "brief.md":
+                raise
+            continue
+        parts.append((name, text))
+    key = receipt(str(args.path.resolve()), parts)
+    body = "unchanged" if args.seen == key else "\n".join(f"--- {n} ---\n{v}" for n, v in parts)
+    return f"seen {key}\n{meter(args)}\n{body}"
+
+
 def batch(args):
     key = None
 
@@ -76,7 +92,7 @@ def batch(args):
                     lines.append(f"PRESSURE lane={lane} calls={calls} tokens={fresh + output}")
         return lines
 
-    if args.at_once < 1:
+    if args.at_once is not None and args.at_once < 1:
         raise ValueError("expected positive concurrency")
     text = cpipe.lanes(args.path, args.at_once, record=args.record, compact=True, render_context=context)
     return f"seen {key}\n{text}"
@@ -96,11 +112,16 @@ def main():
     usage.add_argument("--calls", type=int, default=50)
     usage.add_argument("--tokens", type=int, default=100000)
     usage.set_defaults(run=meter)
+    start = commands.add_parser("worker")
+    start.add_argument("path", type=Path)
+    start.add_argument("--seen")
+    start.add_argument("--stage", default="entry")
+    start.set_defaults(run=worker, since=None)
     lanes = commands.add_parser("batch")
     lanes.add_argument("path", type=Path)
     lanes.add_argument("--seen")
     lanes.add_argument("--record", action="store_true")
-    lanes.add_argument("--at-once", type=int, default=8)
+    lanes.add_argument("--at-once", type=int)
     lanes.set_defaults(run=batch)
     args = parser.parse_args()
     try:

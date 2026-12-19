@@ -328,6 +328,55 @@ def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkey
 
 
 
+def test_live_worker_does_not_mask_refill(tmp_path, monkeypatch):
+    monkeypatch.delenv("CPIPE_STEP", raising=False)
+    monkeypatch.setattr(cpipe, "_run_dir", lambda _: tmp_path)
+    monkeypatch.setattr(cpipe, "_waiting", lambda *_: True)
+    monkeypatch.setattr(cpipe, "_subagent", lambda _: False)
+    monkeypatch.setattr(cpipe, "_queue", lambda ctx, sid, text: ctx.inject_message(text, "user", sid))
+    chat = _Chat()
+
+    def cycle(n, action):
+        for verdict in ("WAIT: lanes 1 running", f"FIX: {action} (parallel.md, A lane's result) · ASK: question {n}"):
+            monkeypatch.setattr(cpipe, "_gate", lambda *_: verdict)
+            cpipe._watch(chat, session_id="s", turn_id=f"{n}-{verdict[:3]}", user_message="go",
+                         assistant_response="⏳ 1 running")
+
+    for n in range(cpipe.GIVE_UP + 1):
+        cycle(n, f"START {n + 2}")
+    assert len(chat.sent) == cpipe.GIVE_UP + 1
+    assert all(f"START {n + 2} " in text and "refill" in text for n, text in enumerate(chat.sent))
+
+    # Waiting and changing blocker text alone cannot extend an unchanged refill.
+    before = len(chat.sent)
+    for n in range(cpipe.GIVE_UP + 1):
+        cycle(f"retry-{n}", "RESUME 2")
+    assert len(chat.sent) == before + cpipe.GIVE_UP
+
+
+def test_settled_lane_refreshes_same_refill(tmp_path, monkeypatch):
+    facts = cpipe._facts()
+    monkeypatch.setattr(cpipe, "_facts", lambda: facts)
+    lane = tmp_path / "1"
+    lane.mkdir()
+    (lane / "brief.md").write_text("# 1")
+    (lane / "run").write_text(str(tmp_path))
+    seen = tmp_path / "watch.txt"
+
+    def count():
+        n, stamp = cpipe._progress(tmp_path, "FIX: RESUME 2 (parallel.md, A lane's result)", seen)
+        seen.write_text(stamp)
+        return n
+
+    assert count() == 1
+    (tmp_path / "report.md").write_text("draft")
+    monkeypatch.setattr(facts, "check_report", lambda *a, **kw: "FIX: missing proof")
+    assert count() == 2
+    monkeypatch.setattr(facts, "check_report", lambda *a, **kw: "PASS: done")
+    assert count() == 1
+    assert count() == 2
+
+
 class _Chat:
     def __init__(self):
         self.sent = []

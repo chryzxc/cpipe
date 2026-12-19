@@ -801,7 +801,17 @@ def _progress(run, verdict, seen):
         track_hash = hashlib.sha1(track.encode()).hexdigest()
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         track_hash = prior_track or hashlib.sha1(b"").hexdigest()
-    mark = hashlib.sha1(f"{verdict.split(':', 1)[0]}\n{track_hash}".encode()).hexdigest()
+    gate = verdict.split(":", 1)[0]
+    if verdict.startswith(("FIX: START ", "FIX: RESUME ")):
+        # Only the dispatch list matters, not its order or any trailing blocker text.
+        actions = sorted(verdict[5:].partition(" (")[0].split(", "))
+        lanes = [brief.parent for brief in run.glob("*/brief.md")] if run else []
+        reported = []
+        if lanes:
+            facts = _facts()
+            reported = sorted(lane.name for lane in lanes if facts._lane_report(lane, facts._read(lane / "session")))
+        gate = json.dumps([gate, actions, reported])
+    mark = hashlib.sha1(f"{gate}\n{track_hash}".encode()).hexdigest()
     n = count + 1 if last == mark else 1
     return n, f"{mark} {n} {track_hash}"
 
@@ -885,16 +895,17 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             return  # a run the user holds waits for them
         response = _text(assistant_response).lstrip()
         ids = _wake_ids(run, response)
+        pending = None
         if response.startswith("⏳") and not response.startswith("⏳ Paused") and (
                 _waiting(session_id, ids) if ids else _waiting(session_id)):
-            # Waiting on running lanes is fine, unless a lane is already blocked on the user and this reply did
-            # not ask: that question goes out now, not when the other lanes finish (parallel.md, Stalled).
+            # Live workers do not excuse unused slots or an unanswered question.
             pending = _gate(run, session_id) if run else ""
-            if not (pending.startswith("ASK:") and not ("❓" in response and _asked(session_id, pending))):
+            unanswered = pending.startswith("ASK:") and not ("❓" in response and _asked(session_id, pending))
+            if not pending.startswith(("FIX: START ", "FIX: RESUME ")) and not unanswered:
                 return
         if _provider_pause(run):
             return _independent_work(ctx, session_id, run)
-        verdict = _gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent)
+        verdict = pending if pending is not None else (_gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent))
         if run and verdict.startswith(('PASS:', 'NEEDS-USER:')):
             final = run / 'report.md'
             if final.is_file() and final.read_text().strip() == response.strip():
@@ -918,6 +929,9 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                 return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
             return  # the ordinary turn already saw the gate; preserve its answer
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
+        if verdict.startswith(("FIX: START ", "FIX: RESUME ")) and n < STUCK_AT:
+            hint = ("Reconcile live owners, limits and holds; refill all eligible lanes now (parallel.md, Lean dispatch). "
+                    "Handle independent blockers separately. Never duplicate a worker.")
         accepted = _queue(ctx, session_id, _their_word(run, user_message) + _refusal_rejected(run) +
                           WATCH.format(verdict=_short(verdict, 1500), ask=hint))
         if not accepted:

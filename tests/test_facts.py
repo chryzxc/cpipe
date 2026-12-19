@@ -481,6 +481,37 @@ def sessions(home, *rows):
     db.commit(); db.close()
 
 
+@pytest.mark.parametrize("invalid", [0, -1])
+def test_lane_capacity_rejects_invalid_override(tmp_path, invalid):
+    saved = tmp_path / "at-once"
+    saved.write_text("3\n")
+    args = ["cpipe.py", "lanes", str(tmp_path), "--at-once", str(invalid)]
+    assert facts.main(args) == 2
+    assert facts.main(args[:3] + ["--at-once", "2"] + args[3:]) == 2
+    assert saved.read_text() == "3\n"
+    with pytest.raises(ValueError, match="positive concurrency"):
+        facts.lanes(tmp_path, invalid)
+    assert saved.read_text() == "3\n"
+
+
+@pytest.mark.parametrize("invalid", [b"0", b"-1", b"bad", b"\xff"])
+def test_lane_capacity_ignores_invalid_saved_limit(tmp_path, invalid, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "at-once").write_bytes(invalid)
+    (tmp_path / "1").mkdir()
+    (tmp_path / "1/brief.md").write_text("# issue 1\n")
+    assert "START 1" in facts.lanes(tmp_path, record=False).splitlines()
+
+
+def test_lane_capacity_replaces_saved_limit_atomically(tmp_path):
+    saved = tmp_path / "at-once"
+    saved.write_text("3\n")
+    with saved.open() as reader:
+        facts.lanes(tmp_path, 2)
+        assert reader.read() == "3\n"
+    assert saved.read_text() == "2\n"
+
+
 def test_lanes_start_resume_and_report(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     now, batch = time.time(), tmp_path / "b"
@@ -514,9 +545,10 @@ def test_lanes_start_resume_and_report(tmp_path, monkeypatch):
     assert "1 issue 1 · running · 6/11 Build · round 2 · 10 min · plans 0, builds 0" in out
     assert "2 issue 2 · reported · ✅ Done: x" in out
     assert "3 issue 3 · stopped · ended after 48 min" in out and "RESUME 3" in out
-    assert any(v.startswith("RESUME 4 after ") for v in out)  # stopped within minutes: waits first
+    assert not any(v.startswith("RESUME 4") for v in out)  # cooling down, not a live slot
     assert "7 issue 7 · running · setting up · 50 min" in out and "8 issue 8 · starting" in out
-    assert "START 5" not in out  # five at once: three running, two resuming
+    assert "START 5" in out and "START 6" not in out  # three running, one resume, one start
+    assert any(v.startswith("RESUME 4 after ") for v in facts.lanes(batch, 8, record=False).splitlines())
     assert "\n".join(out).endswith("Report of 2:\n" + report)
     assert not (batch / "3" / "session").exists() and (batch / "4" / "session").exists()
     for name in "1345678":
@@ -555,7 +587,8 @@ def test_a_lane_that_stops_twice_without_evidence_goes_to_the_user(tmp_path, mon
     assert "RESUME 1" not in out and "RESUME 2" in out
     assert any(r.startswith("1 101 Issue 1 · ⛔ stalled · 2 runs") and "test-target build" in r for r in out)
     assert "ASK lane 1 (#101): Still blocked: the focused tests need a test-target build." in out
-    assert facts.gate(batch).startswith("ASK: lane 1 (#101)")
+    mixed = facts.gate(batch)
+    assert mixed.startswith("FIX: RESUME 2") and "ASK: lane 1 (#101)" in mixed
     # The user's answer is new input: the lane runs again
     (batch / "1" / "inbox.md").write_text("Answer: yes, build the test target once\n")
     assert "RESUME 1" in facts.lanes(batch, record=False).splitlines()

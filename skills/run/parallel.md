@@ -13,6 +13,18 @@ then on this chat registers the batch, not the run, and never touches that run's
 
 ## Lean dispatch
 
+On **every** completion wake (including a handoff or process result), reconcile the group once, then
+refill before returning a wait or asking a question. A live sibling or one continuation is not a full
+pool. Check ownership, dependencies, holds and actual capacity; count unregistered workers too. Use one
+recording snapshot only for work you can dispatch; launch all eligible actions in that turn. Do not
+record skipped or held lanes. Explicit recorded limits persist for subsequent snapshots and gate checks.
+Cooling retries yield to ready work. Handle every outstanding ASK separately, even on a mixed FIX.
+When only blockers remain, do not poll. For an existing worker with its checkpoint still visible, prefer
+continuing that same finished delegate with only new evidence and the lane brief path over cold startup.
+Do not end a worker for routine intermediate checks it can finish within its turn; retain notifications
+for long checks. Before diagnosing missing credentials, test the configured helper against the exact
+remote noninteractively; an absent environment variable alone is not an authentication failure.
+
 Use `python <skill dir>/bin/lean.py batch <batch dir>` for compact status (read-only). Add `--record`
 only once per actual refill after reconciling owners. Pass the same `--at-once` limit. The `seen` key covers
 only the set of ASK lines: pass `--seen <key>` after handling them while their details remain in context.
@@ -61,7 +73,7 @@ last checkpoint once, not every wake. On a stalled strategy steer once to the la
    `delegate_task` call, all in one reply, one task each, so each lane's result comes back on its own. The goal's
    first line names the lane wherever Hermes lists it (its title, the sub-agent's row): `Lane <n> · <the issue in
    one line, under 60 characters>`, then on the next line `Deliver lane <n> of a cpipe --parallel batch: read
-   <lane dir>/brief.md and follow it.` Give no profile
+   <lane dir>/brief.md and follow it (use python <skill dir>/bin/lean.py worker <lane dir> for inputs).` Give no profile
    unless the user named one: the lane runs on this chat's model, and its role steps on their own profiles.
    Hermes' delegation config sets a lane's limits (its turns and time) and how many run at once: up to eight
    (`--at-once <n>` when the user names another number, never more than Hermes' `max_concurrent_children`,

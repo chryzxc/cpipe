@@ -1188,7 +1188,7 @@ def _usage_snapshot(path, tree):
     return data
 
 
-def _write_usage(path, data, *, replace=True):
+def _write_json_atomic(path, data, *, replace=True):
     import tempfile
     fd, temp = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
     try:
@@ -1261,7 +1261,7 @@ def cost(run_dir, worktree, start=False, *, final=False, reopen=False):
             if data is None:
                 return _legacy_cost(run_dir, worktree) + "\nCoverage: legacy/lifetime selection, not exact run usage; capture with cost --start for future work"
             return text
-        _write_usage(receipt, {"worktree": tree, "text": text}, replace=False)
+        _write_json_atomic(receipt, {"worktree": tree, "text": text}, replace=False)
     try:
         return _read_usage_receipt(receipt, tree)
     except (OSError, ValueError, KeyError, TypeError):
@@ -1289,7 +1289,7 @@ def _cost_live(run_dir, tree, snapshot, data, *, start=False):
                     baseline["sessions"][ident] = captured
         data["errors"] = sorted(set(data["errors"] + warnings))
         if before != json.dumps(data, sort_keys=True):
-            _write_usage(snapshot, data)
+            _write_json_atomic(snapshot, data)
         return "Usage capture saved; existing baselines preserved. Capture before work, including resumed roles." + (
             " Partial coverage: " + "; ".join(data["errors"]) if data["errors"] else "")
     assert data is not None
@@ -2546,11 +2546,11 @@ def _batch_gate(batch):
     out = lanes(batch, record=False).splitlines()
     act = [line for line in out if re.match(r"(START|RESUME) \d+$", line)]
     asks = [line[4:] for line in out if line.startswith("ASK lane ")]
-    if asks:  # a blocked or stalled lane is the user's question now, even while other lanes run
-        return ("ASK: " + " | ".join(asks) + (" · and " + ", ".join(act) if act else "") +
-                " (parallel.md, Stalled)")
-    if act:
-        return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)"
+    if act:  # Put work before long questions so the watcher's bounded notice keeps it visible.
+        blockers = " · ASK: " + " | ".join(asks) if asks else ""
+        return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)" + blockers
+    if asks:
+        return "ASK: " + " | ".join(asks) + " (parallel.md, Stalled)"
     if out[-1] == "DONE":
         return "PASS"
     live = [line for line in out if re.match(r"\d+ ", line) and " · reported" not in line]
@@ -2559,12 +2559,24 @@ def _batch_gate(batch):
     return "WAIT: lanes " + ", ".join(live)
 
 
-def lanes(batch, at_once=8, report_of=None, record=True, compact=False, render_context=None):
+def lanes(batch, at_once=None, report_of=None, record=True, compact=False, render_context=None):
     """Each lane of a --parallel batch with its state, then what to do: START, RESUME, WAIT or DONE. A START or
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
     record=False only reads (the batch's gate)."""
     batch = Path(batch)
     rows, todo, running, queued, now, needed, stalled = [], [], 0, [], time.time(), set(), []
+    capacity = batch / "at-once"
+    if at_once is None:
+        try:
+            saved = _read(capacity)
+            at_once = int(saved) if saved.isdecimal() else 0
+        except ValueError:
+            at_once = 0
+        at_once = at_once or 8
+    elif at_once < 1:
+        raise ValueError("expected positive concurrency")
+    elif record:
+        _write_json_atomic(capacity, at_once)
     limit = _delegation_key("max_concurrent_children")
     at_once = min(at_once, max(1, int(limit)) if limit.isdecimal() else 10)
     pending_stalls, counts, workers = {}, {}, {}
@@ -2666,7 +2678,7 @@ def lanes(batch, at_once=8, report_of=None, record=True, compact=False, render_c
         rows.insert(0, " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     # Prerequisites first; never charge a retry or reserve a slot for deferred work.
     todo.extend(f"START {name}" for name in queued)
-    todo.sort(key=lambda action: action.split()[1] not in needed)
+    todo.sort(key=lambda action: (" after " in action, action.split()[1] not in needed))
     deferred = len(todo) > max(0, at_once - running)
     todo = todo[:max(0, at_once - running)]
     for verdict in todo:
@@ -2855,7 +2867,9 @@ def _usage_error(cmd, args):
             if flags[item]:
                 if not rest or rest[0].startswith("--"):
                     return f"{item} needs a value"
-                rest.pop(0)
+                value = rest.pop(0)
+                if cmd == "lanes" and item == "--at-once" and (not value.isdecimal() or int(value) < 1):
+                    return f"--at-once is a whole number above 0, got {value}"
         else:
             positional.append(item)
     if len(positional) < least:
@@ -2864,10 +2878,6 @@ def _usage_error(cmd, args):
         return f"takes at most {most} argument{'s' * (most != 1)}, got {len(positional)}: {' '.join(positional[most:])}"
     if cmd == "results" and "--begin" not in args and len(positional) < 2:
         return "needs a format after <out.json>, or --begin"
-    if cmd == "lanes" and "--at-once" in args:
-        value = args[args.index("--at-once") + 1]
-        if not value.isdigit() or int(value) < 1:
-            return f"--at-once is a whole number above 0, got {value}"
     if cmd in NEEDS_DIR and positional and not Path(positional[0]).is_dir():
         return f"not a directory: {positional[0]}"
     if cmd in ("reply", "compacted", "preview") and not Path(positional[-1]).is_file():
@@ -3037,7 +3047,8 @@ def main(argv):
         compact = "--compact" in args
         args = [a for a in args if a not in ("--read-only", "--compact")]
         opt = dict(zip(args[1::2], args[2::2]))
-        print(lanes(args[0], int(opt.get("--at-once", 8)), opt.get("--report"), record=record, compact=compact))
+        limit = int(opt["--at-once"]) if "--at-once" in opt else None
+        print(lanes(args[0], limit, opt.get("--report"), record=record, compact=compact))
     else:
         raise SystemExit(__doc__)
 

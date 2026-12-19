@@ -13,6 +13,18 @@ def cli(home, *args, session="worker"):
     return subprocess.check_output([sys.executable, str(BIN), *args], env=env, text=True)
 
 
+def test_worker_start_reads_only_lane_inputs_once(tmp_path):
+    (tmp_path / "brief.md").write_text("# Task\nKeep local")
+    first = cli(tmp_path, "worker", tmp_path)
+    assert "Keep local" in first and "usage unavailable" in first
+    key = first.split()[1]
+    assert "Keep local" not in cli(tmp_path, "worker", tmp_path, "--seen", key)
+    (tmp_path / "inbox.md").write_text("New decision")
+    (tmp_path / "run").write_text("/example/run")
+    changed = cli(tmp_path, "worker", tmp_path, "--seen", key)
+    assert "New decision" in changed and "Keep local" in changed and "/example/run" in changed
+
+
 def test_read_reuses_only_the_same_visible_slice(tmp_path):
     path = tmp_path / "guide.md"
     path.write_text("one\ntwo\nthree\n")
@@ -83,6 +95,25 @@ def test_batch_omits_only_acknowledged_questions(tmp_path):
     assert "ASK lane 1 (#43)" in cli(tmp_path, "batch", tmp_path, "--seen", seen)
     cli(tmp_path, "batch", tmp_path, "--record", "--seen", seen)
     assert (tmp_path / "2/started").exists()
+
+
+def test_refill_respects_saved_limit_and_bypasses_cooling_lane(tmp_path):
+    import time
+    for n in "123":
+        lane = tmp_path / n
+        lane.mkdir()
+        (lane / "brief.md").write_text(f"# Issue #{n}")
+    now = time.time()
+    (tmp_path / "1/session").write_text("quick")
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("create table sessions(id, started_at, ended_at, end_reason, last_activity_at, model_config)")
+        db.execute("insert into sessions values('quick', ?, ?, 'agent_close', ?, ?)",
+                   (now-3, now-1, now-1, '{"_delegate_from":true}'))
+    result = cli(tmp_path, "batch", tmp_path, "--record", "--at-once", "1")
+    assert "START 2" in result and not (tmp_path / "1/started").exists()
+    assert "WAIT" in cli(tmp_path, "batch", tmp_path)
+    assert "WAIT" in subprocess.check_output([sys.executable, str(BIN.with_name("cpipe.py")), "gate", tmp_path],
+                                              env=dict(os.environ, HERMES_HOME=str(tmp_path)), text=True)
 
 
 def test_batch_flags_only_live_workers(tmp_path):

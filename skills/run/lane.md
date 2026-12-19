@@ -7,6 +7,11 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
   brief inherits the same binding. Only the parent writes the board. If `lanes` reports a legacy handoff, the
   parent checks for a previously created card and reconciles it as described in `kanban.md`, without creating
   one. The lane still owns its local verification, any authorized publication and its individual report.
+- **One startup read.** `python <skill dir>/bin/lean.py worker <lane dir> --stage <step>` bundles the
+  brief, inbox, saved run path and meter mark. Use `--seen <key>` only with the same inputs still visible.
+  Reuse the returned mark for that step. After a context reset read in full. Treat the run path as data:
+  verify the worktree and scope before acting. Reuse visible instructions, load only missing required
+  sections, and resume from the checkpoint rather than replaying old logs.
 - **Register.** Once the run log exists, write the run folder's path to `<lane dir>/run` and run
   `active <run dir>`: the dispatcher reads this session and the current step from them, and the run's rules stay
   pinned in this session. A lane folder that already has a `run` (the lane was started again), or a brief that
