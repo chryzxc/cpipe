@@ -41,21 +41,23 @@ then on this chat registers the batch, not the run, and never touches that run's
    - For a board-tracked batch: give the exact `Board:` and `Tracking card:` from the parent checkpoint.
      The lane uses direct profile sessions and never writes the board. Keep that binding on restart or resume.
    - The other lanes: `Lane <n> of <total>; others: <their issues>`.
-3. **Start.** `lanes <batch dir>` prints the lanes and what to do (`START <n>`), and a ⚠️ line first when the
+3. **Start.** `lanes <batch dir> --compact` prints counts and what to do (`START <n>`), and a ⚠️ line first when the
    lanes would not run on this chat's model: post that line as it is. Start each lane with its own
    `delegate_task` call, all in one reply, one task each, so each lane's result comes back on its own. The goal's
    first line names the lane wherever Hermes lists it (its title, the sub-agent's row): `Lane <n> · <the issue in
    one line, under 60 characters>`, then on the next line `Deliver lane <n> of a cpipe --parallel batch: read
    <lane dir>/brief.md and follow it.` Give no profile
    unless the user named one: the lane runs on this chat's model, and its role steps on their own profiles.
-   Hermes' delegation config sets a lane's limits (its turns and time) and how many run at once: up to four
+   Hermes' delegation config sets a lane's limits (its turns and time) and how many run at once: up to eight
    (`--at-once <n>` when the user names another number, never more than Hermes' `max_concurrent_children`,
    or Hermes runs the next one in the foreground and this chat waits on it); the rest are queued and start
-   as lanes finish.
+   as lanes finish. Keep the same limit on every refill. Reconcile live delegates before dispatch;
+   never start a second owner. Use `--read-only` for status, one recording call per refill. Coalesce
+   simultaneous results, pass only the lane path and new evidence, and read a full report only once.
 4. **Wait.** End the turn with `⏳ <running> lanes running, <queued> queued · each reports here · resumes on its
    own`. A lane's result starts the next turn.
 
-**A lane's result.** Run `lanes <batch dir> --report <n>`: one line per lane, what to do, and the lane's report
+**A lane's result.** Run `lanes <batch dir> --compact --report <n>`: counts, the changed lane, what to do, and the lane's report
 (its run's `report.md`). Post that report, else the lane's final reply as Hermes returned it, under
 `Lane <n> · <issue>`. A lane `taken over in its chat` is the user's: never start it again. Then act on each
 verdict in the same reply: `START <n>` and `RESUME <n>` start that lane as in Start (a resumed lane finds its
@@ -79,7 +81,7 @@ prints without recording.
 
 **Depends on.** A lane that cannot finish until another lane of the batch delivers (it needs that lane's
 code, schema or job) does the independent part, then writes that issue's number to `<lane dir>/waits-on` and
-ends. `lanes` shows it `waiting on #<n> (lane <m>)`, starts lane `<m>` first, even past `--at-once`, and resumes
+ends. `lanes` shows it `waiting on #<n> (lane <m>)`, starts lane `<m>` first, within `--at-once`, and resumes
 the waiting lane once `<m>` reports. Never resume a lane only to hear the same dependency again.
 
 **"Complete all of it."** When the user tells this chat to finish, complete or work on all of the remaining

@@ -511,11 +511,11 @@ def test_lanes_start_resume_and_report(tmp_path, monkeypatch):
     lane("7", "s7")  # compacted: its continuation still runs
     lane("8", started=now - 30)  # just started: no session yet
     out = facts.lanes(batch, at_once=5, report_of="2").splitlines()
-    assert "1 issue 1 · running · 6/11 Build · round 2 · 0 min · plans 0, builds 0" in out
+    assert "1 issue 1 · running · 6/11 Build · round 2 · 10 min · plans 0, builds 0" in out
     assert "2 issue 2 · reported · ✅ Done: x" in out
     assert "3 issue 3 · stopped · ended after 48 min" in out and "RESUME 3" in out
     assert any(v.startswith("RESUME 4 after ") for v in out)  # stopped within minutes: waits first
-    assert "7 issue 7 · running · setting up · 0 min" in out and "8 issue 8 · starting" in out
+    assert "7 issue 7 · running · setting up · 50 min" in out and "8 issue 8 · starting" in out
     assert "START 5" not in out  # five at once: three running, two resuming
     assert "\n".join(out).endswith("Report of 2:\n" + report)
     assert not (batch / "3" / "session").exists() and (batch / "4" / "session").exists()
@@ -693,7 +693,7 @@ def test_a_spec_question_waits_only_when_nothing_else_is_left(tmp_path, monkeypa
     (lane / "started").write_text(str(time.time() - 1000))  # started after its inbox was written, now gone
     assert facts.lanes(lane.parent).splitlines() == [
         "1 issue 1 · ❓ waiting on your answer, here · R1: may admins edit too? · recommended: yes",
-        "ASK lane 1 (#issue): R1: may admins edit too? · recommended: yes", "WAIT"]
+        "ASK lane 1 (#1): R1: may admins edit too? · recommended: yes", "WAIT"]
     (lane / "inbox.md").write_text("admins too\n")  # answered: started again
     os.utime(lane / "inbox.md", (time.time() + 5,) * 2)
     assert facts.lanes(lane.parent).splitlines()[-1] == "RESUME 1"
@@ -1132,7 +1132,7 @@ def test_a_batch_gate_reads_its_lanes_without_starting_them(tmp_path, monkeypatc
     (batch / "2" / "run").write_text(str(tmp_path / "r2"))
     (tmp_path / "r2").mkdir()
     lane_report(tmp_path / "r2")
-    assert facts.gate(batch) == "WAIT: lanes 1 issue 1 · running · setting up · 0 min"
+    assert facts.gate(batch) == "WAIT: lanes 1 issue 1 · running · setting up · 10 min"
     (tmp_path / "r1").mkdir()
     lane_report(tmp_path / "r1")
     (batch / "1" / "run").write_text(str(tmp_path / "r1"))
@@ -1626,3 +1626,84 @@ def test_a_yes_a_coordinator_relayed_under_a_verbatim_heading_is_theirs(tmp_path
     with pytest.raises(SystemExit):
         facts.grant(run, 'review', 1, 'Ok')  # a piece of their quote is not their answer
     assert facts._quoted_instruction(run, 'they said "proceed with merge when all gates pass"')
+
+
+def test_throughput_rejoins_continued_owner(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now = time.time()
+    sessions(tmp_path, ("owner", "chat", now - 7200, None, None, now, True))
+    lane = tmp_path / "batch" / "1"
+    lane.mkdir(parents=True)
+    (lane / "brief.md").write_text("# Issue #23 example")
+    (lane / "started").write_text(str(now - 2000))
+    (lane / "run").write_text(str(tmp_path))
+    (tmp_path / "chats").write_text("owner\n")
+    assert facts.lanes(lane.parent, record=False).endswith("WAIT")
+    assert not (lane / "session").exists()
+    assert facts.lanes(lane.parent).endswith("WAIT")
+    assert (lane / "session").read_text().strip() == "owner"
+
+
+@pytest.mark.parametrize("indent, comment", [("    ", ""), ("  ", " # workers"), (" ", " # workers")])
+def test_delegation_reads_only_direct_children(tmp_path, monkeypatch, indent, comment):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        f"delegation:{comment}\n# limits\n{indent}nested:\n{indent} model: ignored\n"
+        f"{indent} max_concurrent_children: 9\n{indent}max_concurrent_children: 2\n")
+    assert facts._delegation_key("max_concurrent_children") == "2"
+    assert not facts._delegation_key("model")
+
+
+@pytest.mark.parametrize("registered", ["old", "missing", None])
+def test_lane_finds_live_goal_before_registration(tmp_path, monkeypatch, registered):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now = time.time()
+    sessions(tmp_path, ("old", "chat", now - 900, now - 300, None, now - 300, True),
+             ("new", "chat", now - 200, None, None, now, True),
+             ("history", "chat", now - 100, now - 90, None, now - 90, True),
+             ("dispatcher", None, now - 50, None, None, now, False))
+    lane = tmp_path / "batch" / "1"
+    lane.mkdir(parents=True)
+    (lane / "brief.md").write_text("# Issue #23 example")
+    (lane / "started").write_text(str(now - 900))
+    if registered is not None:
+        (lane / "session").write_text(registered)
+    (lane / "run").write_text(str(tmp_path))
+    (tmp_path / "chats").write_text("old\n")
+    with sqlite3.connect(tmp_path / "state.db") as db:
+        db.execute("CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT)")
+        goal = "INSERT INTO messages VALUES (?, 'user', 'read batch/1/brief.md')"
+        db.executemany(goal, [("dispatcher",), ("history",)])
+    if registered == "old":
+        assert "stopped · ended after 10 min" in facts.lanes(lane.parent, record=False)
+    with db:
+        db.execute(goal, ("new",))
+    db.close()
+    assert "· running" in facts.lanes(lane.parent, record=False)
+    if registered is None:
+        assert not (lane / "session").exists()
+    else:
+        assert (lane / "session").read_text() == registered
+    assert facts.lanes(lane.parent).endswith("WAIT")
+    assert (lane / "session").read_text().strip() == "new"
+
+
+def test_throughput_compact_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    batch = tmp_path / "batch"
+    for n in range(1, 36):
+        lane = batch / str(n)
+        lane.mkdir(parents=True)
+        (lane / "brief.md").write_text(f"# Issue #{n} example")
+    out = facts.lanes(batch, record=False)
+    assert out.count("START ") == 8
+    (tmp_path / "config.yaml").write_text("delegation:\n  max_concurrent_children: 2\n")
+    for n in "123":
+        (batch / n / "started").write_text("1")
+    (batch / "4" / "waits-on").write_text("#6")
+    out = facts.lanes(batch, compact=True)
+    assert "START 6" in out and "RESUME 1" in out and "RESUME 2" not in out
+    assert "queued=31" in out and "example" not in out
+    assert not (batch / "2" / "stalls").exists()
+    assert (batch / "2" / "started").read_text() == "1"
+    assert facts.lanes(batch, compact=True).endswith("WAIT")

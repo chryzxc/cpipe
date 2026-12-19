@@ -2394,6 +2394,8 @@ def _now_step(lane):
     except OSError:
         return "setting up"
     found = re.search(r"(?m)^## Step\w*\n+(.+)", text)
+    if not found:
+        found = re.search(r"(?m)^Step: (.+)", text)
     return found.group(1).strip() if found else "running"
 
 
@@ -2467,28 +2469,35 @@ def _last_reply(sid):
     return ""
 
 
-def _lane_session(lane, since):
-    """The newest sub-agent session started for this lane after `since`, found by its lane folder in the goal:
-    a lane that ended before registering a run (it found nothing to do) left no `session` file."""
+def _lane_session(lane, since, live_only=False):
+    """Prefer the newest running delegate matching the lane goal since `since`. Without a registered owner,
+    fall back to the newest ended delegate unless live_only is set."""
     root, needle = hermes_root(), f"%{lane}/brief.md%"
-    best = None
+    matches = []
     for path in [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]:
         if not path.is_file():
             continue
         try:
             db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
             try:
-                row = db.execute(
+                matches.extend(db.execute(
                     "SELECT s.id, s.started_at FROM sessions s WHERE s.started_at >= ? AND EXISTS (SELECT 1 FROM "
-                    "messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content LIKE ?) "
-                    "ORDER BY s.started_at DESC LIMIT 1", (since, needle)).fetchone()
+                    "messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content LIKE ?)",
+                    (since, needle)))
             finally:
                 db.close()
         except sqlite3.Error:
             continue
-        if row and (not best or row[1] > best[1]):
-            best = row
-    return best[0] if best else ""
+    ended = None
+    for sid, _ in sorted(matches, key=lambda row: row[1], reverse=True):
+        owner = _session(sid)
+        if not owner or owner["chat"]:
+            continue
+        if owner["running"]:
+            return owner
+        if not live_only and ended is None and owner["ended"] is not None:
+            ended = owner
+    return ended
 
 
 def _asking(lane, sid):
@@ -2500,15 +2509,31 @@ def _asking(lane, sid):
     return verdict[5:] if verdict.startswith("ASK: ") else ""
 
 
+def _delegation_key(name):
+    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    indent = None
+    for line in _read(home / "config.yaml").splitlines():
+        text = line.split("#", 1)[0].rstrip()
+        if not text:
+            continue
+        if indent is None:
+            if text == "delegation:":
+                indent = 0
+            continue
+        depth = len(text) - len(text.lstrip())
+        if not depth:
+            break
+        indent = indent or depth
+        key, _, value = text.strip().partition(":")
+        if depth == indent and key == name:
+            return value.strip().strip("'\"")
+    return ""
+
+
 def delegation_note():
     """A warning for the dispatcher when its lanes would not run on its own model: Hermes' default delegation with
     `delegation.model` set runs every sub-agent on that model (parallel.md, Start)."""
-    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    block = re.search(r"(?ms)^delegation:[ \t]*\n(.*?)(?=^\S|\Z)", _read(home / "config.yaml") + "\n")
-
-    def key(name):
-        found = block and re.search(rf"(?m)^  {name}:[ \t]*(.*)$", block.group(1))
-        return found.group(1).split("#")[0].strip().strip("'\"") if found else ""
+    key = _delegation_key
     if key("backend") not in ("", "default") or not key("model"):
         return ""
     return (f"⚠️ Lanes run on the sub-agent model {key('model')} (delegation.model in config.yaml), not on this "
@@ -2528,32 +2553,56 @@ def _batch_gate(batch):
         return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)"
     if out[-1] == "DONE":
         return "PASS"
-    return "WAIT: lanes " + ", ".join(line for line in out if re.match(r"\d+ ", line) and " · reported" not in line)
+    live = [line for line in out if re.match(r"\d+ ", line) and " · reported" not in line]
+    if len(live) > 3:
+        return f"WAIT: lanes {len(live)} outstanding, {sum(line.endswith(' · queued') for line in live)} queued"
+    return "WAIT: lanes " + ", ".join(live)
 
 
-def lanes(batch, at_once=4, report_of=None, record=True):
+def lanes(batch, at_once=8, report_of=None, record=True, compact=False):
     """Each lane of a --parallel batch with its state, then what to do: START, RESUME, WAIT or DONE. A START or
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
     record=False only reads (the batch's gate)."""
     batch = Path(batch)
     rows, todo, running, queued, now, needed, stalled = [], [], 0, [], time.time(), set(), []
+    limit = _delegation_key("max_concurrent_children")
+    at_once = min(at_once, max(1, int(limit)) if limit.isdecimal() else 10)
+    pending_stalls, counts = {}, {}
     issues = {}  # issue number -> lane, from each brief's first line ("# 74 Feat: ...")
-    for lane in batch.iterdir():
-        if (lane / "brief.md").exists() and (m := re.match(r"#*\s*#?(\d+)\b", (lane / "brief.md").read_text())):
+    titles, labels = {}, {}
+    for lane in sorted(batch.iterdir(), key=lambda p: (len(p.name), p.name)):
+        if not (lane / "brief.md").is_file():
+            continue
+        with (lane / "brief.md").open() as brief:
+            titles[lane] = brief.readline().lstrip("# ").strip()
+        if m := re.match(r"(?:(?:issue|pr)\s+)?#?(\d+)\b", titles[lane], re.I):
             issues.setdefault(m[1], lane.name)
+            labels[lane] = m[1]
     requested_report = ""
-    for lane in sorted((p for p in batch.iterdir() if (p / "brief.md").exists()), key=lambda p: (len(p.name), p.name)):
-        issue = (lane / "brief.md").read_text().splitlines()[0].lstrip("# ").strip()
+    for lane, issue in titles.items():
+        label = labels.get(lane, issue.split(" ", 1)[0])
         sid = _read(lane / "session")
         started = float(_read(lane / "started") or 0) or None
         if started is None:  # started by hand, outside `lanes`: its session or run file says when
             marks = [f.stat().st_mtime for f in (lane / "session", lane / "run") if f.exists()]
             started = min(marks) if marks else None
-        if not sid and started:  # it ended before registering a run: its goal names its brief
-            sid = _lane_session(f"{batch.name}/{lane.name}", started - 60)
-            if sid and record:
+        s = _session(sid) if sid else None
+        # A continued child keeps its original start time. Recover its registered owner
+        # before searching newer goals; never resurrect a finished session from history.
+        if started and not (s and (s["running"] or s["chat"])):
+            run = _read(lane / "run")
+            for previous in reversed(_read(Path(run) / "chats").split() if run else []):
+                owner = _session(previous)
+                if owner and owner["running"] and not owner["chat"]:
+                    sid, s = owner["id"], owner
+                    break
+            else:
+                since = max(started - 60, s["started"]) if s else started - 60
+                candidate = _lane_session(f"{batch.name}/{lane.name}", since, live_only=bool(sid))
+                if candidate:
+                    sid, s = candidate["id"], candidate
+            if sid and record and sid != _read(lane / "session"):
                 (lane / "session").write_text(sid + "\n")
-        s = _session(sid)
         if s:
             sid = s["id"]
         ended = s["ended"] if s else None
@@ -2566,7 +2615,9 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             state = f"taken over in its chat · {_now_step(lane)}"
             running += 1
         elif s and s["running"]:  # with its time and rounds, so a progress answer has the figures (parallel.md)
-            state = f"running · {_now_step(lane)} · {int(now - (lane / 'brief.md').stat().st_mtime) // 60} min" + _lane_rounds(lane)
+            elapsed = max(0, int(now - s["started"]) // 60)
+            state = "running" if compact and lane.name != report_of else (
+                f"running · {_now_step(lane)} · {elapsed} min" + _lane_rounds(lane))
             running += 1
         elif waits and any(not _lane_report(batch / issues[n], _read(batch / issues[n] / "session")) for n in waits):
             state = "waiting on " + ", ".join(f"#{n} (lane {issues[n]})" for n in waits)  # parallel.md, Depends on
@@ -2583,7 +2634,7 @@ def lanes(batch, at_once=4, report_of=None, record=True):
         elif (ask := _asking(lane, sid)) and (
                 not (lane / "inbox.md").exists() or (lane / "inbox.md").stat().st_mtime < (ended or started)):
             state = "❓ waiting on your answer, here · " + ask
-            stalled.append(f"lane {lane.name} (#{issue.split(' ', 1)[0].lstrip('#')}): {ask}")
+            stalled.append(f"lane {lane.name} (#{label}): {ask}")
         else:
             ran = ended - s["started"] if s and ended else None
             how = f"ended after {int(ran) // 60} min" if ran is not None else "its session is gone"
@@ -2597,28 +2648,40 @@ def lanes(batch, at_once=4, report_of=None, record=True):
             if stalls >= STALL_AT:
                 why = _last_reply(sid) or "no reply"
                 state = f"⛔ stalled · {stalls + 1} runs, no new evidence · {why}"
-                stalled.append(f"lane {lane.name} (#{issue.split(' ', 1)[0].lstrip('#')}): {why}")
-                rows.append(f"{lane.name} {issue} · {state}")
-                continue
-            if record:
-                (lane / "stalls").write_text(f"{stalls + 1}\n") if not fresh else (lane / "stalls").unlink(
-                    missing_ok=True)
-            wait = int(ended + 2 * QUICK - now) if ended and ran is not None and ran < QUICK else 0
-            todo.append(f"RESUME {lane.name}" + (f" after {wait}" if wait > 0 else ""))
-        rows.append(f"{lane.name} {issue} · {state}")
-    # A lane others wait on starts first, even past --at-once: nothing waiting on it can finish before it does.
-    first = [f"START {name}" for name in queued if name in needed]
-    queued = [name for name in queued if name not in needed]
-    free = max(at_once - running - len(todo) - len(first), 0)
-    todo = first + todo + [f"START {name}" for name in queued[:free]]
+                stalled.append(f"lane {lane.name} (#{label}): {why}")
+            else:
+                pending_stalls[lane.name] = 0 if fresh else stalls + 1
+                wait = int(ended + 2 * QUICK - now) if ended and ran is not None and ran < QUICK else 0
+                todo.append(f"RESUME {lane.name}" + (f" after {wait}" if wait > 0 else ""))
+        kind = state.split()[0]
+        kind = {"⛔": "stalled", "❓": "asking"}.get(kind, kind)
+        counts[kind] = counts.get(kind, 0) + 1
+        if not compact or lane.name == report_of:
+            rows.append(f"{lane.name} {issue} · {state}")
+        elif kind in ("waiting", "taken"):
+            rows.append(f"{lane.name} · {state}")
+
+    if compact:
+        rows.insert(0, " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    # Prerequisites first; never charge a retry or reserve a slot for deferred work.
+    todo.extend(f"START {name}" for name in queued)
+    todo.sort(key=lambda action: action.split()[1] not in needed)
+    deferred = len(todo) > max(0, at_once - running)
+    todo = todo[:max(0, at_once - running)]
     for verdict in todo:
         name = verdict.split()[1]
         if record and " after " not in verdict:
+            if name in pending_stalls:
+                marker = batch / name / "stalls"
+                if pending_stalls[name]:
+                    marker.write_text(f"{pending_stalls[name]}\n")
+                else:
+                    marker.unlink(missing_ok=True)
             (batch / name / "started").write_text(f"{now:.0f}\n")
             (batch / name / "session").unlink(missing_ok=True)
     note = delegation_note() if any(" after " not in t for t in todo) else ""
     if not todo:
-        todo = ["WAIT"] if running or queued or stalled else ["DONE"]
+        todo = ["WAIT"] if running or queued or stalled or deferred else ["DONE"]
     # Each lane that needs the user is asked now, in this reply, not when the other lanes finish (parallel.md).
     out = ([note] if note else []) + rows + [f"ASK {q}" for q in stalled] + todo
     if requested_report:
@@ -2770,8 +2833,8 @@ ARGS = {
     "cost": (2, 2, {"--start": False, "--reopen": False, "--final": False},
              "cost <run dir> <worktree> [--start [--reopen] | --final]"),
     "port": (2, 2, {"--repo": True}, "port <source commit or from..to> <base> [--repo <source repository>]"),
-    "lanes": (1, 1, {"--at-once": True, "--report": True, "--read-only": False},
-              "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only]"),
+    "lanes": (1, 1, {"--at-once": True, "--report": True, "--read-only": False, "--compact": False},
+              "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only] [--compact]"),
 }
 # Commands whose first argument is a run or batch directory that must already exist.
 NEEDS_DIR = {"compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
@@ -2969,9 +3032,10 @@ def main(argv):
         print(port(args[0], args[1], opt.get("--repo")))
     elif cmd == "lanes":
         record = "--read-only" not in args
-        args = [a for a in args if a != "--read-only"]
+        compact = "--compact" in args
+        args = [a for a in args if a not in ("--read-only", "--compact")]
         opt = dict(zip(args[1::2], args[2::2]))
-        print(lanes(args[0], int(opt.get("--at-once", 4)), opt.get("--report"), record=record))
+        print(lanes(args[0], int(opt.get("--at-once", 8)), opt.get("--report"), record=record, compact=compact))
     else:
         raise SystemExit(__doc__)
 

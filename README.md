@@ -175,7 +175,7 @@ In any Hermes chat, inside or near the repository:
 | `/cpipe <task>` | Delivers the task as a supervised run that survives gateway restarts and reports back in the same chat |
 | `/cpipe merge\|push\|ready\|reopen\|skip <gate>\|pause\|resume\|stop\|status\|note <text>` | Your order to this chat's supervised run, carried out at once without a model |
 | `/cpipe --classic <task>` | The previous engine, run turn by turn in the chat |
-| `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to four at once, each reporting back here |
+| `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to eight at once, each reporting back here |
 | `/cpipe-kanban [--parallel] <task>` | One Kanban tracking card for the entire run, with separate specialist sessions under it |
 | `/cpipe-inherit <task>` | The same, with every profile inheriting this chat's model and provider for this run only |
 | `/cpipe-spec <task>` | Your plan profile works out the spec with you first, its questions shown as choices to pick; then the run delivers it unattended |
@@ -793,7 +793,7 @@ run. It starts lanes, posts each lane's report as it arrives, and writes a summa
 - The chat finds each issue's repository once and hands it to the lane. When the chat is not in that repository,
   a candidate counts only when its own remote holds the branch the task branches from; the task's issues decide
   between candidates that do.
-- Up to four lanes run at once (name another number in the task, at most Hermes' `max_concurrent_children`); the
+- Up to eight lanes run at once (name another number in the task, at most Hermes' `max_concurrent_children`); the
   rest start as lanes finish. Hermes' delegation config sets each lane's turns and time
   (`delegation.max_iterations`, `delegation.child_timeout_seconds`).
 - A lane runs on the model Hermes gives sub-agents. When that is a pinned `delegation.model` rather than the

@@ -11,6 +11,11 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
   `active <run dir>`: the dispatcher reads this session and the current step from them, and the run's rules stay
   pinned in this session. A lane folder that already has a `run` (the lane was started again), or a brief that
   names a run folder: write it there, run `active <run dir>` first, then continue that run (`continue.md`).
+- **Keep handoffs small.** On resume read the checkpoint, new inbox entries and open criterion first.
+  Reuse verified evidence only for the same revision, inputs and scope. Send file references and the
+  failing assertion instead of full logs. Before another build check `rounds`: apply `recovery.md`'s
+  speed budget now, not after another launch. Never repeat a failed attempt without a changed input,
+  diagnosis or repair; keep required checks and independent review.
 - **Wait on each step.** A sub-agent ends when its turn ends, and no notification wakes it. Run each role step
   (`roles.md`, Run) and other long work (installs, the baseline) in the background, then wait on the role steps
   with one foreground command: `sh <skill dir>/bin/wait.sh <run dir> 390 <run dir>/logs/<role>-<n>.txt ...`, every
