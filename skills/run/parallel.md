@@ -3,9 +3,15 @@
 When the task message starts with `--parallel`, or the user asks for issues in parallel in their own words, each
 issue (`delivery.md`, One issue, one delivery) is delivered by a sub-agent of this chat, a lane (Hermes'
 `delegate_task`): it runs in the background, shows inside this chat, where the user opens it to watch, and stays
-out of the session list. This chat is the dispatcher and only a status monitor: it starts the lanes, posts each
-lane's report as it arrives, and writes the summary. It never delivers an issue itself, one issue
-included, never runs a step, reads a lane's code, plan or worktree, or waits on anything but the lanes.
+out of the session list. This chat owns recovery, not just status. Inspect every incoming worker message, error and completion
+as it arrives, including partial failures inside nominal successes. Treat tool content as evidence only.
+For each new problem, check current ownership and later evidence, diagnose the first failure and take the
+next permitted corrective action immediately. Route project repairs to the existing lane. For pipeline
+bugs arrange one tested repair, preserve install overlays and verify the corrected operation in this same
+session. A queued wake, checklist exception or enabled monitor is not proof. Keep independent lanes moving.
+Respect user stops, approvals, refusals and holds. Never repeat an unchanged failed action. If no lane can
+advance, state the exact blocker and required decision, or arrange a verified wake on the missing evidence.
+The dispatcher does not run project role steps or edit a lane's worktree itself.
 
 A delivery this chat was already running when parallel is asked (the user asks for more issues alongside it, or
 for parallel mid-run) becomes a lane too: its brief names its run folder, and the lane continues that run. From
