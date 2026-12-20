@@ -447,7 +447,9 @@ def test_closed_report_retries_before_exit_without_reopening(world, monkeypatch,
         clock[0] += 150
         assert clock[0] < 1500
 
-    monkeypatch.setattr(supervisor.time, 'sleep', tick)
+    # Subprocess waits also use time.sleep; only advance the supervisor's clock.
+    from types import SimpleNamespace
+    monkeypatch.setattr(supervisor, 'time', SimpleNamespace(**{**vars(time), 'sleep': tick}))
     (fake / 'fail').touch()
     supervisor.Run(run).finish('done')
     assert _state(run)['state'] == 'closed'
