@@ -1781,7 +1781,30 @@ def _retry_keys(text):
     return keys
 
 
-def _check_retry(run, role, round_, task):
+def _resume_preflight(text):
+    return re.fullmatch(
+        r"Error: Resume retains gateway session policy; creation overrides are unsupported on resume\. "
+        r"-m/--model, --provider differ from this session's launch: resume without them and use /model after resuming to switch\.\n"
+        r"(?:\ncpipe_review_patch: (?P<patch>[0-9a-f]{64})\n)?"
+        r"cpipe_profile: (?P<profile>[\w-]+)\ncpipe_resume: (?P<session>local-[0-9a-f]{64})\n"
+        r"(?:cpipe_gap: (?P<gap>.+)\n)?cpipe_head: (?P<head>[0-9a-f]{40})\nexit 2", text)
+
+
+def _same_preflight(run, role, log, tree):
+    # Keep the launch in the cap ledger so a second non-start exhausts recovery.
+    match = _resume_preflight(_read(log))
+    if not match or role not in ('review', 'security') or not tree:
+        return False
+    gap = os.environ.get('CPIPE_REVIEW_GAP', '')
+    return (match['profile'] == os.environ.get('CPIPE_BRIEF_PROFILE')
+            and match['session'] == os.environ.get('CPIPE_BRIEF_RESUME')
+            and (match['gap'] or '') == gap
+            and match['head'] == _git_out(tree, 'rev-parse', 'HEAD')
+            and (match['patch'] or '') == review_digest(tree, match['head'])
+            and not cap(run, role, tree, gap))
+
+
+def _check_retry(run, role, round_, task, resume_tree=None):
     keys = _retry_keys(task)
     for archived in (*run.glob(f'card-{role}-*.md'), *(run / 'logs').glob(f'query-{role}-*.md')):
         number = archived.stem.rsplit('-', 1)[-1]
@@ -1796,6 +1819,9 @@ def _check_retry(run, role, round_, task):
         if not keys and old:
             raise ValueError('missing Retry for an existing role handoff; identify the open criterion, revision and new evidence')
         if duplicate := keys & old:
+            if (keys == old and resume_tree and archived.parent == run / 'logs'
+                    and _same_preflight(run, role, archived.with_name(f'{role}-{number}.txt'), resume_tree)):
+                continue
             raise ValueError('unchanged retry for ' + ', '.join(sorted({key[0] for key in duplicate})) +
                              '; reconcile the prior result or use a materially different check')
 
@@ -1820,7 +1846,7 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
         path = path.with_name(f"brief-{role}.md")
     task = path.read_text()
     try:
-        _check_retry(Path(run_dir), role, round_, task)
+        _check_retry(Path(run_dir), role, round_, task, worktree if resume else None)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     guidance = [line] if (line := _context_line(run_dir, worktree)) else []
@@ -1879,12 +1905,7 @@ def _review_receipts(run_dir, tree, role):
         if re.search(r"(?im)\bprovider[ _-]+(?:refus|deni)|\brefused by (?:the )?provider\b|"
                      r"^\s*(?:refus(?:al|ed)\b|approval (?:required|denied)|permission denied)", text):
             outcome = "refused"
-        elif (head and text.endswith("\nexit 2") and re.fullmatch(
-                r"Error: Resume retains gateway session policy; creation overrides are unsupported on resume\. "
-                r"-m/--model, --provider differ from this session's launch: resume without them and use /model after resuming to switch\.\n"
-                r"(?:\ncpipe_review_patch: [0-9a-f]{64}\n)?"
-                r"cpipe_profile: [\w-]+\ncpipe_resume: local-[0-9a-f]{64}\n"
-                r"(?:cpipe_gap: .+\n)?cpipe_head: [0-9a-f]{40}\nexit 2", text)):
+        elif head and _resume_preflight(text):
             outcome = "resume-preflight"
         elif head and text.endswith("\nexit 124"):
             outcome = "timeout"

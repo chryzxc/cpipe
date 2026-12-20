@@ -102,7 +102,7 @@ mark_this=$mark mark=  # a round already launched is not refused: its own launch
 mark=$mark_this
 candidate=$(mktemp "$r/logs/.query-$role-$n.XXXXXX") || exit 2
 trap 'rm -f "$candidate" "$candidate.why"' 0
-python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$candidate" 2>"$candidate.why" ||
+CPIPE_BRIEF_PROFILE="$profile" CPIPE_BRIEF_RESUME="$resume" python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$candidate" 2>"$candidate.why" ||
   refuse 2 "brief refused: $(cat "$candidate.why")"
 gap=${CPIPE_REVIEW_GAP:-}; unset CPIPE_REVIEW_GAP
 head=$(git -C "$w" rev-parse HEAD 2>/dev/null)

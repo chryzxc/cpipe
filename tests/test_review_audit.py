@@ -49,7 +49,7 @@ def test_no_successful_session_blocks_first_review(tmp_path, body):
 
 @pytest.mark.parametrize('role', ['review', 'security'])
 @pytest.mark.parametrize('dirty', [False, True])
-def test_resume_policy_preflight_is_not_coverage(tmp_path, role, dirty):
+def test_resume_policy_preflight_is_not_coverage(tmp_path, role, dirty, monkeypatch):
     tree, run = _reviewed_run(tmp_path, 0)
     footer = ''
     if dirty:
@@ -64,8 +64,30 @@ def test_resume_policy_preflight_is_not_coverage(tmp_path, role, dirty):
         record(tree, run, 1, role=role, body=prefix + body, end='exit 2\n')
         assert facts.unreviewed(run, tree, role)
         assert bool(facts.cap(run, role, tree)) == bool(prefix)
+        task = 'Retry: item-1 | frozen | delta review'
+        (run / 'logs' / f'query-{role}-1.md').write_text(task)
+        (run / f'brief-{role}-2.md').write_text(task)
+        monkeypatch.setenv('CPIPE_BRIEF_PROFILE', 'tester')
+        monkeypatch.setenv('CPIPE_BRIEF_RESUME', 'local-' + 'b'*64)
+        with pytest.raises(SystemExit, match='unchanged retry'):
+            facts.brief(run, tree, role, 2, resume=True)
+        monkeypatch.setenv('CPIPE_BRIEF_RESUME', 'local-' + 'a'*64)
+        if prefix:
+            with pytest.raises(SystemExit, match='unchanged retry'):
+                facts.brief(run, tree, role, 2, resume=True)
+        else:
+            assert task in facts.brief(run, tree, role, 2, resume=True)
+            for key in ('CPIPE_BRIEF_PROFILE', 'CPIPE_REVIEW_GAP'):
+                with monkeypatch.context() as changed:
+                    changed.setenv(key, 'different')
+                    with pytest.raises(SystemExit, match='unchanged retry'):
+                        facts.brief(run, tree, role, 2, resume=True)
+            with pytest.raises(SystemExit, match='unchanged retry'):
+                facts.brief(run, tree, role, 2, resume=False)
     record(tree, run, 2, role=role, body=body, end='exit 2\n')
     assert facts.cap(run, role, tree)
+    with pytest.raises(ValueError, match='unchanged retry'):
+        facts._check_retry(run, role, 3, task, tree)
 
 
 def test_security_freshness_is_independent(tmp_path, monkeypatch):
