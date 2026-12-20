@@ -4,7 +4,7 @@ import re, sqlite3, time, os, subprocess, argparse, sys
 from pathlib import Path
 
 problem = re.compile(
-    r"timed out|unwritten cell|blocked|refus|denied|fail|not delivered|not verified|unverified|exception|no (?:active |live |lane )*worker|stalled|not pushed|unreviewed|nothing was pushed|timeout|traceback|lifecycle guard|not recorded",
+    r"CAP:|timed out|unwritten cell|blocked|refus|denied|fail|not delivered|not verified|unverified|exception|no (?:active |live |lane )*worker|stalled|not pushed|unreviewed|nothing was pushed|timeout|traceback|lifecycle guard|not recorded",
     re.I,
 )
 
@@ -44,7 +44,7 @@ def pending(q, owner):
     ids = [
         str(i)
         for (i,) in q.execute(
-            "select id from events where owner=? and id>coalesce((select through_id from receipts where owner=?),0) order by id limit 200",
+            "select id from events where owner=? and id>coalesce((select through_id from receipts where owner=?),0) order by id limit 500",
             (owner, owner),
         )
     ]
@@ -87,6 +87,8 @@ RULES = [
     (re.compile(pattern, re.I), label)
     for pattern, label in [
         (r"lifecycle guard|refused|permission denied|approval required", "hold"),
+        (r"CAP: coverage already attempted", "reconcile-coverage"),
+        (r"CAP: (review|security) has run", "focused-checks"),
         (r"unwritten cell", "report-template"),
         (r"unreviewed", "review"),
         (r"no (?:active |live |lane )*worker|stalled", "idle"),
@@ -94,6 +96,10 @@ RULES = [
         (r"timeout|timed out", "timeout"),
     ]
 ]
+
+
+def classify(text):
+    return next((name for pattern, name in RULES if pattern.search(text)), None)
 
 
 def triage(db, q, owner):
@@ -111,7 +117,7 @@ def triage(db, q, owner):
         if mid not in ids or role not in ("assistant", "tool"):
             continue
         text = text or ""
-        label = next((name for pattern, name in RULES if pattern.search(text)), None)
+        label = classify(text)
         if label or problem.search(text):
             result[mid] = label or "diagnose"
     return result

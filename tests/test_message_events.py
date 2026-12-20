@@ -91,3 +91,12 @@ def test_verify_reports_preserves_holds_and_never_closes(tmp_path):
     assert events.verify_reports([tmp_path], check) == {tmp_path: "verified"}
     (tmp_path / "hold.json").touch()
     assert events.verify_reports([tmp_path], check) == {}
+
+
+def test_cap_is_not_a_provider_refusal():
+    assert (
+        events.classify("step.sh: CAP: coverage already attempted here")
+        == "reconcile-coverage"
+    )
+    assert events.classify("CAP: review has run 5 times") == "focused-checks"
+    assert events.classify("provider refused. CAP: review has run") == "hold"
