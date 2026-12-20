@@ -1036,7 +1036,10 @@ def check_report(run_dir, *, sid=None, close=True, draft=False):
     problems += [f"Proof line changed or missing: {line}" for line in proof if line not in text]
     if not draft and (usage := _report_usage(run_dir)) and usage not in text:
         problems.append('keep the frozen usage receipt verbatim')
-    problems += [f"unwritten cell {cell}" for cell in sorted(set(re.findall(r"<[^<>\n]+>", skeleton))) if cell in text]
+    # Literal addresses in required evidence are not editable template fields.
+    cells = set(re.findall(r"<[^<>\n]+>", skeleton))
+    problems += [f"unwritten cell {cell}" for cell in sorted(cells)
+                 if cell in text and not re.fullmatch(r"<[^@<>\s]+@[^@<>\s]+>", cell)]
     if problems:
         return "FIX: " + "; ".join(problems)
     if draft:
