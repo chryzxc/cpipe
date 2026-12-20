@@ -144,7 +144,19 @@ after the base moved (an update onto it, a merge from it), read what the base no
 calling anything a regression. Behavior the base already has is not one; a test this change added that expects
 otherwise is wrong, so fix the test to the base's behavior and say so in the report.
 
-After the delta review, rerun only affected checks. Record which revision each result covers.
+After the delta review, rerun only affected checks. Record which revision each result covers. For each reused
+check cite its log, revision, inputs and result in `Checks run:`; confirm the code path, dependencies and
+configuration it exercised are unchanged. If uncertain, rerun it. The launcher's prior log pointer is a lead,
+not proof. Never carry a verdict forward or skip required reviews, security checks or final gates.
+
+**Repeated findings.** Keep the reviewer's `Finding: path:line problem` with its disposition and evidence.
+If the same problem survives two completed reviews of that role and scope, stop repeating the repair. Compare
+the failed attempts, isolate the cause with a different diagnostic or fix, and add one factual line to the next
+brief: `Changed approach: different repair or diagnostic | focused check and result`. Include existing `Retry:`
+fields when required. For an already settled item, cite the distinguishing evidence instead of changing code.
+The launcher checks matching finding lines and rejects missing or repeated approaches before spending a round.
+Apply the same rule manually to older free-form replies and moved lines. A new hash, rewording or invented gap
+is not a different approach. If stuck use `recovery.md`; never retry a refusal or waive the delta.
 
 **Every change is reviewed.** No code reaches a report, a ready PR or a merge that a reviewer has not seen. A
 later code edit (a fix of the delta's findings, conflict resolution, cleanup, a fix after QA) gets its own delta
