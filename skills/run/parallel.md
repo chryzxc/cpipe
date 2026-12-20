@@ -165,10 +165,11 @@ dispatch above. Never infer a worker stopped from a missing result; reconcile ow
 `<n> <issue> · <its status line> · <its pull request or branch>`. Reconcile the tracking card in board mode
 (`kanban.md`, Tracking card), then `active <batch dir> --done`. The lanes' own reports are already in the chat.
 
-## In a lane
-
-A lane follows `lane.md`, not this file.
-
 ## Persistent recovery controller
 
 For deployments with a configured local supervisor run `python bin/cpipe_events.py OWNER JOB --after MESSAGE_ID --run BATCH` under the service manager. Repeat `--run` for additional batch directories and optionally `--report-run PATH` for trusted report directories. Use the registration cursor, not the latest message at restart. Use one controller per owner and one existing review job; no chat injection. It reads only the specified family, stores IDs and classes, and requests review on incidents, not ordinary traffic. Holds and ended owners suspend dispatch except that transport orphan reaping preserves external incident review, not permission to restart a chat. The job must check current ownership, actual gates and user instructions, including stop requests, before repairs. Inspect `triage(db,q,owner)` and confirm real outcomes before `ack(q,owner,last_processed_id)`; wake success is not resolution. Report verification never closes a run. Unacknowledged incidents retry after three minutes. Keep the metadata watchdog as a fallback for silent workers.
+For a handoff, start `python bin/session_watch.py ORIGINAL RECOVERY --after MESSAGE_ID` in the recovery chat as a bounded background job with a 60-second heartbeat and completion notification; renew while work remains. Do not use watch patterns for recurring signals: they shut off after repeated hits. Use the cursor before the first recovery delegation. It checks both session trees every second, records only message IDs, session IDs and classifications, and signals worker silence, exit and lost ownership. The per-pair journal survives restarts. A signal is not a repair: inspect the exact failure, confirm ownership and verify the outcome before closing.
+
+## In a lane
+
+A lane follows `lane.md`, not this file.

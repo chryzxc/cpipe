@@ -168,6 +168,66 @@ def verify_reports(runs, check):
     return outcomes
 
 
+def observe(db, q, owner, recovery, after, now, silence=180):
+    """Private journal per handoff. Follow both trees, not the first pending page."""
+    import json
+
+    q.execute('create table if not exists observed(id integer primary key,sid text,kind text)')
+    q.execute('create table if not exists states(sid text primary key,status text)')
+    cursor = q.execute('select max(id) from observed').fetchone()[0] or after
+    family = """with recursive family(id) as (
+        select ? union select ? union select s.id from sessions s join family f on s.parent_session_id=f.id)
+        """
+    roots = (owner, recovery)
+    alerts = []
+    live = 0
+    with q:
+        for mid, sid, role, body in db.execute(family +
+                'select id,session_id,role,content from messages where id>? and session_id in family order by id',
+                (*roots, cursor)):
+            label = None
+            if sid != recovery and role in ('assistant','tool'):
+                text = body or ''
+                if role == 'tool':
+                    try:
+                        data = json.loads(text)
+                    except (ValueError, RecursionError):
+                        data = None
+                    if isinstance(data, dict):
+                        if data.get('exit_code') not in (None, 0) or data.get('success') is False or data.get('error'):
+                            label = 'exit'
+                        text = str(data.get('error') or data.get('output') or '')
+                        if not label and data.get('exit_code') == 0:
+                            text = '\n'.join(line for line in text.splitlines() if re.match(
+                                r'(?i)^\s*(?:FIX:|CAP:|BLOCKED\b|ERROR\b|FAIL(?:ED)?\b|Traceback|approval required|UNREVIEWED\b)', line))
+                label = classify(text) or label
+                if not label and problem.search(text):
+                    label = 'diagnose'
+            q.execute('insert or ignore into observed values(?,?,?)', (mid,sid,label or role))
+            if label:
+                alerts.append((sid,mid,label))
+
+        def transition(sid, status):
+            previous = q.execute('select status from states where sid=?',(sid,)).fetchone()
+            if previous != (status,):
+                q.execute('insert or replace into states values(?,?)',(sid,status))
+                if status not in ('active','busy'):
+                    alerts.append((sid,0,status))
+
+        rows = db.execute(family + 'select s.id,s.ended_at,s.end_reason,s.started_at from sessions s where s.id in family and (s.ended_at is null or s.id in (?,?) or exists(select 1 from messages m where m.session_id=s.id and m.id>?))', (*roots,*roots,after))
+        for sid, end, reason, start in rows:
+            if end is not None:
+                transition(sid, 'orphan' if reason=='ws_orphan_reap' else 'ended')
+            elif sid not in roots:
+                live += 1
+                last = db.execute('select max(timestamp) from messages where session_id=?',(sid,)).fetchone()[0]
+                transition(sid,'silent' if now-(last or start or now)>=silence else 'active')
+            else:
+                transition(sid,'active')
+        transition('@workers','busy' if live else 'empty')
+    return alerts
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Recover active cpipe incidents using a fixed supervisor job"
