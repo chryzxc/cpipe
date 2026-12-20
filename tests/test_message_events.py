@@ -5,6 +5,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/run/bin"))
 import cpipe_events as events
 
 
+def test_recovery_offers_unheld_alternative(tmp_path, monkeypatch):
+    from test_facts import facts as cpipe
+    monkeypatch.setitem(sys.modules, "cpipe", cpipe)
+    for n in ('1', '2'):
+        (tmp_path/n).mkdir()
+    (tmp_path/'1/hold.json').touch()
+    monkeypatch.setattr(cpipe, 'lanes', lambda *a, **k: 'ALTERNATIVES 2\nRESUME 1')
+    signal = events.recovery_signal([tmp_path])
+    assert ':2:' in signal and ':1:' not in signal
+    (tmp_path/'2/hold.json').touch()
+    assert not events.recovery_signal([tmp_path])
+
+
+def test_failed_wake_is_not_acknowledged():
+    assert not events.wake([sys.executable, '-c', 'raise SystemExit(1)'])
+    assert events.wake([sys.executable, '-c', 'pass'])
+
+
 def test_wake_on_problem_not_every_heartbeat():
     q = sqlite3.connect(":memory:")
     events.init(q)
@@ -100,6 +118,26 @@ def test_cap_is_not_a_provider_refusal():
     )
     assert events.classify("CAP: review has run 5 times") == "focused-checks"
     assert events.classify("provider refused. CAP: review has run") == "hold"
+
+
+def test_quiet_orphan_recovers_eligible_work_once_not_holds(tmp_path):
+    db, q = sqlite3.connect(':memory:'), sqlite3.connect(tmp_path/'events')
+    events.init(q)
+    db.executescript("create table sessions(id,parent_session_id,ended_at,end_reason);"
+                     "create table messages(id integer primary key,session_id,role,content);"
+                     "insert into sessions values('root',null,1,'ws_orphan_reap')")
+    calls = []
+    def check(now, signal, held=False):
+        return events.cycle(db, q, 'root', 0, now, held, lambda _, p: not calls.append(p), signal)
+    assert check(10, 'RESUME 1', True) == 'held'
+    assert check(11, '') == 'quiet'
+    assert check(12, 'RESUME 1') == 'requested'
+    assert check(14, 'RESUME 1') == 'waiting'
+    assert check(200, 'RESUME 1') == 'waiting'
+    assert calls == [{0: 'orphan-reconcile'}]
+    db.execute("insert into messages values(1,'root','tool','approval required')")
+    assert check(300, 'START 2') == 'held'
+    assert len(calls) == 1
 
 
 def test_orphan_keeps_incident_recovery_but_not_explicit_stop():

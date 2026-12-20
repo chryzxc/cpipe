@@ -95,7 +95,9 @@ def slow_lane(lane, sid, now, alerts=None):
         evidence = cpipe._lane_evidence(lane)
         if evidence is None:
             return None
-        last = max([last] + [f.stat().st_mtime for f in evidence if f.is_file() and not f.is_symlink()])
+        target = cpipe._read(lane / 'run')
+        run = Path(target) if target else None
+        last = max([last] + [f.stat().st_mtime for f in evidence if cpipe.progress_file(f, run)])
     except (OSError, ValueError, TypeError):
         return None
     return next((m for m in (40, 20, 10) if now-last >= m*60), None)

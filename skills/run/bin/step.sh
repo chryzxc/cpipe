@@ -111,6 +111,8 @@ snapshot() {
 }
 digest=
 if [ -n "$pending" ]; then
+  python3 "$(dirname "$0")/review_convergence.py" "$r" "$w" "$role" "$gap" "$candidate" >>"$candidate" 2>"$candidate.why" ||
+    refuse 2 "review guidance: $(cat "$candidate.why")"
   if [ -n "$head" ] && [ -z "$gap" ]; then
     digest=$(snapshot) || exit 2
     if [ -n "$digest" ]; then

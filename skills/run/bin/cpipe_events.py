@@ -167,7 +167,32 @@ def triage(db, q, owner):
     return result
 
 
-def cycle(db, q, owner, start, now, held, dispatch):
+def recovery_signal(batches):
+    """Read-only hint; dispatch remains the registered supervisor's responsibility."""
+    import cpipe
+    selected = []
+    for i, batch in enumerate(batches):
+        if not batch.is_dir() or batch.is_symlink() or (batch/'hold.json').exists():
+            return ''
+        text = cpipe.lanes(batch, record=False, compact=True)
+        actions = re.findall(r'^(START|RESUME) (\d+)$', text, re.M)
+        slots = len(actions)
+        alternatives = re.findall(r'^ALTERNATIVES ([0-9 ]+)$', text, re.M)
+        if slots and alternatives:
+            actions.extend(('ALT', n) for n in alternatives[0].split())
+        for op, name in actions:
+            lane = batch/name
+            target = cpipe._read(lane/'run')
+            if (lane/'hold.json').exists() or (target and (Path(target)/'hold.json').exists()):
+                continue
+            selected.append(f'{i}:{op}:{name}:{cpipe._read(lane/"started")}')
+            slots -= 1
+            if not slots:
+                break
+    return ','.join(selected)
+
+
+def cycle(db, q, owner, start, now, held, dispatch, recovery=''):
     if held:
         return "held"
     row = db.execute("select ended_at from sessions where id=?", (owner,)).fetchone()
@@ -184,7 +209,8 @@ def cycle(db, q, owner, start, now, held, dispatch):
         if reason != ("ws_orphan_reap",):
             return "held"
     scan(db, q, owner, start)
-    if not pending(q, owner):
+    signal = recovery if row[0] is not None else ''
+    if not signal and not pending(q, owner):
         return "quiet"
     with q:
         q.execute("begin immediate")
@@ -197,6 +223,14 @@ def cycle(db, q, owner, start, now, held, dispatch):
             return "held"
         mid = due(q, owner, now)
         if not mid:
+            if signal:
+                q.execute('create table if not exists handoffs(owner text primary key, ended real, signal text)')
+                previous = q.execute('select ended, signal from handoffs where owner=?', (owner,)).fetchone()
+                if previous != (row[0], signal):
+                    if not dispatch(owner, {0: 'orphan-reconcile'}):
+                        return 'deferred'
+                    q.execute('insert or replace into handoffs values(?,?,?)', (owner, row[0], signal))
+                    return 'requested'
             return "waiting"
         plan = triage(db, q, owner)
         if "hold" in plan.values():  # Queues created before holds had a separate kind.
@@ -221,15 +255,24 @@ def verify_reports(runs, check):
     return outcomes
 
 
-def observe(db, q, owner, recovery, after, now, silence=180):
+def observe(db, q, owner, recovery, after, now, silence=180, job=None):
     """Private journal per handoff. Follow both trees, not the first pending page."""
     q.execute('create table if not exists observed(id integer primary key,sid text,kind text)')
     q.execute('create table if not exists states(sid text primary key,status text)')
     cursor = q.execute('select max(id) from observed').fetchone()[0] or after
-    family = """with recursive family(id) as (
-        select ? union select ? union select s.id from sessions s join family f on s.parent_session_id=f.id)
-        """
     roots = (owner, recovery)
+    params = roots
+    family = 'with recursive family(id) as (select ? union select ? '
+    if job is not None:
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', job):
+            raise ValueError('invalid supervisor job')
+        # Include delegated workers, never the supervisor reading its own alerts.
+        family += """union select w.id from session_admissions a
+            join sessions p on p.id=a.target_session_id and p.source='cron'
+            join sessions w on w.parent_session_id=p.id and w.source='subagent'
+            where a.principal_id='cron-owner' and a.request_id glob ? """
+        params += (f'cron:{job}:?*',)
+    family += 'union select s.id from sessions s join family f on s.parent_session_id=f.id) '
     alerts = []
     live = 0
     with q:
@@ -262,7 +305,7 @@ def observe(db, q, owner, recovery, after, now, silence=180):
             # Compare IDs, not bodies. Late-linked children can predate the cursor.
             known = {r[0] for r in q.execute('select id from observed')}
             checked = repaired = 0
-            for mid, sid in db.execute(family + 'select id,session_id from messages where id>? and id<=? and session_id in family order by id', (*roots,after,cursor)):
+            for mid, sid in db.execute(family + 'select id,session_id from messages where id>? and id<=? and session_id in family order by id', (*params,after,cursor)):
                 checked += 1
                 if mid in known:
                     continue
@@ -272,7 +315,7 @@ def observe(db, q, owner, recovery, after, now, silence=180):
             q.execute('insert into audits values(?,?,?,?)',(now,cursor,checked,repaired))
         for mid, sid, role, body in db.execute(family +
                 'select id,session_id,role,' + content + ' from messages where id>? and session_id in family order by id',
-                (*roots, cursor)):
+                (*params, cursor)):
             record(mid,sid,role,body)
 
         def transition(sid, status):
@@ -284,7 +327,7 @@ def observe(db, q, owner, recovery, after, now, silence=180):
                 if status not in ('active','busy'):
                     alerts.append((sid,0,status))
 
-        rows = db.execute(family + 'select s.id,s.ended_at,s.end_reason,s.started_at from sessions s where s.id in family and (s.ended_at is null or s.id in (?,?) or exists(select 1 from messages m where m.session_id=s.id and m.id>?))', (*roots,*roots,after))
+        rows = db.execute(family + 'select s.id,s.ended_at,s.end_reason,s.started_at from sessions s where s.id in family and (s.ended_at is null or s.id in (?,?) or exists(select 1 from messages m where m.session_id=s.id and m.id>?))', (*params,*roots,after))
         for sid, end, reason, start in rows:
             if end is not None:
                 transition(sid, 'orphan' if reason=='ws_orphan_reap' else 'ended')
@@ -296,6 +339,17 @@ def observe(db, q, owner, recovery, after, now, silence=180):
                 transition(sid,'active')
         transition('@workers','busy' if live else 'empty')
     return alerts
+
+
+def wake(argv):
+    try:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=30)
+        print('review exit', result.returncode, flush=True)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print('wake failed', type(exc).__name__, flush=True)
+        return False
 
 
 def main():
@@ -324,11 +378,25 @@ def main():
     )
     q = sqlite3.connect(args.home / "cpipe/message-events.sqlite")
     init(q)
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(max_workers=1)
     child = None
+    requested = None
+    retry_at = 0
 
     def dispatch(owner, plan):
-        nonlocal child
-        if child is not None and child.poll() is None:
+        nonlocal child, requested, retry_at
+        key = (owner, tuple(sorted(plan.items())), signal if 0 in plan else '')
+        if child is not None:
+            if not child.done():
+                return False
+            success = child.result()
+            child = None
+            if not success:
+                retry_at = time.monotonic() + (0 if 0 in plan else 30)
+            elif requested == key:
+                return True
+        if time.monotonic() < retry_at:
             return False
         if "report-template" in plan.values() and args.report_run:
             import cpipe
@@ -338,24 +406,27 @@ def main():
                 list(verify_reports(args.report_run, cpipe.check_report).values()),
                 flush=True,
             )
-        child = subprocess.Popen(
-            [args.hermes, "cron", "run", args.job],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        print("review requested", sorted(set(plan.values())), flush=True)
-        return True
+        requested = key
+        child = pool.submit(wake, [args.hermes, 'cron', 'run', args.job])
+        print('review requested', sorted(set(plan.values())), flush=True)
+        return False  # Revalidate holds and acknowledge only a successful matching wake.
 
+    next_probe = 0
     while True:
-        if child is not None and child.poll() is not None:
-            print("review exit", child.returncode, flush=True)
-            child = None
         held = any(
             not path.is_dir() or path.is_symlink() or (path / "hold.json").exists()
             for path in args.run
         )
-        cycle(db, q, args.owner, args.after, time.time(), held, dispatch)
+        signal = ''
+        if not held and time.monotonic() >= next_probe:
+            next_probe = time.monotonic() + 60
+            if db.execute("select 1 from sessions where id=? and ended_at is not null and "
+                          "end_reason='ws_orphan_reap'", (args.owner,)).fetchone():
+                try:
+                    signal = recovery_signal(args.run)
+                except (ValueError, OSError, sqlite3.Error) as exc:
+                    print('recovery preview unavailable:', type(exc).__name__, flush=True)
+        cycle(db, q, args.owner, args.after, time.time(), held, dispatch, signal)
         time.sleep(1)
 
 

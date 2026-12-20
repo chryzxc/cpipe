@@ -85,7 +85,7 @@ and open it then.
 **A direct order is not a conditional merge.** "Merge it now", "just merge it", "merge it as is" or "merge it for
 now" means merge the pushed head immediately, with no gate and no other condition: pause the run's own work, merge
 with the repository's method, read back the merged state, and then say in one line what is not in it (uncommitted
-work, a failing check). If GitHub refuses only on a rule the account can bypass, merge with `--admin`.
+work, a failing check). Respect repository protections even on an explicit merge order.
 
 When the user asked for a merge that waits on the work ("merge it once done", "merge it if there are no
 regressions"), merge each delivery once these hold, each one an item in `track.json` (`facts.md`) and `gate <run dir> --before-merge` says `READY`. The
@@ -121,18 +121,14 @@ Hosted CI is judged against its base branch, never as a bare red or green: run `
 work is done and the checks finish. `PASS` and `BASELINE` mean the change adds no hosted failure; `WAIVED` means the user said not to wait for or be held by
 hosted CI, recorded with `grant <run dir> ci "<their words>"` once you read their words that way (they are quoted): merge as soon as the gate says `READY`, without waiting for running checks; `NEW` names the only failures this
 change owns (fix those, in scope, and nothing else); `RERUN` gives the one rerun of a cancelled job; `WAIT` is a
-wait line. A failure the base branch already has is never this delivery's problem: do not diagnose it, fix it,
-reproduce it locally, or hold the report, PR or merge for it. Say it once in the report as a baseline failure on
-the base branch.
+wait line. Only a verified, out-of-scope match to the current base is advisory. Never treat a common
+step, a matching count, an old failure, a missing log, or an unknown result as proof. For mixed results
+fix only the added or in-scope diagnostics; do not reformat unrelated files. If CI stopped early, run
+remaining required checks independently; skipped work is not a pass.
 
-**Baseline-only or waived required checks.** When the merge is authorized, the action gate says `READY`, `hosted`
-says `BASELINE` or `WAIVED`, and GitHub refuses the merge only because that required check is red, merge with the repository's
-method and `--admin` (`gh pr merge <n> --squash --admin`), then read back `state: MERGED`. That is the merge the
-user asked for, not a bypass of anything the change failed. If the account cannot bypass, turn on auto-merge and
-report `⚠️ Done except` the base branch's red check. `--admin` is never used for a `NEW` failure the user did not waive, a conflict, a
-required approving or code-owner review, or unresolved review threads. If repository-supported auto-merge is
-authorized and available otherwise, queue it and verify that it is queued; never call a queued or refused merge
-complete.
+**Baseline-only required checks.** Report the inherited failure once. Continue review, ready and normal
+merge as authorized. If the host refuses, queue authorized auto-merge if available, verify it, and move
+on to eligible work. Never bypass protections or report a queued or refused merge as merged.
 
 Updating a pushed branch: merge the fetched base (`git merge origin/<base>`) into it, as the hosting service's
 update button does; only a branch never pushed is rebased. Never rebase a pushed branch and then merge its old
@@ -143,7 +139,7 @@ merged into the base are never restored to an older base to shrink the diff: mer
 reverts that work. A branch that holds its commits twice gets its one clean history back (the rebased copy),
 pushed with `--force-with-lease` to this delivery's own branch. A merge the
 repository's rules refuse until a person acts (a required approving review, a code owner) is never forced:
-no `--admin` or other bypass (the only `--admin` merge is Baseline-only required checks, above). Turn on auto-merge when the repository allows it (`gh pr merge --auto` with the
+no administrative override or other bypass. Turn on auto-merge when the repository allows it (`gh pr merge --auto` with the
 method), and report `⚠️ Done except` that approval.
 
 ## Rules

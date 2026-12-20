@@ -33,6 +33,7 @@ def main():
     parser.add_argument('owner')
     parser.add_argument('recovery')
     parser.add_argument('--after', required=True, type=int)
+    parser.add_argument('--job', help='Also observe workers delegated by this supervisor job')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--once', action='store_true')
     mode.add_argument('--signal', action='store_true', help='Read stable monitor state; never dispatch')
@@ -65,7 +66,7 @@ def main():
     q = sqlite3.connect(journal)
     first = True
     while True:
-        alerts = observe(db,q,args.owner,args.recovery,args.after,time.time())
+        alerts = observe(db,q,args.owner,args.recovery,args.after,time.time(),job=args.job)
         if first or alerts:
             count, last = q.execute('select count(*),max(id) from observed').fetchone()
             print('CPIPE_EVENT' if alerts else 'CPIPE_READY', 'checked', count, 'through',last,

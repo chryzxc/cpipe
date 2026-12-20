@@ -56,9 +56,9 @@ and prints data and a verdict, and you act on what it prints:
   and its conditions hold, then report.
 - `ci <run dir> <pull request>`: records one `results/ci.json` snapshot without polling. It is never local
   proof; the CI stage itself, after local work, uses `hosted`. `--wait` is available only for a specifically requested hosted check.
-- `hosted <run dir> <pull request>`: the PR's finished hosted checks against the base branch's last completed
-  runs of the same workflow: `PASS`, `BASELINE` (every failing test or job step also fails on the base: not
-  this change's, never held for), `NEW` (the only failures to fix), `RERUN` (one rerun of a cancelled job) or
+- `hosted <run dir> <pull request>`: compare finished checks to the latest completed push on the exact
+  base SHA. `PASS`, `BASELINE` (same workflow/job/step and out-of-scope failing test or Prettier path;
+  report once and continue), `NEW` (added or in scope), `RERUN` (one rerun of a cancelled job) or
   `WAIT`, or `WAIVED` when one of the user's instructions says not to wait for or be held by CI ("ignore the
   CI", "even though the checks are not done"): CI then never holds the merge, and `ci` stops waiting.
   Saves `results/hosted.json`.
@@ -83,6 +83,20 @@ and prints data and a verdict, and you act on what it prints:
   reported or stopped, then what to do: `START`, `RESUME`, `WAIT` or `DONE` (`parallel.md`).
 
 Long command output goes to a file beside the run log (`logs/<step>-<check>.txt`), not into the chat:
-`sh <skill dir>/bin/check.sh [-h] <seconds> <run dir>/logs/<step>-<check>.txt <command> [<arguments>]`.
+`sh <skill dir>/bin/check.sh [-h|--parallel-heavy|--auto-heavy] <seconds> <run dir>/logs/<step>-<check>.txt <command> [<arguments>]`.
 It invokes the existing time limit, saves all output and the exit status, prints the tail and returns that status.
 Never append a display pipeline that replaces it. Machine-readable runner results still decide by-name comparisons.
+
+Use `-h` for builds, suites, installs, shared resources and unknown costs. Only explicitly approved,
+measured, independent cheap checks may use `--parallel-heavy` (two slots) or `--auto-heavy` (same
+slots, with a resource check at admission). Set `CPIPE_HEAVY_MIN_AVAILABLE_MB` for auto to a positive
+whole MiB floor covering both workloads plus reserve. Auto runs exclusively if available memory is
+below that floor, Linux PSI `some avg10` reaches 20% CPU or 1% memory or I/O, or configuration or
+readings are missing. Host readings are snapshots, not reservations or container limits. All modes
+honor the same `CPIPE_HEAVY_LOCK`; never use another lock to get around contention.
+
+Read the check log while queued: `state=waiting` names the blocked stage (`slot`, `admission`, or
+`primary`) immediately and every 30 seconds. `CPIPE_HEAVY_WAIT_SECONDS` (default 3600, positive
+integer) bounds all stages together. `state=queue_timeout` means no command ran (exit 124, zero
+runtime); do not count this as a test result. `state=running` starts the separate command budget.
+The final heavy line reports `wait_s` and `run_s`; the last `exit` line gives the status.
