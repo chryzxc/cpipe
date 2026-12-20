@@ -5,6 +5,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/run/bin"))
 import cpipe_events as events
 
 
+def test_recovery_offers_unheld_alternative(tmp_path, monkeypatch):
+    from test_facts import facts as cpipe
+    monkeypatch.setitem(sys.modules, "cpipe", cpipe)
+    for n in ('1', '2'):
+        (tmp_path/n).mkdir()
+    (tmp_path/'1/hold.json').touch()
+    monkeypatch.setattr(cpipe, 'lanes', lambda *a, **k: 'ALTERNATIVES 2\nRESUME 1')
+    signal = events.recovery_signal([tmp_path])
+    assert ':2:' in signal and ':1:' not in signal
+    (tmp_path/'2/hold.json').touch()
+    assert not events.recovery_signal([tmp_path])
+
+
+def test_failed_wake_is_not_acknowledged():
+    assert not events.wake([sys.executable, '-c', 'raise SystemExit(1)'])
+    assert events.wake([sys.executable, '-c', 'pass'])
+
+
 def test_wake_on_problem_not_every_heartbeat():
     q = sqlite3.connect(":memory:")
     events.init(q)

@@ -175,12 +175,20 @@ def recovery_signal(batches):
         if not batch.is_dir() or batch.is_symlink() or (batch/'hold.json').exists():
             return ''
         text = cpipe.lanes(batch, record=False, compact=True)
-        for op, name in re.findall(r'^(START|RESUME) (\d+)$', text, re.M):
+        actions = re.findall(r'^(START|RESUME) (\d+)$', text, re.M)
+        slots = len(actions)
+        alternatives = re.findall(r'^ALTERNATIVES ([0-9 ]+)$', text, re.M)
+        if slots and alternatives:
+            actions.extend(('ALT', n) for n in alternatives[0].split())
+        for op, name in actions:
             lane = batch/name
             target = cpipe._read(lane/'run')
             if (lane/'hold.json').exists() or (target and (Path(target)/'hold.json').exists()):
                 continue
             selected.append(f'{i}:{op}:{name}:{cpipe._read(lane/"started")}')
+            slots -= 1
+            if not slots:
+                break
     return ','.join(selected)
 
 
@@ -333,6 +341,17 @@ def observe(db, q, owner, recovery, after, now, silence=180, job=None):
     return alerts
 
 
+def wake(argv):
+    try:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=30)
+        print('review exit', result.returncode, flush=True)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print('wake failed', type(exc).__name__, flush=True)
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Recover active cpipe incidents using a fixed supervisor job"
@@ -359,11 +378,25 @@ def main():
     )
     q = sqlite3.connect(args.home / "cpipe/message-events.sqlite")
     init(q)
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(max_workers=1)
     child = None
+    requested = None
+    retry_at = 0
 
     def dispatch(owner, plan):
-        nonlocal child
-        if child is not None and child.poll() is None:
+        nonlocal child, requested, retry_at
+        key = (owner, tuple(sorted(plan.items())), signal if 0 in plan else '')
+        if child is not None:
+            if not child.done():
+                return False
+            success = child.result()
+            child = None
+            if not success:
+                retry_at = time.monotonic() + (0 if 0 in plan else 30)
+            elif requested == key:
+                return True
+        if time.monotonic() < retry_at:
             return False
         if "report-template" in plan.values() and args.report_run:
             import cpipe
@@ -373,20 +406,13 @@ def main():
                 list(verify_reports(args.report_run, cpipe.check_report).values()),
                 flush=True,
             )
-        child = subprocess.Popen(
-            [args.hermes, "cron", "run", args.job],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        print("review requested", sorted(set(plan.values())), flush=True)
-        return True
+        requested = key
+        child = pool.submit(wake, [args.hermes, 'cron', 'run', args.job])
+        print('review requested', sorted(set(plan.values())), flush=True)
+        return False  # Revalidate holds and acknowledge only a successful matching wake.
 
     next_probe = 0
     while True:
-        if child is not None and child.poll() is not None:
-            print("review exit", child.returncode, flush=True)
-            child = None
         held = any(
             not path.is_dir() or path.is_symlink() or (path / "hold.json").exists()
             for path in args.run
