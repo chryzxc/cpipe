@@ -102,6 +102,26 @@ def test_cap_is_not_a_provider_refusal():
     assert events.classify("provider refused. CAP: review has run") == "hold"
 
 
+def test_quiet_orphan_recovers_eligible_work_once_not_holds(tmp_path):
+    db, q = sqlite3.connect(':memory:'), sqlite3.connect(tmp_path/'events')
+    events.init(q)
+    db.executescript("create table sessions(id,parent_session_id,ended_at,end_reason);"
+                     "create table messages(id integer primary key,session_id,role,content);"
+                     "insert into sessions values('root',null,1,'ws_orphan_reap')")
+    calls = []
+    def check(now, signal, held=False):
+        return events.cycle(db, q, 'root', 0, now, held, lambda _, p: not calls.append(p), signal)
+    assert check(10, 'RESUME 1', True) == 'held'
+    assert check(11, '') == 'quiet'
+    assert check(12, 'RESUME 1') == 'requested'
+    assert check(14, 'RESUME 1') == 'waiting'
+    assert check(200, 'RESUME 1') == 'waiting'
+    assert calls == [{0: 'orphan-reconcile'}]
+    db.execute("insert into messages values(1,'root','tool','approval required')")
+    assert check(300, 'START 2') == 'held'
+    assert len(calls) == 1
+
+
 def test_orphan_keeps_incident_recovery_but_not_explicit_stop():
     db = sqlite3.connect(":memory:")
     q = sqlite3.connect(":memory:")

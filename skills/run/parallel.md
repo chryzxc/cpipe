@@ -22,7 +22,10 @@ then on this chat registers the batch, not the run, and never touches that run's
 On **every** completion wake (including a handoff or process result), reconcile the group once, then
 refill before returning a wait or asking a question. Match live delegates (even unregistered ones) by goal
 and exact lane path against saved sessions and run chats. Count them against capacity. Finish active work
-and unblock its prerequisites before opening new work; cooling retries yield to ready work. Record only
+and unblock its prerequisites before opening new work; cooling retries yield to ready work. Lean ranks
+eligible prerequisites first, then favors runs with checklist evidence, head results or finished CI over
+setup and untouched work. These are scheduling hints, not a pass. Only a checked report satisfies a
+dependency. Record only
 eligible lanes you can launch now, once per refill, and launch them together. Never record skipped or held
 lanes. Explicit recorded limits persist. Handle each ASK separately, even on a mixed FIX.
 When only blockers remain, do not poll. For an existing worker with its checkpoint still visible, prefer
@@ -96,7 +99,10 @@ last checkpoint once, not every wake. On a stalled strategy steer once to the la
    database, dispatcher ID, epoch seconds and compact batch outputs. Confirm the monitor is scheduled;
    these helpers alone do not schedule it. For a refill alert after three minutes, reconcile completions
    even if siblings are busy. At 10/20/40 minutes without a parent message or lane evidence, check the
-   actual process, logs and diff once per threshold. At LONG (30/60/120 minutes elapsed), compare completed
+   actual process, logs and diff once per threshold. SLOW measures time since work evidence, not message
+   volume, a heartbeat, log churn or a pending CI refresh. A fresh artifact is a hint: compare the actual
+   revision, check outcome and open acceptance items before concluding the lane advanced.
+   At LONG (30/60/120 minutes elapsed), compare completed
    acceptance items against the start and checkpoint or change strategy if none advanced. Steer a stuck owner once; never duplicate a writer,
    resume an unchanged hold, or infer consent from elapsed time. Suppress repeat alerts until progress.
 5. **Wait.** End the turn with `⏳ <running> lanes running, <queued> queued · each reports here · resumes on its
@@ -125,7 +131,11 @@ acting when the result is not the newest thing in the chat. `DONE` writes the su
   back, refresh read-only status and recheck owners before one eligible dispatch. Verify admission afterward.
   Never reset markers, touch the inbox to force a retry, or repeat this recovery on unchanged evidence.
 - **Genuine stall:** preserve the retry limit (one extra try without progress). Diagnose the checkpoint;
-  append a verified fix or new input, not a generic resume. Escalate only a decision the user must make.
+  append a verified fix or new input, not a generic resume. Steer a live owner in place. For an ended
+  owner, first rule out a replacement, continued delegate, user takeover or still-running role. If eligible,
+  record one resume and hand off the lane path, last verified revision, changed evidence and next unmet
+  check. Verify admission before waiting. Never hand off a refused action or bypass an approval or hold.
+  Escalate only a decision the user must make.
 
 **Depends on.** A lane that cannot finish until another lane of the batch delivers (it needs that lane's
 code, schema or job) does the independent part, then writes that issue's number to `<lane dir>/waits-on` and
@@ -168,7 +178,9 @@ dispatch above. Never infer a worker stopped from a missing result; reconcile ow
 ## Persistent recovery controller
 
 For deployments with a configured local supervisor run `python bin/cpipe_events.py OWNER JOB --after MESSAGE_ID --run BATCH` under the service manager. Repeat `--run` for additional batch directories and optionally `--report-run PATH` for trusted report directories. Use the registration cursor, not the latest message at restart. Use one controller per owner and one existing review job; no chat injection. It reads only the specified family, stores IDs and classes, and requests review on incidents, not ordinary traffic. Holds and ended owners suspend dispatch except that transport orphan reaping preserves external incident review, not permission to restart a chat. The job must check current ownership, actual gates and user instructions, including stop requests, before repairs. Inspect `triage(db,q,owner)` and confirm real outcomes before `ack(q,owner,last_processed_id)`; wake success is not resolution. Report verification never closes a run. Unacknowledged incidents retry after three minutes. Keep the metadata watchdog as a fallback for silent workers.
-For a handoff, start `python bin/session_watch.py ORIGINAL RECOVERY --after MESSAGE_ID` in the recovery chat as a bounded background job with a 60-second heartbeat and completion notification; renew while work remains. Do not use watch patterns for recurring signals: they shut off after repeated hits. Use the cursor before the first recovery delegation. It checks both session trees every second, records only message IDs, session IDs and classifications, and signals worker silence, exit and lost ownership. The per-pair journal survives restarts. A signal is not a repair: inspect the exact failure, confirm ownership and verify the outcome before closing.
+On transport orphaning, the controller previews eligible actions once per minute and requests one
+reconciliation per changed eligible set, even without an incident message. A failed wake is not progress.
+For a handoff, start `python bin/session_watch.py ORIGINAL RECOVERY --after MESSAGE_ID --job JOB` (omit the job option if there is no scheduled supervisor) in the recovery chat as a bounded background job with a 60-second heartbeat and completion notification; renew while work remains. Do not use watch patterns for recurring signals: they shut off after repeated hits. Use the cursor before the first recovery delegation. It checks both session trees every second, records only message IDs, session IDs and classifications, and signals worker silence, exit and lost ownership. The per-pair journal survives restarts. A signal is not a repair: inspect the exact failure, confirm ownership and verify the outcome before closing.
 
 ## In a lane
 

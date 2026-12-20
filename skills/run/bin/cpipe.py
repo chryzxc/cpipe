@@ -2947,6 +2947,47 @@ def _record_markers(changes, registrations, selective):
         raise
 
 
+def progress_file(path, run):
+    if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+        return False
+    if run and path.parent == run / 'logs':
+        return False
+    try:
+        if run and path == run / 'track.json':
+            items = _items(run)
+            return isinstance(items, list) and any(
+                isinstance(i, dict) and i.get('status') in ('implemented', 'done') and i.get('evidence')
+                for i in items)
+        if run and path.parent == run / 'results':
+            if path.suffix != '.json':
+                return False
+            result = _load(path)
+            if path.name == 'ci.json':
+                checks = result['checks']
+                return bool(checks) and all(_ci_bucket(check) not in (*CI_RUNNING, '')
+                                            for check in checks)
+            return isinstance(result, dict) and bool(result)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def delivery_rank(lane):
+    """A scheduling hint only. Only the report gate establishes delivery."""
+    run = _read(lane / 'run')
+    if not run:
+        return 2
+    run = Path(run)
+    try:
+        results = run / 'results'
+        if (progress_file(run / 'track.json', run) or progress_file(results / 'ci.json', run)
+                or any(progress_file(p, run) for p in results.glob('*.head.json'))):
+            return 0
+    except OSError:
+        pass
+    return 1
+
+
 def lanes(batch, at_once=None, report_of=None, record=True, compact=False, render_context=None, dispatch=None):
     """Each lane of a --parallel batch with its state, then what to do: START, RESUME, WAIT or DONE. A START or
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
@@ -3106,7 +3147,11 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
         rows.insert(0, " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
     # Prerequisites first; never charge a retry or reserve a slot for deferred work.
     todo.extend(f"START {name}" for name in queued)
-    todo.sort(key=lambda action: (" after " in action, action.split()[1] not in needed))
+    def priority(action):
+        name = action.split()[1]
+        return (" after " in action, name not in needed, delivery_rank(batch / name))
+
+    todo.sort(key=priority)
     slots = max(0, at_once - running)
     deferred = len(todo) > slots
     if dispatch is not None:

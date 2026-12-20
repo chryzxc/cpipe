@@ -167,7 +167,24 @@ def triage(db, q, owner):
     return result
 
 
-def cycle(db, q, owner, start, now, held, dispatch):
+def recovery_signal(batches):
+    """Read-only hint; dispatch remains the registered supervisor's responsibility."""
+    import cpipe
+    selected = []
+    for i, batch in enumerate(batches):
+        if not batch.is_dir() or batch.is_symlink() or (batch/'hold.json').exists():
+            return ''
+        text = cpipe.lanes(batch, record=False, compact=True)
+        for op, name in re.findall(r'^(START|RESUME) (\d+)$', text, re.M):
+            lane = batch/name
+            target = cpipe._read(lane/'run')
+            if (lane/'hold.json').exists() or (target and (Path(target)/'hold.json').exists()):
+                continue
+            selected.append(f'{i}:{op}:{name}:{cpipe._read(lane/"started")}')
+    return ','.join(selected)
+
+
+def cycle(db, q, owner, start, now, held, dispatch, recovery=''):
     if held:
         return "held"
     row = db.execute("select ended_at from sessions where id=?", (owner,)).fetchone()
@@ -184,7 +201,8 @@ def cycle(db, q, owner, start, now, held, dispatch):
         if reason != ("ws_orphan_reap",):
             return "held"
     scan(db, q, owner, start)
-    if not pending(q, owner):
+    signal = recovery if row[0] is not None else ''
+    if not signal and not pending(q, owner):
         return "quiet"
     with q:
         q.execute("begin immediate")
@@ -197,6 +215,14 @@ def cycle(db, q, owner, start, now, held, dispatch):
             return "held"
         mid = due(q, owner, now)
         if not mid:
+            if signal:
+                q.execute('create table if not exists handoffs(owner text primary key, ended real, signal text)')
+                previous = q.execute('select ended, signal from handoffs where owner=?', (owner,)).fetchone()
+                if previous != (row[0], signal):
+                    if not dispatch(owner, {0: 'orphan-reconcile'}):
+                        return 'deferred'
+                    q.execute('insert or replace into handoffs values(?,?,?)', (owner, row[0], signal))
+                    return 'requested'
             return "waiting"
         plan = triage(db, q, owner)
         if "hold" in plan.values():  # Queues created before holds had a separate kind.
@@ -356,6 +382,7 @@ def main():
         print("review requested", sorted(set(plan.values())), flush=True)
         return True
 
+    next_probe = 0
     while True:
         if child is not None and child.poll() is not None:
             print("review exit", child.returncode, flush=True)
@@ -364,7 +391,16 @@ def main():
             not path.is_dir() or path.is_symlink() or (path / "hold.json").exists()
             for path in args.run
         )
-        cycle(db, q, args.owner, args.after, time.time(), held, dispatch)
+        signal = ''
+        if not held and time.monotonic() >= next_probe:
+            next_probe = time.monotonic() + 60
+            if db.execute("select 1 from sessions where id=? and ended_at is not null and "
+                          "end_reason='ws_orphan_reap'", (args.owner,)).fetchone():
+                try:
+                    signal = recovery_signal(args.run)
+                except (ValueError, OSError, sqlite3.Error) as exc:
+                    print('recovery preview unavailable:', type(exc).__name__, flush=True)
+        cycle(db, q, args.owner, args.after, time.time(), held, dispatch, signal)
         time.sleep(1)
 
 
