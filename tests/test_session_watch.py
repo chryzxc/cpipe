@@ -28,3 +28,89 @@ def test_live_handoff(tmp_path):
     assert not tick(76)
     db.execute("insert into messages values (5,'next','tool',?,77)", ('{"exit_code":0,"output":"FIX: new failure"}',))
     assert 'diagnose' in str(tick(78))
+
+
+def test_tool_results_agree_across_watchers():
+    import json
+
+    db = sqlite3.connect(':memory:')
+    db.executescript("""create table sessions(id,parent_session_id,ended_at,end_reason,started_at);
+        create table messages(id integer primary key,session_id,role,content,timestamp);
+        insert into sessions values ('root',null,null,null,1),('worker','root',null,null,2);""")
+    q = sqlite3.connect(':memory:')
+    events.init(q)
+
+    def success(output):
+        return json.dumps(dict(status='success', exit_code=0, output=output))
+
+    diagnostics = '\n\nLSP diagnostics introduced by your earlier edit of example.py:\nERROR: sample'
+    cases = [
+        (success('No provider grants or refused diagnostics.'), None),
+        (success('# Recovery on a failed check\nNever retry a provider-refused action.'), None),
+        (success('102 passed, 0 failed, 0 skipped, 0 errors'), None),
+        (success('failed": [],\n "errors": [],'), None),
+        (success('No refused diagnostics.') + diagnostics, None),
+        (success(' FAIL  |unit| example') + diagnostics, 'diagnose'),
+        (success(' FAIL  |integration| example\nTests 1 failed\nexit 1'), 'diagnose'),
+        (success('exit 1'), 'diagnose'),
+        (success('102 passed, 1 failed'), 'diagnose'),
+        (success('No refused diagnostics.\nexit 1'), 'diagnose'),
+        (success('approval required'), 'hold'),
+        (success('Please approve this action'), 'hold'),
+        ('{"approval_required":true}', 'hold'),
+        ('{"exit_code":1,"error":"failed","output":"provider refused"}', 'hold'),
+        (success('HOLD: awaiting review'), 'hold'),
+        (success('CAP: prior refusal; do not retry'), 'hold'),
+        ('{"status":"pending_approval","message":"Please approve"}', 'hold'),
+        (success('Provider refused. CAP: review has run'), 'hold'),
+        ('{"exit_code":1,"output":"oops"}', 'exit'),
+        ('{"success":false,"error":"permission denied"}', 'hold'),
+    ]
+    for mid, (body, label) in enumerate(cases, 1):
+        db.execute("insert into messages values (?, 'worker', 'tool', ?, 3)", (mid, body))
+        events.scan(db, q, 'root', 0)
+        assert events.due(q, 'root', 4) == (mid if label else None), mid
+        assert events.triage(db, q, 'root') == ({mid: label} if label else {}), mid
+        assert events.observe(db, q, 'root', 'handoff', 0, 4) == (
+            [('worker', mid, label)] if label else []), mid
+        events.ack(q, 'root', mid)
+
+
+def test_unacknowledged_refusal_never_dispatches():
+    db = sqlite3.connect(':memory:')
+    db.executescript("""create table sessions(id,parent_session_id,ended_at);
+        create table messages(id integer primary key,session_id,role,content);
+        insert into sessions values ('root',null,null);
+        insert into messages values (1,'root','tool','CAP: prior refusal; do not retry'),
+                                    (2,'root','tool','exit failure');""")
+    q = sqlite3.connect(':memory:')
+    events.init(q)
+    calls = []
+    for now in (1, 200):
+        assert events.cycle(db, q, 'root', 0, now, False, lambda *args: calls.append(args)) == 'held'
+    assert not calls
+    assert events.triage(db, q, 'root') == {1: 'hold', 2: 'diagnose'}
+    events.ack(q, 'root', 2)
+    db.executemany("insert into messages values (?, 'root','tool','ok')", ((i,) for i in range(3, 503)))
+    db.execute("insert into messages values (503,'root','tool','provider refused')")
+    assert events.cycle(db, q, 'root', 0, 400, False, lambda *args: calls.append(args)) == 'held'
+    assert not calls
+
+
+def test_only_runtime_assistant_summaries_are_context():
+    db = sqlite3.connect(':memory:')
+    db.executescript("""create table sessions(id,parent_session_id,ended_at,end_reason,started_at);
+        create table messages(id integer primary key,session_id,role,content,timestamp,_compressed_summary);
+        insert into sessions values ('root',null,null,null,1),('worker','root',null,null,2);""")
+    q = sqlite3.connect(':memory:')
+    events.init(q)
+    text = '[PRIOR CONTEXT — for reference only; not a new message]\nProvider refused'
+    db.executemany("insert into messages values (?, 'worker', ?, ?, 3, ?)", [
+        (1, 'assistant', text, 1), (2, 'assistant', text, 0),
+        (3, 'tool', 'Provider refused', 1), (4, 'user', 'Stop now', 1),
+    ])
+    events.scan(db, q, 'root', 0)
+    assert events.pending(q, 'root') == 'pending=1,2,3,4'
+    assert events.triage(db, q, 'root') == {2: 'hold', 3: 'hold', 4: 'hold'}
+    assert events.observe(db, q, 'root', 'handoff', 0, 4) == [
+        ('worker', i, 'hold') for i in (2, 3, 4)]

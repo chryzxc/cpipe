@@ -1,6 +1,6 @@
 """Opt-in incident queue. Retain IDs and categories only, never transcript text."""
 
-import re, sqlite3, time, os, subprocess, argparse, sys
+import json, re, sqlite3, time, os, subprocess, argparse, sys
 from pathlib import Path
 
 problem = re.compile(
@@ -21,22 +21,27 @@ def init(q):
     )
 
 
+def message_content(db):
+    # Keep the ID for receipts. Only trusted assistant metadata marks a summary;
+    # older stores without this column must still surface possible refusals.
+    if any(col[1] == '_compressed_summary' for col in db.execute('pragma table_info(messages)')):
+        return "case when role='assistant' and _compressed_summary=1 then null else content end"
+    return 'content'
+
+
 def scan(db, q, owner, start):
     cursor = (
         q.execute("select max(id) from events where owner=?", (owner,)).fetchone()[0]
         or start
     )
     rows = db.execute(
-        "with recursive family(id) as (select ? union select s.id from sessions s join family f on s.parent_session_id=f.id) select id,role,content from messages where id>? and session_id in family order by id",
+        "with recursive family(id) as (select ? union select s.id from sessions s join family f on s.parent_session_id=f.id) select id,role," + message_content(db) + " from messages where id>? and session_id in family order by id",
         (owner, cursor),
     )
     with q:
         for mid, role, text in rows:
-            kind = (
-                "problem"
-                if role in ("assistant", "tool") and problem.search((text or ""))
-                else role
-            )
+            label = incident(role, text)
+            kind = "hold" if label == "hold" else "problem" if label else role
             q.execute("insert or ignore into events values(?,?,?)", (owner, mid, kind))
 
 
@@ -65,7 +70,7 @@ def ack(q, owner, mid):
 
 def due(q, owner, now):
     mid = q.execute(
-        "select max(id) from events where owner=? and kind='problem' and id>coalesce((select through_id from receipts where owner=?),0)",
+        "select max(id) from events where owner=? and kind in ('problem','hold') and id>coalesce((select through_id from receipts where owner=?),0)",
         (owner, owner),
     ).fetchone()[0]
     if not mid:
@@ -86,7 +91,7 @@ def sent(q, owner, now, mid):
 RULES = [
     (re.compile(pattern, re.I), label)
     for pattern, label in [
-        (r"lifecycle guard|refused|permission denied|approval required", "hold"),
+        (r"lifecycle guard|refused|prior refusal|provider refusal|permission denied|approval required|please approve|(?m:^\s*HOLD\b)", "hold"),
         (r"CAP: coverage already attempted", "reconcile-coverage"),
         (r"CAP: (review|security) has run", "focused-checks"),
         (r"unwritten cell", "report-template"),
@@ -102,6 +107,49 @@ def classify(text):
     return next((name for pattern, name in RULES if pattern.search(text)), None)
 
 
+# A successful wrapper can print instructions or source as well as inner failures.
+SIGNAL = re.compile(
+    r'^\s*(?:FIX:|CAP:|BLOCKED\b|ERROR\b|FAIL(?:ED)?(?=[:\s]|$)|Traceback|UNREVIEWED\b|'
+    r'HOLD\b|approval required|please approve|provider refus(?:ed|al)|refused\b|permission denied|lifecycle guard|'
+    r'exit\s+[-+]?[1-9]\d*\b)|\b[1-9]\d*\s+(?:failed|errors?)\b', re.I | re.M,
+)
+
+
+def incident(role, text):
+    if role == 'user' and re.match(r'^\s*(?:please\s+)?(?:stop|halt|pause|cancel)\b', text or '', re.I):
+        return 'hold'
+    if role not in ('assistant', 'tool'):
+        return None
+    text = text or ''
+    fallback = None
+    if role == 'tool':
+        try:
+            body = text.lstrip()
+            data, end = json.JSONDecoder().raw_decode(body)
+            # Only discard the known diagnostic trailer, not arbitrary trailing errors.
+            tail = body[end:].strip()
+            if tail and not tail.startswith('LSP diagnostics'):
+                data = None
+        except (ValueError, RecursionError):
+            data = None
+        if isinstance(data, dict):
+            status = data.get('status')
+            if data.get('approval_required') is True or status in (
+                'hold', 'refused', 'pending_approval', 'approval_required',
+            ):
+                return 'hold'
+            error = data.get('error')
+            text = '\n'.join(str(data[k]) for k in ('error', 'message', 'output') if data.get(k))
+            if (error or data.get('exit_code') not in (None, 0) or data.get('success') is False
+                    or status in ('failed', 'error')):
+                fallback = 'exit'
+            elif data.get('exit_code') == 0 or data.get('success') is True or status == 'success':
+                text = '\n'.join(line for line in text.splitlines() if SIGNAL.search(line))
+                if text:
+                    fallback = 'diagnose'
+    return classify(text) or fallback or ('diagnose' if problem.search(text) else None)
+
+
 def triage(db, q, owner):
     # Read each complete scoped result locally. Never send message text to a command.
     batch = pending(q, owner)
@@ -109,17 +157,13 @@ def triage(db, q, owner):
         return {}
     ids = tuple(map(int, batch.split("=")[1].split(",")))
     rows = db.execute(
-        "with recursive family(id) as (select ? union select s.id from sessions s join family f on s.parent_session_id=f.id) select id,role,content from messages where session_id in family and id between ? and ? order by id",
+        "with recursive family(id) as (select ? union select s.id from sessions s join family f on s.parent_session_id=f.id) select id,role," + message_content(db) + " from messages where session_id in family and id between ? and ? order by id",
         (owner, ids[0], ids[-1]),
     )
     result = {}
     for mid, role, text in rows:
-        if mid not in ids or role not in ("assistant", "tool"):
-            continue
-        text = text or ""
-        label = classify(text)
-        if label or problem.search(text):
-            result[mid] = label or "diagnose"
+        if mid in ids and (label := incident(role, text)):
+            result[mid] = label
     return result
 
 
@@ -144,10 +188,19 @@ def cycle(db, q, owner, start, now, held, dispatch):
         return "quiet"
     with q:
         q.execute("begin immediate")
+        # A refusal can be beyond triage's first 500 pending IDs.
+        if q.execute(
+            "select 1 from events where owner=? and kind='hold' and id>"
+            "coalesce((select through_id from receipts where owner=?),0) limit 1",
+            (owner, owner),
+        ).fetchone():
+            return "held"
         mid = due(q, owner, now)
         if not mid:
             return "waiting"
         plan = triage(db, q, owner)
+        if "hold" in plan.values():  # Queues created before holds had a separate kind.
+            return "held"
         if not dispatch(owner, plan):
             return "deferred"
         sent(q, owner, now, mid)
@@ -170,8 +223,6 @@ def verify_reports(runs, check):
 
 def observe(db, q, owner, recovery, after, now, silence=180):
     """Private journal per handoff. Follow both trees, not the first pending page."""
-    import json
-
     q.execute('create table if not exists observed(id integer primary key,sid text,kind text)')
     q.execute('create table if not exists states(sid text primary key,status text)')
     cursor = q.execute('select max(id) from observed').fetchone()[0] or after
@@ -183,26 +234,9 @@ def observe(db, q, owner, recovery, after, now, silence=180):
     live = 0
     with q:
         for mid, sid, role, body in db.execute(family +
-                'select id,session_id,role,content from messages where id>? and session_id in family order by id',
+                'select id,session_id,role,' + message_content(db) + ' from messages where id>? and session_id in family order by id',
                 (*roots, cursor)):
-            label = None
-            if sid != recovery and role in ('assistant','tool'):
-                text = body or ''
-                if role == 'tool':
-                    try:
-                        data = json.loads(text)
-                    except (ValueError, RecursionError):
-                        data = None
-                    if isinstance(data, dict):
-                        if data.get('exit_code') not in (None, 0) or data.get('success') is False or data.get('error'):
-                            label = 'exit'
-                        text = str(data.get('error') or data.get('output') or '')
-                        if not label and data.get('exit_code') == 0:
-                            text = '\n'.join(line for line in text.splitlines() if re.match(
-                                r'(?i)^\s*(?:FIX:|CAP:|BLOCKED\b|ERROR\b|FAIL(?:ED)?\b|Traceback|approval required|UNREVIEWED\b)', line))
-                label = classify(text) or label
-                if not label and problem.search(text):
-                    label = 'diagnose'
+            label = incident(role, body) if sid != recovery else None
             q.execute('insert or ignore into observed values(?,?,?)', (mid,sid,label or role))
             if label:
                 alerts.append((sid,mid,label))
