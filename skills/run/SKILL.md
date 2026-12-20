@@ -43,8 +43,8 @@ their settings. Use the project's own rules and checks. Load references only whe
   Two stages, in order. First the whole local pipeline (build, verify, review, security when triggered, the full
   suite) on one head; hosted CI is never local proof and is not read before then. Then, once that head is on a PR,
   the CI stage: `hosted` judges it against the base branch; a `NEW` failure goes back to the builder and the whole
-  local pipeline runs again before CI is read again. A failure the base already has is never this delivery's, and
-  an authorized merge blocked only by it uses `--admin` (`steps/publish.md`).
+  local pipeline runs again before CI is read again. Report verified out-of-scope baseline failures once;
+  continue unrelated work and normal delivery without overriding repository rules (`steps/publish.md`).
 
 ## Route from the request and the actual scope
 

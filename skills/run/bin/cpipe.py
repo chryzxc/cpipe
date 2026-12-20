@@ -692,27 +692,103 @@ def _ci_waived(run_dir):
     return ''
 
 
-def _hosted_run(rid, gh):
-    """{(job, step)} failing, {job} cancelled, {names} failing for one Actions run."""
-    jobs = json.loads(gh(['run', 'view', str(rid), '--json', 'jobs']))['jobs']
-    failed = {(j['name'], s['name']) for j in jobs if j.get('conclusion') == 'failure'
-              for s in j.get('steps') or [] if s.get('conclusion') == 'failure'}
-    failed |= {(j['name'], '') for j in jobs if j.get('conclusion') == 'failure' and not j.get('steps')}
-    cancelled = {j['name'] for j in jobs if j.get('conclusion') in ('cancelled', 'timed_out', 'startup_failure')}
-    names = set()
-    if failed:
-        for line in gh(['run', 'view', str(rid), '--log-failed']).splitlines():
-            text = re.sub(r'^[^\t]*\t[^\t]*\t\S+Z ', '', line)
-            for pat in _HOSTED_NAMES:
-                if m := pat.search(text):
-                    names.update(g for g in m.groups() if g)
-    return failed, cancelled, names
+def _hosted_diagnostics(log, step):
+    """Require a complete Prettier inventory; a red step alone proves nothing."""
+    log = re.sub(r'\x1b\[[0-9;]*m', '', log)
+    text = [re.sub(r'^(?:[^\t]*\t[^\t]*\t)?\d{4}-\S+Z ', '', line) for line in log.splitlines()]
+    if 'format:check' in step or 'prettier' in step.lower():
+        warnings = [line[7:] for line in text if line.startswith('[warn] ')]
+        if not warnings or any('[error]' in line for line in text):
+            return []
+        summary = re.match(r'Code style issues found in (\d+) files?\.', warnings.pop())
+        if not summary or int(summary[1]) != len(set(warnings)) or len(warnings) != len(set(warnings)):
+            return []
+        return [('format', x.removeprefix('./')) for x in warnings]
+    return [('test', group) for line in text for pat in _HOSTED_NAMES
+            if (match := pat.search(line)) for group in match.groups() if group]
+
+
+def _format_config(files, gh, endpoint):
+    if any(path.startswith('.github/workflows/') or Path(path).name.startswith(
+            ('.prettier', 'prettier.config', '.editorconfig', 'yarn.lock', 'pnpm-lock.')) for path in files):
+        return True
+    manifests = {p for p in files if Path(p).name in ('package.json', 'package-lock.json')}
+    if not manifests:
+        return False
+    # A new unrelated package is not a formatter change. Missing/truncated patches are ambiguous.
+    for row in json.loads(gh(['api', endpoint + '/files?per_page=100'])):
+        if row['filename'] not in manifests:
+            continue
+        changes = [x[1:] for x in (row.get('patch') or '').splitlines() if x.startswith(('+', '-'))]
+        if not changes or len(changes) != row['changes'] or any(
+                not line.strip() or re.search(r'prettier|format:check|"scripts"|postinstall|preinstall', line, re.I)
+                for line in changes):
+            return True
+        manifests.remove(row['filename'])
+    return bool(manifests)
+
+
+def _job_diagnostics(gh, repo, sha, workflow, job, step):
+    # Only immutable, completed job ids. Every lane still checks live revisions,
+    # run metadata and scope. Never cache decisions, unknowns or raw log bodies.
+    key = json.dumps([1, repo, sha, workflow, job['databaseId'], job['name'], step])
+    cache = Path(os.getenv('XDG_CACHE_HOME') or Path.home() / '.cache') / 'cpipe' / 'diagnostics'
+    path = cache / (hashlib.sha256(key.encode()).hexdigest() + '.json')
+    try:
+        saved = json.loads(path.read_text())
+        if saved['key'] == key and saved['items']:
+            return saved['items']
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    log = gh(['api', f"repos/{repo}/actions/jobs/{job['databaseId']}/logs"])
+    if 'format:check' in step or 'prettier' in step.lower():
+        log = log.rsplit('Checking formatting...', 1)[-1].split('##[error]', 1)[0]
+    items = _hosted_diagnostics(log, step)
+    if items:
+        try:
+            cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write_json_atomic(path, dict(key=key, items=items))
+        except OSError:
+            pass
+    return items
+
+
+def _hosted_run(rid, gh, repo, sha, workflow):
+    """Keep identities scoped to their job and step, including on older gh versions."""
+    data = json.loads(gh(['run', 'view', str(rid), '--json', 'jobs,headSha,workflowName,event']))
+    if data.get('headSha') != sha or data.get('workflowName') != workflow:
+        raise ValueError('hosted run changed or belongs to a different workflow')
+    failed, cancelled, complete = set(), set(), set()
+    jobs = data['jobs']
+    for job in jobs:
+        name, result = job['name'], job.get('conclusion')
+        if result in ('cancelled', 'timed_out', 'startup_failure'):
+            cancelled.add(name)
+        elif result in ('success', 'failure'):
+            complete.add(name)
+        elif result not in ('skipped', 'neutral'):
+            failed.add((name, '', 'unknown', ''))
+        if result != 'failure':
+            continue
+        steps = [x['name'] for x in job.get('steps') or [] if x.get('conclusion') == 'failure']
+        if len(steps) != 1:
+            failed.add((name, '', 'unknown', ''))
+            continue
+        step = steps[0]
+        # gh run view --log-failed can silently return an empty string. Read the
+        # specific job instead; a rerun gets a different job id. Never store raw logs.
+        if job.get('databaseId'):
+            identities = _job_diagnostics(gh, repo, sha, workflow, job, step)
+        else:
+            log = '\n'.join(x for x in gh(['run', 'view', str(rid), '--log-failed']).splitlines()
+                            if x.startswith(name + '\t'))
+            identities = _hosted_diagnostics(log, step)
+        failed.update((name, step, kind, item) for kind, item in identities or [('unknown', '')])
+    return failed, cancelled, complete, data['event']
 
 
 def hosted(run_dir, pr, run=subprocess.run):
-    """Classify a PR's hosted CI against its base branch. A failure the base branch already has (the same test
-    names, or for a job without test names the same job and step, in any of its last completed runs) is
-    baseline: it never blocks the delivery. Returns (code, line): 0 PASS or BASELINE, 3 RERUN or WAIT, 1 NEW."""
+    """Only matched, out-of-scope identities on the current base are advisory."""
     repo = re.match(r'https://[^/]+/([^/]+/[^/]+)/pull/', str(pr))
 
     def gh(args):
@@ -734,45 +810,76 @@ def hosted(run_dir, pr, run=subprocess.run):
                    if _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral')]
     if open_checks and (said := _ci_waived(run_dir)):
         return 0, (f'WAIVED: you said "{said[:160]}": hosted CI never holds this PR ({", ".join(open_checks)} not '
-                   f'passed on {head[:8]}). Merge now when `gate --before-merge` says READY; if GitHub refuses only '
-                   f'on a required check, `gh pr merge <n> --squash --admin`, then read back MERGED. Name these '
+                   f'passed on {head[:8]}). Merge when `gate --before-merge` says READY, respecting repository rules. Name these '
                    'checks once in the report.')
     if any(_ci_bucket(c) in CI_RUNNING for c in checks):
         return 3, f"WAIT: hosted checks still running on {head[:8]} ({live['url']})"
     bad = [c for c in checks if _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral')]
     if not bad:
         return 0, f"PASS: every hosted check passed on {head[:8]}"
+    if not repo or not (number := re.search(r'/pull/(\d+)', live['url'])):
+        return 3, 'WAIT: cannot resolve PR repository'
+    endpoint = f'repos/{repo[1]}/pulls/{number[1]}'
+    info = json.loads(gh(['api', endpoint]))
+    base = info['base']['sha']
+    files = {f['path'] for f in live.get('files') or []}
+    if info['head']['sha'] != head or info['changed_files'] != len(files):
+        return 3, 'WAIT: changed head or incomplete PR file inventory; refresh before comparing'
     runs = {}
     for c in bad:
-        if m := re.search(r'/actions/runs/(\d+)', c.get('detailsUrl') or ''):
-            runs[m[1]] = c.get('workflowName') or ''
-    if not runs:
-        return 1, "NEW: a failing check is not a GitHub Actions run, so it cannot be compared with the base: " + \
-            ", ".join(c.get('name') or c.get('context') or '?' for c in bad)
-    head_failed, head_cancelled, head_names, base_failed, base_names, base_ids = set(), {}, set(), set(), set(), []
+        m = re.search(r'/actions/runs/(\d+)', c.get('detailsUrl') or '')
+        if not m or not c.get('workflowName'):
+            return 3, 'WAIT: incomparable hosted check: ' + str(c.get('name') or c.get('context'))
+        runs[m[1]] = c['workflowName']
+    head_failed, base_failed, cancelled, complete, base_ids = set(), set(), {}, {}, []
     for rid, workflow in runs.items():
-        f, cn, n = _hosted_run(rid, gh)
-        head_failed |= {(workflow, *x) for x in f}
-        head_names |= n
-        head_cancelled.update({j: rid for j in cn})
-        listed = json.loads(gh(['run', 'list', '--branch', live['baseRefName'], '--workflow', workflow, '--status',
-                                'completed', '--limit', str(HOSTED_BASE_RUNS), '--json', 'databaseId']))
-        for b in listed:
-            bf, _, bn = _hosted_run(b['databaseId'], gh)
-            base_failed |= {(workflow, *x) for x in bf}
-            base_names |= bn
-            base_ids.append(str(b['databaseId']))
-    touched = {Path(f['path']).stem for f in live.get('files') or []}
-    new_names = sorted((head_names - base_names) | (head_names & touched))
-    named_jobs = {(w, j) for w, j, _ in head_failed} if head_names else set()
-    unexplained = sorted(f"{j}/{s}" for w, j, s in head_failed - base_failed
-                         if not (head_names and not new_names and (w, j) in named_jobs and s))
-    seen.update(base_runs=base_ids, names=sorted(head_names), new=new_names, unexplained=unexplained,
-                cancelled=sorted(head_cancelled))
-    out.write_text(json.dumps(seen, indent=1) + "\n")
-    if new_names or unexplained:
-        return 1, (f"NEW: failing on {head[:8]} and not on {live['baseRefName']} (runs {', '.join(base_ids)}): "
-                   + ", ".join(new_names + unexplained) + ". Fix only these, in scope.")
+        failed, cn, finished, event = _hosted_run(rid, gh, repo[1], head, workflow)
+        head_failed.update((workflow, *entry) for entry in failed)
+        cancelled.update({(workflow, event, name): rid for name in cn})
+        for name in finished:
+            key = workflow, event, name
+            complete[key] = max(complete.get(key, 0), int(rid))
+    head_cancelled = {'/'.join(key): rid for key, rid in cancelled.items() if complete.get(key, 0) <= int(rid)}
+    for workflow in sorted({entry[0] for entry in head_failed}):
+        listed = json.loads(gh(['run', 'list', '--branch', live['baseRefName'], '--workflow', workflow,
+                                '--commit', base, '--status', 'completed', '--limit', str(HOSTED_BASE_RUNS),
+                                '--json', 'databaseId,headSha,event,conclusion']))
+        match = next((r for r in listed if r['headSha'] == base and r['event'] == 'push'
+                      and r['conclusion'] in ('success', 'failure')), None)
+        if not match:
+            return 3, f'WAIT: no comparable {workflow} run on {base[:10]}; verify against that exact base'
+        rid = match['databaseId']
+        base_ids.append(str(rid))
+        if match['conclusion'] == 'failure':
+            entries, _, _, _ = _hosted_run(rid, gh, repo[1], base, workflow)
+            base_failed.update((workflow, *entry) for entry in entries)
+    touched = {Path(path).stem for path in files}
+    config = any(x[3] == 'format' for x in head_failed) and _format_config(files, gh, endpoint)
+    new_names, unexplained, inherited = set(), set(), set()
+    for entry in head_failed:
+        workflow, job, step, kind, item = entry
+        if kind == 'unknown':
+            # A summary job only aggregates the already accounted-for concrete jobs.
+            if step == 'Require every job to pass' and any(x[0] == workflow and x[3] != 'unknown' for x in head_failed):
+                continue
+            if step == 'Require every job to pass' and head_cancelled:
+                continue
+            unexplained.add(f'{workflow}/{job}/{step}')
+        elif (entry not in base_failed or item in files or (kind == 'format' and config)
+              or (kind == 'test' and (item in touched or item.split('::')[0] in files))):
+            new_names.add(item)
+        else:
+            inherited.add(item)
+    current = json.loads(gh(['api', endpoint]))
+    if current['head']['sha'] != head or current['base']['sha'] != base:
+        return 3, 'WAIT: PR head or base changed during comparison; refresh'
+    seen.update(base=base, base_runs=base_ids, names=sorted(inherited | new_names), new=sorted(new_names),
+                baseline=sorted(inherited), unexplained=sorted(unexplained), cancelled=sorted(head_cancelled))
+    _write_json_atomic(out, seen)
+    if new_names:
+        return 1, f'NEW: added or in scope on {head[:8]} vs {base[:8]}: ' + ', '.join(sorted(new_names))
+    if unexplained:
+        return 3, 'WAIT: failure identity unavailable; compare exact diagnostics: ' + ', '.join(sorted(unexplained))
     rerun = sorted(set(head_cancelled.values()) - set(seen['reruns']))
     if rerun:
         seen['reruns'] += rerun
@@ -782,13 +889,11 @@ def hosted(run_dir, pr, run=subprocess.run):
     if head_cancelled:
         return 3, (f"WAIT: {', '.join(sorted(head_cancelled))} cancelled again after a rerun on {head[:8]}; "
                    "report it as a hosted-runner limit, never as a failure of this change.")
-    blocked = live.get('mergeable') == 'CONFLICTING'
-    return 0, (f"BASELINE: every hosted failure on {head[:8]} also fails on {live['baseRefName']} (runs "
-               f"{', '.join(base_ids)}): {', '.join(sorted(head_names)) or ', '.join(sorted(f'{j}/{s}' for _, j, s in head_failed))}. "
-               "Not this change's failure: it never blocks the delivery." + (
-                   " The branch conflicts with its base: update it first (steps/publish.md)." if blocked else
-                   " For an authorized merge GitHub refuses only on this required check: merge with --admin "
-                   "(steps/publish.md, Baseline-only required checks)."))
+    if not inherited:
+        return 3, 'WAIT: no matching failure evidence'
+    return 0, (f"BASELINE: {head[:8]} matches {live['baseRefName']}@{base[:10]} (runs {', '.join(base_ids)}): "
+               + ', '.join(sorted(inherited)) + '. Report once; continue delivery. Respect repository rules.'
+               + (' Update conflicting branch first.' if live.get('mergeable') == 'CONFLICTING' else ''))
 
 
 def _run_pr(run_dir):

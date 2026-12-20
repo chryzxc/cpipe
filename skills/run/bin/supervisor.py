@@ -668,8 +668,7 @@ class Run:
             return None
 
     def merge(self, method):
-        """Christian's merge order: executed now, around every cpipe gate; GitHub's own rules still apply, with
-        --admin when his account can bypass them. Reports in one line what the merge does not contain."""
+        """Explicit merge orders still respect GitHub protections."""
         r = self.r
         missing = []
         if self.running("build"):
@@ -691,12 +690,9 @@ class Run:
         p = self.gh("pr", "merge", n, f"--{method}", check=False)
         admin = False
         if p.returncode:
-            admin = True
-            p = self.gh("pr", "merge", n, f"--{method}", "--admin", check=False)
-        if p.returncode:
             err = (p.stderr or p.stdout).strip()[-600:]
             self.event("merge_failed", err=err)
-            return f"merge refused by GitHub (also with --admin): {err}"
+            return f"merge refused by GitHub: {err}"
         view = json.loads(self.gh("pr", "view", n, "--json", "state,mergeCommit,headRefOid").stdout or "{}")
         if view.get("state") != "MERGED":
             return f"merge command returned but PR #{n} reads back as {view.get('state')}"
@@ -705,7 +701,7 @@ class Run:
         missing += [f"{g} not passed on {h[:10]}" for g, ok in gates.items() if not ok]
         sha = (view.get("mergeCommit") or {}).get("oid", "")
         r["merged"] = {"sha": sha, "admin": admin, "method": method}
-        line = f"Merged PR #{n} ({method}{', --admin' if admin else ''}) at {sha[:10]}."
+        line = f"Merged PR #{n} ({method}) at {sha[:10]}."
         if missing:
             line += " Not in it / not verified: " + "; ".join(missing) + "."
         self.finish(line)
@@ -1178,8 +1174,8 @@ class Run:
                     "run again on the new head before CI is read again.")
             r["green"] = None
             return
-        if c["state"] == "pending" and r.get("merge_when_done"):
-            self.ask(f"Local work is done on {h[:10]}, but hosted CI is still running after "
+        if c["state"] in ("pending", "unavailable") and r.get("merge_when_done"):
+            self.ask(f"Local work is done on {h[:10]}, but hosted CI is unresolved after "
                      f"{CI_WAIT / 60:.0f} min: {c['line']}\nReply merge-now to merge anyway, or resume to keep waiting.")
             r["ci"] = {}
             return

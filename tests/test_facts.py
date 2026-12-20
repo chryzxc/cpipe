@@ -1614,13 +1614,14 @@ def _fake_gh(head_names, base_names, *, cancelled=(), files=('Sources/Feature.sw
     def run(cmd, **kw):
         a = cmd[1:]
         out = {('pr', 'view'): lambda: json.dumps(pr),
-               ('run', 'list'): lambda: json.dumps([dict(databaseId=2), dict(databaseId=3)])}.get(tuple(a[:2]))
+               ('run', 'list'): lambda: json.dumps([dict(databaseId=2, headSha='b'*40, conclusion='failure', event='push')]),
+               ('api', 'repos/o/r/pulls/7'): lambda: json.dumps(dict(base=dict(sha='b'*40),head=dict(sha='a'*40),changed_files=len(files)))}.get(tuple(a[:2]))
         if out:
             text = out()
         elif a[:2] == ['run', 'view']:
             rid, want = a[2], a[3]
             names = head_names if rid == '1' else (base_names if rid == '2' else [])
-            text = log(names) if want == '--log-failed' else json.dumps(dict(jobs=jobs(names, cancelled if rid == '1' else ())))
+            text = log(names) if want == '--log-failed' else json.dumps(dict(headSha=('a' if rid == '1' else 'b')*40, workflowName='CI', event='pull_request' if rid == '1' else 'push', jobs=jobs(names, cancelled if rid == '1' else ())))
         return subprocess.CompletedProcess(cmd, 0, text, '')
     return run
 
@@ -1629,7 +1630,48 @@ def test_hosted_failure_the_base_branch_already_has_never_blocks(tmp_path):
     """Herm's required `verify` was red on main (flaky MarkdownResize/Streaming tests): five lanes held their
     PRs for it for hours. The same failing names on the base are baseline, and the merge goes ahead."""
     code, line = facts.hosted(tmp_path, 7, run=_fake_gh(['streamingStaysOrdered'], ['streamingStaysOrdered', 'other']))
-    assert code == 0 and line.startswith('BASELINE') and 'streamingStaysOrdered' in line and '--admin' in line
+    assert code == 0 and line.startswith('BASELINE') and 'streamingStaysOrdered' in line and '--admin' not in line
+
+
+def test_format_scope_and_colored_job_log(tmp_path):
+    log = '[\x1b[33mwarn\x1b[39m] x.ts\n[warn] Code style issues found in 1 file.'
+    assert facts._hosted_diagnostics(log, 'format:check') == [('format', 'x.ts')]
+    def changed(line):
+        return facts._format_config({'package.json'}, lambda _: json.dumps([
+            dict(filename='package.json', changes=1, patch='@@ -1 +1 @@\n+' + line)]), 'pull')
+    assert not changed('"csv-parse": "1"')
+    assert changed('"prettier": "2"')
+    assert changed('"format:check": "new"')
+    assert changed('')
+
+
+def test_hosted_format_paths_are_scoped_to_current_base(tmp_path):
+    def compare(head, files=('feature.ts',), stale=False, partial=False):
+        fake = _fake_gh(['a'], ['a'], files=files)
+        def run(cmd, **kw):
+            p = fake(cmd, **kw)
+            if cmd[1:3] == ['run', 'view']:
+                if '--log-failed' in cmd:
+                    paths = head if cmd[3]=='1' else ['old.ts']
+                    p.stdout = ''.join('test\tRun npm run format:check\t2026-12-11T01:01:01Z [warn] '+x+'\n' for x in paths)
+                    if not partial:
+                        p.stdout += f'test\tRun npm run format:check\t2026-12-11T01:01:02Z [warn] Code style issues found in {len(paths)} files.\n'
+                else:
+                    data = json.loads(p.stdout)
+                    data['jobs'][0]['steps'][0]['name']='Run npm run format:check'
+                    data['jobs']=data['jobs'][:1]
+                    p.stdout=json.dumps(data)
+            if stale and cmd[1:3]==['run','list']:
+                p.stdout=p.stdout.replace('b'*40,'c'*40)
+            return p
+        return facts.hosted(tmp_path, 7, run=run)
+    assert compare(['old.ts'])[1].startswith('BASELINE')
+    code, msg = compare(['old.ts','new.ts'])
+    assert code == 1 and 'new.ts' in msg and 'old.ts' not in msg
+    assert compare(['old.ts'], ('old.ts',))[0] != 0
+    assert compare(['old.ts'], ('.prettierrc',))[0] != 0
+    assert compare(['old.ts'], stale=True)[0] != 0
+    assert compare(['old.ts'], partial=True)[0] != 0
 
 
 def test_hosted_names_only_the_failures_the_change_added(tmp_path):
@@ -1655,12 +1697,11 @@ def test_hosted_passes_green_and_skipped_checks(tmp_path):
     assert facts.hosted(tmp_path, 7, run=_fake_gh([], [], checks=ok)) == (0, 'PASS: every hosted check passed on aaaaaaaa')
 
 
-def test_publish_merges_baseline_only_required_checks_with_admin():
-    SKILL = Path(__file__).resolve().parents[1] / 'skills/run'
-    text = (SKILL / 'steps/publish.md').read_text()
-    assert 'Baseline-only required checks' in text and '--squash --admin' in text
-    assert 'never used for a `NEW` failure' in text
-    assert 'never bypass a host-enforced merge requirement' not in (SKILL / 'contract.md').read_text()
+def test_publish_continues_without_overriding_required_checks():
+    skill = Path(__file__).resolve().parents[1] / 'skills/run'
+    text = (skill / 'steps/publish.md').read_text()
+    assert 'Baseline-only required checks' in text and '--admin' not in text
+    assert 'never bypass a host-enforced merge requirement' in (skill / 'contract.md').read_text()
 
 
 def test_ci_and_the_merge_gate_carry_the_hosted_verdict_to_running_sessions(tmp_path, monkeypatch, capsys):
@@ -1697,7 +1738,7 @@ def test_users_ci_waiver_means_hosted_never_holds_the_merge(tmp_path):
     assert code != 0  # nothing recorded: CI holds until the model records what he said
     assert 'waived' in facts.grant(run_dir, 'ci', None, 'Ignore the CI as long as the PR is okay')
     code, line = facts.hosted(run_dir, 7, run=_fake_gh([], [], checks=running))
-    assert code == 0 and line.startswith('WAIVED') and 'Ignore the CI' in line and '--admin' in line
+    assert code == 0 and line.startswith('WAIVED') and 'Ignore the CI' in line and '--admin' not in line
 
 
 def test_without_a_waiver_running_checks_still_wait(tmp_path):

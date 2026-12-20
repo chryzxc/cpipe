@@ -86,6 +86,18 @@ if a[:2] == ['pr', 'create']:
     print('https://github.com/o/r/pull/7')
 elif a[:2] in (['pr', 'close'], ['pr', 'reopen'], ['pr', 'merge']):
     (d / 'pr-state').write_text({'close': 'CLOSED', 'reopen': 'OPEN', 'merge': 'MERGED'}[a[1]])
+elif a[:2] == ['api', 'repos/o/r/pulls/7']:
+    import subprocess
+    head = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
+    print(json.dumps({'head':{'sha':head}, 'base':{'sha':'b'*40},'changed_files':0}))
+elif a[:2] == ['run','list']:
+    print(json.dumps([dict(databaseId=2,headSha='b'*40,event='push',conclusion='success')]))
+elif a[:2] == ['run','view']:
+    import subprocess
+    head = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
+    print('lint\tpytest\t2026-01-01T00:00:00Z FAILED tests/x.py::test_new' if '--log-failed' in a else
+          json.dumps(dict(headSha=head,workflowName='CI',event='pull_request', jobs=[dict(name='lint',
+                     conclusion='failure',steps=[dict(name='pytest',conclusion='failure')])])))
 elif a[:2] == ['pr', 'view'] and 'statusCheckRollup' in a[a.index('--json') + 1]:
     # hosted CI: the scenario's checks (none by default) on the worktree's head
     import subprocess
@@ -798,7 +810,8 @@ def test_hosted_ci_is_its_own_stage_after_local_work_is_done(world):
 def test_a_new_hosted_failure_goes_back_through_the_whole_local_pipeline(world):
     tmp, fake, wt, env = world
     # after build round 1 CI fails on a check the base cannot explain; after round 2 it passes
-    (fake / 'checks.json').write_text(json.dumps({'1': [{'name': 'lint', 'conclusion': 'FAILURE'}],
+    (fake / 'checks.json').write_text(json.dumps({'1': [{'name': 'lint', 'conclusion': 'FAILURE', 'workflowName':'CI',
+                                                      'detailsUrl':'https://github.com/o/r/actions/runs/1/job/1'}],
                                                  '*': [{'name': 'lint', 'conclusion': 'SUCCESS'}]}))
     run = _start(world, None, '--push', 'each', '--draft-pr', '--ready-when-done')
     _finish(world, run, timeout=90)
