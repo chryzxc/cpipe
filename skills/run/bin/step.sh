@@ -29,6 +29,7 @@ for number in "$n" "$budget" "$limit"; do
   case $number in ''|*[!0-9]*) usage "round, run budget and limit are positive whole numbers, got: $number" ;; esac
   case $number in *[1-9]*) ;; *) usage "round, run budget and limit must be greater than zero" ;; esac
 done
+case $n in 0*) usage "round must not have a leading zero: $n" ;; esac
 profile=default
 home=${HERMES_HOME%/}
 case "$home" in */profiles/*) profile=${home##*/} ;; esac
@@ -78,6 +79,16 @@ if [ "$resume" != new ]; then  # resolve `last` and check a given id before anyt
 fi
 case $role in build) turns=150 ;; plan) turns=120 ;; *) turns=60 ;; esac
 log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs" || exit 2
+# Serialize admission, not the sessions. The shell retains the locked descriptor until
+# both the scope and the query are visible; a crash releases it without a stale lock.
+pending=
+case $role in review|security)
+  exec 9>>"$r/logs/.$role.lock"
+  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)' || exit 2
+  pending="$r/logs/.pending-$role-$n"
+  [ ! -e "$q" ] && [ ! -e "$log" ] || mark=
+  ;;
+esac
 # The round caps hold over the whole run (`cpipe.py cap`): past one, the launch is refused before a session starts
 why=$(python3 "$(dirname "$0")/cpipe.py" cap "$r" "$role" "$w"); capped=$?
 [ "$capped" -eq 0 ] || refuse "$capped" "$why"
@@ -88,18 +99,26 @@ candidate=$(mktemp "$r/logs/.query-$role-$n.XXXXXX") || exit 2
 trap 'rm -f "$candidate" "$candidate.why"' 0
 python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$candidate" 2>"$candidate.why" ||
   refuse 2 "brief refused: $(cat "$candidate.why")"
+gap=${CPIPE_REVIEW_GAP:-}; unset CPIPE_REVIEW_GAP
+head=$(git -C "$w" rev-parse HEAD 2>/dev/null)
+if [ -n "$pending" ]; then
+  printf '%s\n%s\n' "$head" "$gap" >"$pending" || exit 2
+fi
 mark=
 ln "$candidate" "$q" || usage "round already recorded or unavailable: $role-$n; reconcile the existing launch"
 mark=$mark_this
 rm -f "$candidate" "$candidate.why" "$mark"
-head=$(git -C "$w" rev-parse HEAD 2>/dev/null)  # the commit this round looks at (cpipe.py unreviewed)
+if [ -n "$pending" ]; then exec 9>&-; fi
 HERMES_SERVICE_TIER=${tier:-$HERMES_SERVICE_TIER} CPIPE_RUN="$r" CPIPE_STEP="$role" perl "$(dirname "$0")/limit.pl" "$limit" hermes "$@" -Q \
   --query-file "$q" --in "$w" $run --max-turns "$turns" >"$log" 2>&1
 status=$?
 printf 'cpipe_profile: %s\n' "$profile" >>"$log"
 printf 'cpipe_resume: %s\n' "$resume" >>"$log"
+[ -n "$gap" ] && printf 'cpipe_gap: %s\n' "$gap" >>"$log"
 [ -n "$head" ] && printf 'cpipe_head: %s\n' "$head" >>"$log"
-echo "exit $status" >>"$log"; preview "$log"
+echo "exit $status" >>"$log" || exit 2
+[ -z "$pending" ] || rm -f "$pending"
+preview "$log"
 python3 "$(dirname "$0")/cpipe.py" compacted "$profile" "$log"
 python3 "$(dirname "$0")/cpipe.py" rounds "$r"
 diagnostic=$?

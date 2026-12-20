@@ -160,3 +160,29 @@ def test_batch_flags_only_live_workers(tmp_path):
     with sqlite3.connect(tmp_path / "state.db") as db:
         db.execute("update sessions set ended_at=2")
     assert "PRESSURE" not in cli(tmp_path, "batch", tmp_path)
+
+def test_slow_lane_tracks_evidence_not_session_heartbeat(tmp_path):
+    import time
+    lane = tmp_path / '3'
+    lane.mkdir()
+    (lane / 'brief.md').write_text('# Issue #3')
+    (lane / 'session').write_text('worker')
+    now = time.time()
+    (lane / 'started').write_text(str(now-1300))
+    with sqlite3.connect(tmp_path / 'state.db') as db:
+        db.execute('create table sessions(id, started_at, ended_at, end_reason, last_activity_at, model_config)')
+        db.execute('insert into sessions values(?,?,NULL,NULL,?,?)', ('worker',now-5000,now,'{"_delegate_from":true}'))
+    assert 'SLOW lane=3 idle=20m+' in cli(tmp_path, 'batch', tmp_path)
+    (lane / 'run').write_text(str(tmp_path))
+    (tmp_path / 'now.md').write_text('checkpoint')
+    assert 'SLOW lane=3 idle=20m+' in cli(tmp_path, 'batch', tmp_path)
+    (tmp_path / 'plan.md').write_text('plan')
+    assert 'SLOW' not in cli(tmp_path, 'batch', tmp_path)
+    os.utime(tmp_path / 'plan.md', (now-800, now-800))
+    assert 'SLOW lane=3 idle=10m+' in cli(tmp_path, 'batch', tmp_path)
+    (lane / 'started').write_text(str(now-3900))
+    (tmp_path / 'plan.md').touch()
+    snapshot = cli(tmp_path, 'batch', tmp_path)
+    assert 'LONG lane=3 elapsed=60m+' in snapshot and 'SLOW' not in snapshot
+    (lane / 'started').write_text(str(now-2))
+    assert 'SLOW' not in cli(tmp_path, 'batch', tmp_path)

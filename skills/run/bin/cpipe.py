@@ -909,10 +909,13 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
             pass
         fix.append(f'{record.stem}: run pr-proof on the final published body, screenshots and QA')
     fix += _check_issues(d, run_dir, items, require_checks=not inspection)
-    if not inspection and (left := unreviewed(run_dir)):
+    if not inspection and (left := unreviewed(run_dir, role="review")):
         fix.append(f"UNREVIEWED: code changed after the last review ({left[0][:9]}..HEAD: {', '.join(left[1][:8])}"
                    f"{' …' if len(left[1]) > 8 else ''}); launch a delta review of exactly that diff before reporting, "
                    "marking ready or merging (steps/review.md, Every change is reviewed)")
+    if not inspection and (left := unreviewed(run_dir, role="security")):
+        fix.append(f"UNREVIEWED: code changed after the last security review or security proof is incomplete "
+                   f"({left[0][:9]}..HEAD: {', '.join(left[1][:8])}); reconcile security independently before publication")
     action = before_ready or before_merge
     if action and not fix and not proofs:
         fix.append('capture pr-proof for the final PR head and base')
@@ -1770,7 +1773,6 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
 
 REPLANS = 2  # recovery.md, Looping: a third re-plan is a loop, not a new approach
 ROUND_CAPS = {"build": 3, "review": 2, "security": 3}  # recovery.md, Rounds: build since the last plan or review, the rest per run
-REVIEW_LIMIT = 5  # steps/review.md, Every change is reviewed: delta reviews of unreviewed code past the cap, then ask
 UNREVIEWED_EXEMPT = re.compile(r"(^|/)(docs?|\.github)/|\.(md|mdx|txt|rst)$|(^|/)(CHANGELOG|LICENSE)[^/]*$", re.I)
 
 
@@ -1780,32 +1782,74 @@ def _run_worktree(run_dir):
     return Path(gitdir.strip()).parent if gitdir and gitdir.strip() else None
 
 
-def _reviewed_head(run_dir, tree):
-    """The commit the newest review round that started a session looked at: its `cpipe_head:` footer (step.sh), or
-    for a run from before the footer, the newest commit made before that review launched."""
-    runs = [(t, n) for t, n, role in _launches(run_dir) if role == "review"]
-    if not runs:
-        return None
-    t, n = runs[-1]
-    text = _read(Path(run_dir) / "logs" / f"review-{n}.txt") or ""
-    if heads := re.findall(r"^cpipe_head: ([0-9a-f]{7,40})\s*$", text, re.M):
-        return heads[-1]
-    return _git_out(tree, "rev-list", "-1", f"--before={int(t)}", "HEAD") or None
+def _review_receipts(run_dir, tree, role):
+    """Yield (revision, coverage gap, outcome) in launch order, including unfinished attempts."""
+    for t, _, kind, n in _launch_files(run_dir):
+        if kind != role:
+            continue
+        logs = Path(run_dir) / "logs"
+        pending = _read(logs / f".pending-{role}-{n}")
+        if pending:
+            head, _, gap = pending.partition("\n")
+            yield head or None, _fold(gap).casefold(), "running"
+            continue
+        text = _read(logs / f"{role}-{n}.txt") or ""
+        if re.search(r"^cpipe_(?:profile|resume):", text, re.M):
+            # Only step.sh's contiguous footer owns the revision and scope, not quoted transcript lines.
+            footer = re.search(r"^cpipe_profile: \S+\ncpipe_resume: \S+\n"
+                               r"(?:cpipe_gap: (.+)\n)?cpipe_head: ([0-9a-f]{7,40})\nexit [0-9]+\Z", text, re.M)
+            head = footer[2] if footer else None
+            gap = _fold(footer[1]).casefold() if footer and footer[1] else ""
+        else:
+            heads = re.findall(r"^cpipe_head: (.*)$", text, re.M)
+            gaps = re.findall(r"^cpipe_gap: (.*)$", text, re.M)
+            head = heads[-1] if heads and re.fullmatch(r"[0-9a-f]{7,40}", heads[-1]) else None
+            gap = _fold(gaps[-1]).casefold() if gaps else ""
+        outcome = "incomplete"
+        if re.search(r"(?im)\bprovider[ _-]+(?:refus|deni)|\brefused by (?:the )?provider\b|"
+                     r"^\s*(?:refus(?:al|ed)\b|approval (?:required|denied)|permission denied)", text):
+            outcome = "refused"
+        elif head and text.endswith("\nexit 124"):
+            outcome = "timeout"
+        elif re.search(r"(?m)^session_id: \S+\s*$", text) and text.endswith("\nexit 0"):
+            # Only the legacy footer ended directly after the session id and exit status.
+            if tree and not re.search(r"^cpipe_", text, re.M) and re.search(r"(?m)^session_id: \S+\nexit 0\Z", text):
+                head = _git_out(tree, "rev-list", "-1", f"--before={int(t)}", "HEAD") or None
+            if head:
+                outcome = "done"
+        elif head and text == f"APPROVE\ncpipe_head: {head}":
+            outcome = "done"  # compact legacy approval, never a partial step.sh footer
+        yield head, gap, outcome
 
 
-def unreviewed(run_dir, tree=None):
-    """(reviewed commit, [files]) with code changed since the newest review round, or None when nothing is: no
-    review yet (the first review is its own gate), docs-only edits, or an unreadable worktree."""
+def _reviewed_head(run_dir, tree, role="review", *, receipts=None):
+    """A narrow coverage check cannot stand in for the revision review."""
+    if receipts is None:
+        receipts = list(_review_receipts(run_dir, tree, role))
+    return next((head for head, gap, outcome in reversed(receipts) if not gap and outcome == "done"), None)
+
+
+def unreviewed(run_dir, tree=None, role=None):
+    """Publication checks both roles; a launch checks only its own freshness."""
+    if role is None:
+        return unreviewed(run_dir, tree, "review") or unreviewed(run_dir, tree, "security")
     tree = tree or _run_worktree(run_dir)
     if not tree or not Path(tree).is_dir():
         return None
-    reviewed = _reviewed_head(run_dir, tree)
-    head = _git_out(tree, "rev-parse", "HEAD")
-    if not reviewed or not head or head.startswith(reviewed) or reviewed.startswith(head):
+    receipts = list(_review_receipts(run_dir, tree, role))
+    if not receipts:
         return None
+    reviewed = _reviewed_head(run_dir, tree, role, receipts=receipts)
+    if not reviewed:
+        return "unknown", [f"no completed {role} receipt"]
+    if not _git_out(tree, "rev-parse", "--verify", f"{reviewed}^{{commit}}"):
+        return reviewed, [f"unknown {role} revision"]
     changed = _git_out(tree, "diff", "--name-only", reviewed, "HEAD").splitlines()
-    dirty = _git_out(tree, "diff", "--name-only", "HEAD").splitlines()  # edits not committed yet
+    dirty = _git_out(tree, "diff", "--name-only", "HEAD").splitlines()
     files = sorted({f for f in changed + dirty if f and not UNREVIEWED_EXEMPT.search(f)})
+    if not files:
+        latest = {gap: status for _, gap, status in receipts}
+        files = [f"incomplete {role}: {gap or 'revision review'}" for gap, status in latest.items() if status != "done"]
     return (reviewed, files) if files else None
 SPEED_LAUNCHES = 10  # recovery.md, Speed budget: role launches in a whole run
 SPEED_MINUTES = 90  # recovery.md, Speed budget: from the first role launch to the latest
@@ -1835,7 +1879,7 @@ def rounds(run_dir):
         if len(runs) > SPEED_LAUNCHES or minutes >= SPEED_MINUTES:
             line += (f" OVER BUDGET ({SPEED_LAUNCHES} launches or {SPEED_MINUTES} min): brief no new build, plan, "
                      "QA or full review round; finish the smallest change the user's words need in this chat, run "
-                     "its checks, then send one delta review (recovery.md, Speed budget).")
+                     "its checks, then automatically send one delta review per new code change (recovery.md, Speed budget).")
             first = [role for role in ("review", "qa") if count[role] == 0]
             if first:
                 line += (f" Not yet run: {' and '.join(first)}. The budget never removes a required gate: launch "
@@ -1850,7 +1894,7 @@ def rounds(run_dir):
         line += " Granted by the user past the caps: " + ", ".join(f"{n} {r}" for r, n in extra.items() if n) + "."
     if any(count[role] >= ROUND_CAPS[role] + extra[role] for role in ("review", "security")):
         line += (" The review cap is reached: step.sh refuses another full round. Code changed after the last review "
-                 "still gets a delta review of exactly that diff before the run reports, is marked ready or merges "
+                 "requires automatic delta review without a grant before reporting, ready or merge "
                  "(steps/review.md, Every change is reviewed).")
     return line
 
@@ -1858,10 +1902,15 @@ def rounds(run_dir):
 def _launches(run_dir):
     """[(mtime, round, role)] of every role launch so far, oldest first (logs/query-<role>-<n>.md). A launch
     Hermes refused before any session started (`_no_session`) did no work, so it is no round."""
+    return [(t, n, role) for t, n, role, _ in _launch_files(run_dir)]
+
+
+def _launch_files(run_dir):
+    """Sort numerically but retain the exact round suffix for older zero-padded filenames."""
     runs = []
     for q in (Path(run_dir) / "logs").glob("query-*-*.md"):
         if (m := re.fullmatch(r"query-(\w+)-(\d+)\.md", q.name)) and not _no_session(q.with_name(f"{m[1]}-{m[2]}.txt")):
-            runs.append((q.stat().st_mtime, int(m[2]), m[1]))
+            runs.append((q.stat().st_mtime, int(m[2]), m[1], m[2]))
     return sorted(runs)
 
 
@@ -2227,7 +2276,7 @@ def _granted(run_dir):
     return out
 
 
-def cap(run_dir, role, tree=None):
+def cap(run_dir, role, tree=None, gap=""):
     """Why step.sh must refuse a new <role> launch, or "" to allow it. The caps hold over the whole run, so a
     round of review per fix (28 delta reviews for 4 builds) cannot happen: past them the fix is made and proved
     in this chat. A first QA, review or security round is never refused (a required gate)."""
@@ -2241,24 +2290,36 @@ def cap(run_dir, role, tree=None):
         return ("CONTEXT: build the run's shared code map before the first specialist starts, so no role explores "
                 "the code again: `context <run dir> <worktree> <the trace's files and symbols>`.")
     extra = _granted(run_dir)  # the user's yes to a permission question lifts the caps it named
-    granted = ("If now.md's Instructions or the inbox already hold the user's yes to more rounds, or once they say "
-               "it, record it with `grant <run dir> <role> <rounds> \"<their words>\"` and launch again: that acts on "
-               "their answer, it is not retrying a refused action. Do not ask again for a yes they already gave.")
-    if role == "review" and count["review"] >= ROUND_CAPS["review"] and (left := unreviewed(run_dir, tree)):
-        if count["review"] < REVIEW_LIMIT + extra["review"]:
-            return ""  # a delta review of code no reviewer has seen is never refused (steps/review.md)
-        return (f"CAP: {count['review']} reviews and code still changed after the last one ({left[0][:9]}..HEAD: "
-                f"{', '.join(left[1][:8])}). Do not report, mark ready or merge it unreviewed: revert those edits to "
-                "the reviewed commit, or ask the user for another review round with your advice (spec.md, "
-                "Permission). " + granted)
+
+    # Required deltas are not retries of a full review, regardless of round count.
+    if gap and (role not in ("review", "security") or not gap.strip() or not gap.isprintable() or len(gap) > 240):
+        return "CAP: specify a short single-line coverage gap only for review or security."
+    if role in ("review", "security"):
+        tree = tree or _run_worktree(run_dir)
+        head = tree and _git_out(tree, "rev-parse", "HEAD")
+        if gap and not head:
+            return "CAP: coverage gaps require a verifiable HEAD."
+        receipts = list(_review_receipts(run_dir, tree, role))
+        if any(status == "refused" for _, _, status in receipts):
+            return "CAP: prior refusal; do not retry or reroute the refused work."
+        if head:
+            scope = _fold(gap).casefold()
+            attempts = [status for revision, label, status in receipts
+                        if (not revision or head.startswith(revision)) and label == scope]
+            if attempts == ["timeout"]:
+                return ""  # one recovery of this role, revision and scope, even at the cap
+            if attempts and (gap or attempts[-1] != "done" or count[role] < ROUND_CAPS[role] + extra[role]):
+                return "CAP: coverage already attempted here; reconcile the existing result, do not repeat."
+            if gap or (not attempts and unreviewed(run_dir, tree, role)):
+                return ""
     if role in ("review", "security") and count[role] >= ROUND_CAPS[role] + extra[role]:
         return (f"CAP: {role} has run {count[role]} times, its cap for the whole run is {ROUND_CAPS[role]}"
                 f"{f' plus {extra[role]} the user granted' if extra[role] else ''}. "
                 "No further full " + role + " session. Fix the findings left in this chat and prove each with its "
                 "focused check; a code edit then gets a delta review of exactly its diff, which step.sh allows "
-                "(steps/review.md, Every change is reviewed). Do not relaunch it under another round number or profile. If the goal still is "
-                "not met, ask for another round as a permission with your advice (spec.md, Permission); never end "
-                "on the cap. " + granted)
+                "(steps/review.md, Every change is reviewed). Do not relaunch it under another round number or profile. For uncovered checks on this HEAD, "
+                "set CPIPE_REVIEW_GAP to the specific missing coverage and launch automatically. Never ask for "
+                "another review round.")
     if role == "plan" and count["plan"] > REPLANS + extra["plan"]:
         return (f"CAP: {count['plan']} plans already. A further re-plan keeps the loop going: change the strategy "
                 "and carry it out in this chat (recovery.md, Looping).")
@@ -2425,8 +2486,8 @@ def _changed_since(path, since):
         return False
 
 
-def _progressed(lane, since):
-    """Whether the lane left any evidence after `since` (its last start): a commit, an edited file, a checklist
+def _lane_evidence(lane):
+    """Evidence of work: a commit, an edited file, a checklist
     change, a check result, a role step's log, a plan, spec or report. A checkpoint (now.md) alone is not progress."""
     files = [lane / name for name in ("report.md", "spec.md", "waits-on")]
     run = Path(_read(lane / "run")) if _read(lane / "run") else None
@@ -2435,16 +2496,21 @@ def _progressed(lane, since):
         for folder in ("results", "logs"):
             files += list((run / folder).glob("*")) if (run / folder).is_dir() else []
         gitdir = run.parent
-        files += [gitdir / "logs" / "HEAD", gitdir / "index"]
+        files += [gitdir / "logs" / "HEAD"]
         tree = Path(_read(gitdir / "gitdir")).parent if _read(gitdir / "gitdir") else None
         if tree and tree.is_dir():
             try:
-                out = subprocess.run(["git", "-C", str(tree), "status", "--porcelain", "-z"],
-                                     capture_output=True, text=True, timeout=20).stdout
+                out = subprocess.run(["git", "--no-optional-locks", "-C", str(tree), "status", "--porcelain", "-z"],
+                                     capture_output=True, text=True, timeout=5, check=True).stdout
             except (OSError, subprocess.SubprocessError):
-                return True  # cannot tell: never stall a lane on a guess
+                return None  # cannot tell: never stall a lane on a guess
             files += [tree / entry[3:] for entry in out.split("\0") if len(entry) > 3]
-    return any(_changed_since(f, since) for f in files)
+    return files
+
+
+def _progressed(lane, since):
+    files = _lane_evidence(lane)
+    return files is None or any(_changed_since(f, since) for f in files)
 
 
 BLOCKER = re.compile(r"❓|\bmay i\b|\bblocked\b|\bwaiting\b|\bpaused\b|\bdecision\b|\bneeds?\b|\bremains? "
@@ -2478,7 +2544,10 @@ def _last_reply(sid):
 def _lane_session(lane, since, live_only=False):
     """Prefer the newest running delegate matching the lane goal since `since`. Without a registered owner,
     fall back to the newest ended delegate unless live_only is set."""
-    root, needle = hermes_root(), f"%{lane}/brief.md%"
+    root = hermes_root()
+    # A dispatcher may name the lane directory instead of its brief. Match whole paths only.
+    goal = re.compile(r"(?:^|[\s/`'\"])" + re.escape(lane) +
+                      r"(?:/brief\.md|/)?(?=[\s`'\",;:)]|\.(?:\s|$)|$)")
     matches = []
     for path in [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]:
         if not path.is_file():
@@ -2486,10 +2555,11 @@ def _lane_session(lane, since, live_only=False):
         try:
             db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
             try:
+                db.create_function("lane_goal", 1, lambda text: int(bool(goal.search(str(text)))))
                 matches.extend(db.execute(
                     "SELECT s.id, s.started_at FROM sessions s WHERE s.started_at >= ? AND EXISTS (SELECT 1 FROM "
-                    "messages m WHERE m.session_id = s.id AND m.role = 'user' AND m.content LIKE ?)",
-                    (since, needle)))
+                    "messages m WHERE m.session_id = s.id AND m.role = 'user' AND instr(m.content, ?) "
+                    "AND lane_goal(m.content))", (since, lane)))
             finally:
                 db.close()
         except sqlite3.Error:
@@ -2574,7 +2644,8 @@ def _ended_continuation(lane, started):
     except ValueError:
         return None
     owner = _session(sid)
-    if owner and owner["id"] == sid and not owner["chat"] and (owner["ended"] or 0) > started:
+    if owner and not owner["chat"] and (owner["running"] or (
+            owner["id"] == sid and (owner["ended"] or 0) > started)):
         return owner
     return None
 
@@ -2665,7 +2736,8 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
             continue
         with (lane / "brief.md").open() as brief:
             titles[lane] = brief.readline().lstrip("# ").strip()
-        if m := re.match(r"(?:(?:issue|pr)\s+)?#?(\d+)\b", titles[lane], re.I):
+        if m := re.match(r"(?:(?:issue|pr)\s+)?(?:https?://github\.com/[^/\s]+/[^/\s]+/issues/|#?)"
+                         r"(\d+)\b", titles[lane], re.I):
             issues.setdefault(m[1], lane.name)
             labels[lane] = m[1]
     requested_report = ""
@@ -2680,7 +2752,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
         s = _session(sid) if sid else None
         # A continued child keeps its original start time. Recover its registered owner
         # before searching newer goals; never resurrect a finished session from history.
-        if started and not (s and (s["running"] or s["chat"])):
+        if not (s and (s["running"] or s["chat"])):
             run = _read(lane / "run")
             for previous in reversed(_read(Path(run) / "chats").split() if run else []):
                 owner = _session(previous)
@@ -2688,15 +2760,18 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
                     sid, s = owner["id"], owner
                     break
             else:
-                since = max(started - 60, s["started"]) if s else started - 60
-                candidate = _lane_session(f"{batch.name}/{lane.name}", since, live_only=bool(sid))
+                # A worker can precede its marker, but an unmarked lane may reuse
+                # a previous brief's path. Never look back before the current brief in that case.
+                since = started - 60 if started is not None else (lane / "brief.md").stat().st_mtime
+                candidate = _lane_session(f"{batch.name}/{lane.name}", max(since, s["started"]) if s else since,
+                                          live_only=bool(sid) or started is None)
                 # The goal lookback can recover live owners, but its ended fallback must
                 # belong to this attempt. Keep subsecond precision for fast retries.
                 if candidate and not candidate["running"]:
                     last = _read(lane / "last-session")
                     if candidate["id"] == last or candidate["started"] < started:
                         candidate = None
-                if not candidate and not sid:
+                if not candidate and not sid and started:
                     candidate = _ended_continuation(lane, started)
                 if candidate:
                     sid, s = candidate["id"], candidate
@@ -2712,6 +2787,9 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
         waits = [n for n in re.findall(r"\d+", _read(lane / "waits-on") or "") if n in issues and issues[n] != lane.name]
         if text := _lane_report(lane, sid):
             state = "reported · " + text.splitlines()[0]
+            # A valid report satisfies dependencies, but the child may still be exiting.
+            if s and s["running"] and not s["chat"]:
+                running += 1
             if lane.name == report_of:
                 requested_report = text
         elif s and s["chat"]:  # the user continued its run in a chat of their own: theirs from then on
@@ -2816,7 +2894,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
         _record_markers(recovered | changes, registrations, selective=dispatch is not None)
     note = delegation_note() if any(" after " not in t for t in todo) else ""
     if not todo:
-        todo = ["WAIT"] if running or queued or stalled or deferred else ["DONE"]
+        todo = ["DONE"] if counts.get("reported", 0) == len(titles) else ["WAIT"]
     # Each lane that needs the user is asked now, in this reply, not when the other lanes finish (parallel.md).
     asks = render_context(stalled, workers) if render_context else [f"ASK {q}" for q in stalled]
     out = ([note] if note else []) + rows + asks + todo
@@ -3105,7 +3183,7 @@ def main(argv):
         else:
             print(grant(args[0], args[1], args[2], " ".join(args[3:])))
     elif cmd == "cap":
-        if why := cap(args[0], args[1], args[2] if len(args) > 2 else None):
+        if why := cap(*args, gap=os.environ.get("CPIPE_REVIEW_GAP", "")):
             print(why)
             return 3
     elif cmd == "session":

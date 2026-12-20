@@ -85,7 +85,15 @@ last checkpoint once, not every wake. On a stalled strategy steer once to the la
    as lanes finish. Keep the same limit on every refill. Reconcile live delegates before dispatch;
    never start a second owner. Use `--read-only` for status, one recording call per refill. Coalesce
    simultaneous results, pass only the lane path and new evidence, and read a full report only once.
-4. **Wait.** End the turn with `⏳ <running> lanes running, <queued> queued · each reports here · resumes on its
+4. **Check for stalls before waiting.** Use the host's change-gated minute monitor when available:
+   call `bin/cpipe_watchdog.py`'s `inspect(db, parent, now, snapshots)` with the read-only Hermes
+   database, dispatcher ID, epoch seconds and compact batch outputs. Confirm the monitor is scheduled;
+   these helpers alone do not schedule it. For a refill alert after three minutes, reconcile completions
+   even if siblings are busy. At 10/20/40 minutes without a parent message or lane evidence, check the
+   actual process, logs and diff once per threshold. At LONG (30/60/120 minutes elapsed), compare completed
+   acceptance items against the start and checkpoint or change strategy if none advanced. Steer a stuck owner once; never duplicate a writer,
+   resume an unchanged hold, or infer consent from elapsed time. Suppress repeat alerts until progress.
+5. **Wait.** End the turn with `⏳ <running> lanes running, <queued> queued · each reports here · resumes on its
    own`. A lane's result starts the next turn.
 
 **A lane's result.** Use lean dispatch above for interim results. For a final report not already delivered,

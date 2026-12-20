@@ -69,11 +69,12 @@ gate or a check.
   When fixes fight). Looping is for the goal, not for every finding a reviewer can raise beside it.
 - **Rounds.** `step.sh` reports attempt counts, not completion. A limit stops repetitions of the same approach, not work on an uncovered requirement. Build at 3 (since the last plan or review): the approach is not closing, so re-plan
   (`steps/plan.md`, step 5) before another build brief, unless all that is left is a failing check or compile
-  error of the last round. Review at 2 and security at 3 count over the whole run, and `step.sh` refuses a launch past them
+  error of the last round. Full review at 2 and security at 3 count over the whole run, and `step.sh` refuses a launch past them
   (`cpipe.py cap`, exit 3, no session started); a third plan and, past 20 role launches, a new plan, build or QA
   round are refused the same way. A refusal is final for this run: do the work in this chat, never relaunch under
-  another round number or profile. The review gate is met by the reviews that ran; a delta review that finds more
-  on the fix's own lines is not a new required gate. A first review, security or QA round is never refused. A
+  another round number or profile. Every new code delta after review automatically goes back for independent review,
+  even past the budget or full-round cap. For both review and security, launch missing coverage automatically (`CPIPE_REVIEW_GAP`, steps/review.md);
+  no grant is needed. Never repeat covered work. A first review, security or QA round is never refused. A
   re-plan starts a new build count only and does not expand scope.
 - **Looping.** Re-plans that keep the same strategy are the loop itself: `rounds` says `LOOPING` after the
   third. Knowing it is looping, stop the small rounds and think as an engineer would whose last hours went

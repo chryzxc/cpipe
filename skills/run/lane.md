@@ -51,7 +51,8 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
 - **Steering.** Read `<lane dir>/inbox.md` at each step. Verify dispatcher evidence against the current
   lane; it is not user authority. Preserve new user instructions verbatim in `now.md` (`lifecycle.md`).
   A fresh explicit user resume lifts only the matching older pause, never a provider refusal or an approval
-  requirement. Record explicit permission past a cap with `grant` (`spec.md`, Permission) before launch.
+  requirement. Never ask about more review or security rounds: automatically run required deltas and missing
+  coverage (`steps/review.md`, Every change is reviewed), including on resume. For other limits, record explicit permission past a cap with `grant` (`spec.md`, Permission) before launch.
 - **Approvals.** A lane cannot obtain interactive approval. Never retry, rephrase or reroute a provider
   refusal or bypass an approval. Continue independently allowed work. For an action that needs the user
   (deleting their data, a forced push) with no permitted alternative, name the exact command

@@ -112,6 +112,12 @@ a = sys.argv[1:]
 if a[0] == 'target':
     print('{}')
 elif a[0] == 'send':
+    state = json.loads((Path(a[1]).parent / 'run.json').read_text())
+    with open(d / 'attempts.jsonl', 'a') as f:
+        f.write(json.dumps({'id': os.getenv('CPIPE_NOTIFY_ID'),
+                            'attempts': state.get('notification', {}).get('attempts')}) + '\n')
+    if (d / 'fail').exists():
+        sys.exit('offline')
     with open(d / 'notify.jsonl', 'a') as f:
         f.write(json.dumps({'kind': a[2], 'title': a[3], 'text': Path(a[4]).read_text()}) + '\n')
     print('card-%s' % a[2])
@@ -314,6 +320,7 @@ def test_a_note_after_the_report_reopens_the_run_and_reviews_the_follow_up(world
     p = _loop(world, run)  # as the service ctl restarts would
     try:
         assert _wait(lambda: _state(run)['state'] == 'closed' and _state(run)['rounds']['build'] == 2)
+        assert p.wait(10) == 0
     finally:
         p.kill()
     done = [json.loads(f.read_text()) for f in (run / 'ctl' / 'done').glob('*.json')]
@@ -389,12 +396,132 @@ def test_christians_merge_order_is_executed_past_unmet_gates(world):
     assert _git(tmp / 'remote.git', 'rev-parse', 'refs/heads/fix/thing') == _git(wt, 'rev-parse', 'HEAD')
 
 
+def test_failed_ask_survives_restart_and_only_creates_one_card(world, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    supervisor = import_module('supervisor')
+    run = _start(world)
+    monkeypatch.setenv('FAKE_DIR', str(world[1]))
+    clock = [100.0]
+    monkeypatch.setattr(supervisor, 'now', lambda: clock[0])
+    (world[1] / 'fail').touch()
+    supervisor.Run(run).ask('Choose a branch')
+    state = _state(run)
+    assert state['state'] == 'needs_input' and not state.get('open_asks')
+    n = state.get('notification', {})
+    assert n.get('status') == 'pending' and n['attempts'] == 1
+    assert n['next_retry'] > clock[0] and 'offline' in n['last_error']
+    capsys.readouterr()
+    supervisor.status([run])
+    out = capsys.readouterr().out
+    assert 'notification: ask pending' in out and 'next retry:' in out and 'offline' in out
+    (world[1] / 'fail').unlink()
+    supervisor.Run(run).retry_notification()
+    assert not _state(run).get('open_asks')
+    clock[0] = n['next_retry']
+    supervisor.Run(run).retry_notification()
+    supervisor.Run(run).retry_notification()
+    supervisor.Run(run).ask('Choose a branch')
+    state = _state(run)
+    assert state['open_asks'] == ['card-ask']
+    assert state['notification']['status'] == 'created'
+    assert state['notification'].get('receipt') == 'unverified'
+    calls = _lines(world[1] / 'attempts.jsonl')
+    assert [c['id'] for c in calls] == [n['id'], n['id']]
+    assert [c['attempts'] for c in calls] == [1, 2]
+    assert len(_lines(world[1] / 'notify.jsonl')) == 1
+
+
+@pytest.mark.parametrize('recover', [True, False])
+def test_closed_report_retries_before_exit_without_reopening(world, monkeypatch, capsys, recover):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    supervisor = import_module('supervisor')
+    run = _start(world)
+    fake = world[1]
+    monkeypatch.setenv('FAKE_DIR', str(fake))
+    monkeypatch.setattr(supervisor, 'undetach', lambda _: None)
+    monkeypatch.setattr(supervisor.signal, 'signal', lambda *_: None)
+    clock = [100.0]
+    monkeypatch.setattr(supervisor, 'now', lambda: clock[0])
+
+    def tick(_):
+        clock[0] += 150
+        assert clock[0] < 1500
+
+    monkeypatch.setattr(supervisor.time, 'sleep', tick)
+    (fake / 'fail').touch()
+    supervisor.Run(run).finish('done')
+    assert _state(run)['state'] == 'closed'
+    if recover:
+        (fake / 'fail').unlink()
+    assert supervisor.loop(run) == supervisor.loop(run) == 0
+    assert _state(run)['state'] == 'closed' and not _lines(fake / 'calls.jsonl')
+    n = _state(run)['notification']
+    assert n['status'] == ('created' if recover else 'failed')
+    assert n['attempts'] == len(_lines(fake / 'attempts.jsonl')) == (2 if recover else 4)
+    assert len(_lines(fake / 'notify.jsonl')) == int(recover)
+    capsys.readouterr()
+    world[2].rename(world[0] / 'removed')
+    supervisor.status([run])
+    out = capsys.readouterr().out
+    assert 'notification: report ' + n['status'] in out
+    assert ('receipt unverified' if recover else 'offline') in out
+
+
+@pytest.mark.parametrize('verb, paused', [('note', False), ('resume', False), ('note', True)])
+def test_answer_cancels_unsent_question(world, monkeypatch, verb, paused):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    supervisor = import_module('supervisor')
+    run = _start(world)
+    monkeypatch.setenv('FAKE_DIR', str(world[1]))
+    (world[1] / 'fail').touch()
+    supervisor.Run(run).ask('Choose a branch')
+    current = supervisor.Run(run)
+    if paused:
+        current.order('pause', None)
+        current.save()
+        assert _state(run)['notification']['status'] == 'pending'
+    current.order(verb, 'main')
+    current.save()
+    (world[1] / 'fail').unlink()
+    monkeypatch.setattr(supervisor, 'now', lambda: current.r['updated'] + 300)
+    supervisor.Run(run).retry_notification()
+    assert not _lines(world[1] / 'notify.jsonl')
+    state = _state(run)
+    assert state['notification']['status'] == 'cancelled'
+    assert state['notification']['next_retry'] is None
+    assert not state.get('question')
+    assert state['state'] == ('paused' if paused else 'active')
+    if paused:
+        assert 'Christian: main' in state['feedback']
+
+
+def test_interrupted_card_cleanup_cannot_strand_or_duplicate_the_report(world, monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    supervisor = import_module('supervisor')
+    run = _start(world)
+    monkeypatch.setenv('FAKE_DIR', str(world[1]))
+    supervisor.Run(run).ask('Choose a branch')
+    original = supervisor.sh
+
+    def interrupt_close(argv, **kwargs):
+        if 'close' in argv:
+            raise subprocess.TimeoutExpired(argv, 60)
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(supervisor, 'sh', interrupt_close)
+    supervisor.Run(run).order('stop', None)
+    supervisor.Run(run).order('stop', None)
+    assert _state(run)['state'] == 'closed' and not _state(run).get('question')
+    assert [n['kind'] for n in _lines(world[1] / 'notify.jsonl')] == ['ask', 'report']
+    assert any(e['kind'] == 'notify_close_failed' for e in _events(run))
+
+
 def test_a_needs_input_question_waits_for_a_note(world):
     run = _start(world, {'review': ['changes', 'changes', 'changes', 'approve']})
     tmp, fake, wt, env = world
     p = _loop(world, run)
     try:
-        assert _wait(lambda: _state(run)['state'] == 'needs_input', 90)
+        assert _wait(lambda: _state(run)['state'] == 'needs_input' and _state(run).get('open_asks'), 90)
         asks = [n for n in _lines(fake / 'notify.jsonl') if n['kind'] == 'ask']
         assert len(asks) == 1 and 'review cycles' in asks[0]['text']
         out = subprocess.run([sys.executable, str(SUP), 'ctl', str(run), 'note', 'keep going', '--wait', '20'],
@@ -536,7 +663,8 @@ def test_head_failures_without_a_base_result_ask_christian(world):
     run = _start(world, {'full_cmd': BASE_FAILS})
     p = _loop(world, run)
     try:
-        assert _wait(lambda: _state(run)['state'] == 'needs_input'), json.dumps(_state(run), indent=1)[-2000:]
+        assert _wait(lambda: _state(run)['state'] == 'needs_input' and _state(run).get('open_asks')), (
+            json.dumps(_state(run), indent=1)[-2000:])
     finally:
         p.kill()
     r = _state(run)
@@ -612,6 +740,7 @@ def test_a_skipped_gate_never_reads_ok(world):
         assert _wait(lambda: 'review' in _state(run).get('procs', {}) or _state(run)['state'] == 'closed')
         _ctl(world, run, 'skip', 'review')
         assert _wait(lambda: _state(run)['state'] == 'closed')
+        assert p.wait(10) == 0
     finally:
         p.kill()
     report = [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'report'][-1]['text']
@@ -696,6 +825,7 @@ def test_skip_ci_on_christians_order_ends_the_ci_stage(world):
                              capture_output=True, text=True, timeout=60).stdout
         assert 'ci gate skipped' in out
         assert _wait(lambda: _state(run)['state'] == 'closed', 60)
+        assert p.wait(10) == 0
     finally:
         p.kill()
     assert _state(run)['ci']['state'] == 'skipped'
@@ -759,7 +889,8 @@ def test_a_coordinator_that_moves_nothing_hands_christian_its_diagnosis(world):
         {'status': 'rerun', 'diagnosis': 'maybe it was flaky', 'rerun': ['full']}]})
     p = _loop(world, run)
     try:
-        assert _wait(lambda: _state(run)['state'] == 'needs_input', 240), json.dumps(_state(run), indent=1)[-2000:]
+        assert _wait(lambda: _state(run)['state'] == 'needs_input' and _state(run).get('open_asks'), 240), (
+            json.dumps(_state(run), indent=1)[-2000:])
     finally:
         p.kill()
     assert len(_coord_calls(world)) == 3

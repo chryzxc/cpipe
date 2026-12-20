@@ -48,6 +48,7 @@ CI_EVERY = float(os.environ.get("CPIPE_CI_EVERY", "60"))      # seconds between 
 CI_GRACE = float(os.environ.get("CPIPE_CI_GRACE", "180"))     # how long an empty check list may mean "not queued yet"
 CI_WAIT = float(os.environ.get("CPIPE_CI_WAIT", str(90 * 60)))  # then the stage reports checks still pending
 VERBS = ("merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "note")
+NOTIFY_BACKOFF = (5, 30, 120)  # seconds after each failure; four attempts including the first
 REVIEW_CAP = 3
 DEFAULT_SECURITY = r"(^|/)(routes?|middlewares?|models?|auth\w*|polic\w*|permissions?|controllers?|quer\w*|acl)(/|\.|$)"
 LIMITS = {"build": 2700, "review": 1200, "security": 1200, "plan": 1200, "coordinate": 1800}
@@ -190,6 +191,10 @@ class Run:
 
     # -- persistence and reporting
     def save(self):
+        # A note can answer an unsent question or reopen a closed run before its retry.
+        n = self.r.get("notification", {})
+        if n.get("status") == "pending" and self.r["state"] == "active":
+            n.update(status="cancelled", next_retry=None)
         self.r["updated"] = now()
         atomic_write(self.file, json.dumps(self.r, indent=2, sort_keys=True))
 
@@ -209,19 +214,60 @@ class Run:
         return self.git("rev-parse", "HEAD")
 
     def notify(self, kind, title, text):
-        f = self.dir / "logs" / f"notify-{int(now() * 1000)}.txt"
-        atomic_write(f, text)
-        argv = list(self.r["notify_cmd"]) + ["send", str(self.dir / "notify-target.json"), kind, title, str(f)]
-        p = sh(argv, check=False, timeout=120)
-        card = (p.stdout.strip().splitlines() or [""])[-1]
-        self.event("notify", how=kind, ok=p.returncode == 0, card=card, err=p.stderr.strip()[-300:])
-        if p.returncode == 0 and kind == "ask":
-            self.r.setdefault("open_asks", []).append(card)
-        return p.returncode == 0
+        # One current question or final report per run. Freeze its payload across restarts.
+        key = f"{run_id(self.dir)}-{time.time_ns()}"
+        path = self.dir / "logs" / f"notify-{key}.txt"
+        atomic_write(path, text)
+        self.r["notification"] = {"id": key, "kind": kind, "title": title, "path": str(path),
+                                  "status": "pending", "attempts": 0, "next_retry": now()}
+        self.retry_notification()
+
+    def retry_notification(self):
+        n = self.r.get("notification", {})
+        if n.get("status") != "pending":
+            return
+        if n["next_retry"] is None:  # restarted during the final attempt
+            n.update(status="failed", last_error="final attempt interrupted; card creation unknown")
+            self.save()
+            return
+        if now() < n["next_retry"]:
+            return
+        kind = n["kind"]
+        # Reserve the attempt before spawning, so crashes can't reset the retry budget.
+        attempt = n["attempts"] = n["attempts"] + 1
+        delay = NOTIFY_BACKOFF[attempt - 1] if attempt <= len(NOTIFY_BACKOFF) else None
+        n.update(next_retry=now() + delay if delay else None,
+                 last_error="attempt interrupted or still running")
+        self.save()
+        argv = [*self.r["notify_cmd"], "send", str(self.dir / "notify-target.json"), kind, n["title"], n["path"]]
+        card = None
+        try:
+            p = sh(argv, check=False, timeout=120, env={**os.environ, "CPIPE_NOTIFY_ID": n["id"]})
+            if not p.returncode and p.stdout.strip():
+                card = p.stdout.strip().splitlines()[-1].strip()
+            error = p.stderr.strip()[-300:] or (f"exit {p.returncode}" if p.returncode else "missing card id")
+        except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+            error = f"{type(exc).__name__}: {exc}"[:300]
+        if card:
+            n.update(status="created", card=card, receipt="unverified", next_retry=None, last_error=None)
+            if kind == "ask":
+                self.r.setdefault("open_asks", []).append(card)
+        else:
+            n["last_error"] = error
+            if delay:
+                n["next_retry"] = now() + delay
+            else:
+                n["status"] = "failed"
+        self.save()
+        self.event("notify", how=kind, ok=bool(card), card=card, err=n["last_error"],
+                   status=n["status"], attempt=attempt, id=n["id"], next_retry=n["next_retry"], receipt=n.get("receipt"))
 
     def close_asks(self):
         for card in self.r.pop("open_asks", []) or []:
-            sh(list(self.r["notify_cmd"]) + ["close", card], check=False, timeout=60)
+            try:
+                sh([*self.r["notify_cmd"], "close", card], timeout=60)
+            except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError) as exc:
+                self.event("notify_close_failed", card=card, err=str(exc)[-300:])
 
     def ask(self, question):
         """Stop and ask Christian; the run waits in needs_input until a ctl order answers."""
@@ -229,11 +275,9 @@ class Run:
             return
         self.r.update(state="needs_input", question=question)
         self.event("ask", question=question)
-        # Ask first, then persist needs_input (with the ask's card): a run is never waiting on a question nobody got.
         self.notify("ask", f"cpipe needs you: {self.r['title']}"[:200],
                     f"{question}\n\nAnswer in chat; the agent relays it with `cpipe ctl {self.dir} note \"…\"` "
                     f"(or skip <gate> / merge-now / stop).\nRun: {self.dir}")
-        self.save()
 
     def stuck(self, stage, problem):
         """The fixed rules have no next step that will work. Before Christian is asked, a coordinator reads the
@@ -450,7 +494,7 @@ class Run:
                     r.get("times", {}).pop(k, None)
                 self.event("reopened", note=arg)
                 return "run reopened: the note goes to the builder, and its commits are reviewed before the next report"
-            return self.answered("note queued for the builder's next round")
+            return self.answered("note queued for the builder's next round", allow_paused=True)
         if verb == "skip":
             if arg not in SKIPPABLE:
                 return f"unknown gate {arg!r}; gates: {', '.join(SKIPPABLE)}"
@@ -462,7 +506,7 @@ class Run:
             r["paused_from"], r["state"] = r["state"], "paused"
             return "paused: no new worker or push starts; running ones finish"
         if verb == "resume":
-            r["state"] = "active"
+            r["state"] = "needs_input" if r.get("question") else "active"
             return self.answered("resumed")
         if verb == "push":
             return self.push(force_order=True)
@@ -505,15 +549,23 @@ class Run:
         if verb == "merge-now":
             return self.merge(arg)
         if verb == "stop":
+            if r["state"] == "closed":
+                return "already stopped"
             for name in list(r.get("procs", {})):
                 self.kill(name)
             self.finish("stopped on Christian's order")
             return "stopped"
         return f"unknown verb {verb!r}; verbs: {', '.join(VERBS)}"
 
-    def answered(self, text):
-        if self.r["state"] == "needs_input":
-            self.r["state"], self.r["question"] = "active", None
+    def answered(self, text, *, allow_paused=False):
+        paused = self.r["state"] == "paused"
+        if self.r["state"] == "needs_input" or (allow_paused and paused and self.r.get("question")):
+            if not paused:
+                self.r["state"] = "active"
+            self.r["question"] = None
+            n = self.r.get("notification", {})
+            if n.get("kind") == "ask" and n.get("status") == "pending":
+                n.update(status="cancelled", next_retry=None)
             self.r["coord_streak"] = 0  # his answer is a fresh start for the coordinator too
             self.close_asks()
         return text
@@ -1202,13 +1254,10 @@ class Run:
 
     def finish(self, line):
         r = self.r
-        r["state"] = "closed"
+        r.update(state="closed", question=None)
         self.mark("closed")
         self.close_asks()
-        # Report first, then persist "closed": a supervisor stopped in between reports again on restart instead of
-        # leaving a closed run whose report never went out.
         self.notify("report", f"cpipe done: {r['title']}"[:200], self.report(line))
-        self.save()
         self.event("closed", line=line)
 
     def report(self, line):
@@ -1263,7 +1312,11 @@ def loop(run_dir):
             run.orders()  # before the closed check: Christian's order to a finished run (a follow-up note) reopens it
         except Exception as exc:
             run.event("tick_error", err=f"{type(exc).__name__}: {exc}"[:800])
+        run.retry_notification()
         if run.r["state"] == "closed":
+            if run.r.get("notification", {}).get("status") == "pending":
+                time.sleep(TICK)
+                continue
             if any((run_dir / "ctl").glob("*.json")):
                 continue  # an order came in after the inbox was read: a finished run still carries it out
             undetach(run_dir)
@@ -1473,9 +1526,21 @@ def supervisor_alive(d):
 def status(argv):
     run = Run(argv[0])
     r = run.r
-    h = run.head()
     print(f"{r['title']}\nstate: {r['state']}{' — ' + r['question'] if r.get('question') else ''}")
     print(f"supervisor: {'alive' if supervisor_alive(run.dir) else 'NOT running'}")
+    if n := r.get("notification"):
+        print(f"notification: {n['kind']} {n['status']} (attempts {n['attempts']}/{1 + len(NOTIFY_BACKOFF)})")
+        if n.get("card"):
+            print(f"card: {n['card']}; receipt unverified")
+        if n.get("last_error"):
+            print(f"last error: {n['last_error']}")
+        if n.get("next_retry"):
+            print(f"next retry: {time.ctime(n['next_retry'])}")
+    try:
+        h = run.head()
+    except (OSError, RuntimeError):  # the finished worktree may have been removed
+        print("head unavailable")
+        return
     print(f"head {h[:10]} pushed {str(r.get('pushed'))[:10]} green {str(r.get('green'))[:10]}")
     print(f"PR: {r.get('pr', {}).get('url', 'none')}")
     print("gates: " + ", ".join(f"{k} {v if v != 'NOT passed' else '…'}" for k, v in run.gate_labels(h).items()))

@@ -1242,7 +1242,8 @@ def test_a_granted_permission_lifts_the_cap_it_names(tmp_path):
     logs.mkdir()
     for n in range(1, 3):
         (logs / f'query-review-{n}.md').write_text('x')
-    assert 'record it with `grant' in facts.cap(tmp_path, 'review')
+    assert 'grant' not in facts.cap(tmp_path, 'review')
+    assert 'CPIPE_REVIEW_GAP' in facts.cap(tmp_path, 'review')
     with pytest.raises(SystemExit, match="not in now.md's Instructions"):
         facts.grant(tmp_path, 'review', '2', 'Ok go')  # the run never grants itself rounds
     (tmp_path / 'now.md').write_text('# Now\n\n## Instructions\n\n- [ ] "Ok go"\n')
@@ -1311,12 +1312,38 @@ def test_gate_blocks_on_code_changed_after_the_last_review(tmp_path, monkeypatch
     assert 'UNREVIEWED' not in facts.gate(run)
 
 
-def test_review_limit_asks_instead_of_shipping_unreviewed_code(tmp_path):
-    tree, run = _reviewed_run(tmp_path, facts.REVIEW_LIMIT)
-    _commit(tree, 'server/a.js', 'x\n')
-    refusal = facts.cap(run, 'review', tree)
-    assert refusal.startswith('CAP: 5 reviews and code still changed') and 'never' not in refusal
-    assert 'Do not report, mark ready or merge it unreviewed' in refusal
+@pytest.mark.parametrize('role', ['review', 'security'])
+def test_automatic_followup_is_scoped_to_role_revision_and_gap(tmp_path, role):
+    tree, run = _reviewed_run(tmp_path, 3)
+    logs = run / 'logs'
+    head = _git(tree, 'rev-parse', 'HEAD')
+    for n in range(1, 4):
+        (logs / f'query-security-{n}.md').write_text('security')
+        (logs / f'security-{n}.txt').write_text(f'session_id: s{n}\ncpipe_head: {head}\nexit 0\n')
+    assert facts.cap(run, role, tree).startswith('CAP:')
+    gap = 'verify uncovered persistence on final revision'
+    assert facts.cap(run, role, tree, gap) == ''
+    (logs / f'query-{role}-4.md').write_text('followup')
+    (logs / f'{role}-4.txt').write_text(f'session_id: s4\ncpipe_gap: {gap}\ncpipe_head: {head}\nexit 0\n')
+    assert facts.cap(run, role, tree, gap).startswith('CAP:')
+    _commit(tree, 'server/new.js', 'new code\n')
+    assert facts.cap(run, role, tree) == ''
+    assert not (run / 'grants.json').exists()
+
+
+def test_required_delta_review_never_needs_a_round_grant(tmp_path, monkeypatch):
+    tree, run = _reviewed_run(tmp_path, 6)
+    monkeypatch.setattr(facts, '_run_worktree', lambda run_dir: tree)
+    assert facts.cap(run, 'review', tree).startswith('CAP:')
+    for n in (7, 8):
+        _commit(tree, 'server/a.js', f'change {n}\n')
+        assert facts.cap(run, 'review', tree) == ''
+        assert 'UNREVIEWED' in facts.gate(run)
+        head = _git(tree, 'rev-parse', 'HEAD')
+        (run / 'logs' / f'query-review-{n}.md').write_text('delta')
+        (run / 'logs' / f'review-{n}.txt').write_text(f'session_id: s{n}\ncpipe_head: {head}\nexit 0\n')
+        assert 'UNREVIEWED' not in facts.gate(run)
+        assert facts.cap(run, 'review', tree).startswith('CAP:')
 
 
 def test_a_run_from_before_the_head_footer_uses_the_review_launch_time(tmp_path, monkeypatch):
@@ -1948,6 +1975,17 @@ def test_lane_finds_live_goal_before_registration(tmp_path, monkeypatch, registe
         assert (lane / "session").read_text() == registered
     assert facts.lanes(lane.parent).endswith("WAIT")
     assert (lane / "session").read_text().strip() == "new"
+
+
+@pytest.mark.parametrize('suffix,found', [('.', True), ('/brief.md', True), ('0.', False), ('-other', False)])
+def test_directory_goal_owner(tmp_path, monkeypatch, suffix, found):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    now = time.time()
+    sessions(tmp_path, ('new', 'parent', now-50, None, None, now, True))
+    with sqlite3.connect(tmp_path / 'state.db') as db:
+        db.execute('CREATE TABLE messages(session_id,role,content)')
+        db.execute("INSERT INTO messages VALUES ('new','user',?)", ('Continue lane /tmp/batch/1'+suffix+' Read brief',))
+    assert bool(facts._lane_session('batch/1', now-60, live_only=True)) is found
 
 
 def test_late_ended_owner_without_session_keeps_reservation(tmp_path, monkeypatch):

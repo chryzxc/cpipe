@@ -119,7 +119,7 @@ that turn is still the loop's.
 ## Permission
 
 A limit is never a reason to drop the goal. When the goal (or a user's instruction) needs what a rule or a limit
-stops (a large refactor, a module or service past the scope, another round past a cap, a limit the user wrote
+stops (a large refactor, a module or service past the scope, another non-review round past a cap, a limit the user wrote
 themselves), the run asks once, with what it recommends:
 
 `track <run dir> set <id> user "permission: <what the goal needs and the limit that stops it> · recommended:

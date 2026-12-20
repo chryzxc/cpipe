@@ -128,6 +128,17 @@ def test_the_users_stop_is_read_by_the_model_not_a_word_list(run):
     assert 'Finish everything' not in plugin._their_word(path, '[cpipe watcher] automatic recovery') + 'x'
 
 
+def test_unrecorded_wait_reconciles_before_relaunch(run, monkeypatch):
+    monkeypatch.setitem(sys.modules, 'agent.subagents.registry', SimpleNamespace(list_active_subagents=lambda: []))
+    monkeypatch.setitem(sys.modules, 'hermes_cli.goals', SimpleNamespace(
+        gather_background_processes=lambda **kw: [{'session_id': 'unrelated', 'notify_on_complete': True}]))
+    chat = Chat()
+    plugin.register(chat)
+    wait = '⏳ 8/11 QA · waiting on screenshots · resumes on its own'
+    assert 'continuing' in chat.turn('wait', wait)
+    assert 'Wake:' in chat.queued[-1] and 'Do not duplicate' in chat.queued[-1]
+
+
 def test_real_approval_or_armed_wait_do_not_restart_the_loop(run, monkeypatch):
     chat = Chat()
     plugin.register(chat)
@@ -293,6 +304,7 @@ def test_unchanged_gate_pause_gives_user_turn_context_without_restarting_wakes(r
         chat.turn(f'wake-{n}', 'The gate is still blocked.')
     assert len(chat.queued) == plugin.GIVE_UP
     stamp = (path / 'watch.txt').read_text()
+    assert stamp.split()[-1] == 'exhausted'
 
     reply = '## Blockers\n\n1. Missing screenshots.\n2. Circular completion gate.'
     assert chat.turn('paused', reply, '[cpipe watcher] automatic recovery') == (
@@ -302,6 +314,7 @@ def test_unchanged_gate_pause_gives_user_turn_context_without_restarting_wakes(r
 
     context = chat.hooks['pre_llm_call'](session_id='owner', turn_id='resume', user_message=prompt)
     assert 'FIX: same gate' in context['context']
+    assert 'exhausted' in context['context']
     assert chat.turn('resume', 'Still incomplete.', prompt) == 'Still incomplete.'
     assert len(chat.queued) == plugin.GIVE_UP
     assert (path / 'watch.txt').read_text() == stamp

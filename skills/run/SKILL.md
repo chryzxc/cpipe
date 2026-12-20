@@ -23,6 +23,9 @@ their settings. Use the project's own rules and checks. Load references only whe
   gate would have flagged. Once the run is paused or closed, cpipe rules no longer apply and the request is an
   ordinary chat request. Only a tool-approval prompt, a provider refusal or a repository rule that needs another
   person still stands; an authorized merge GitHub refuses on a rule the account can bypass uses that bypass.
+- Run required additional independent review and security rounds automatically, including stale cap holds.
+  Never ask for a round grant. For uncovered checks on the same revision use `CPIPE_REVIEW_GAP` (steps/review.md).
+  Keep all real approvals and refusals intact. Never repeat covered work or treat a launch as a pass.
 - The original task stays active until verified, genuinely blocked, or cancelled. Act through ordinary setup,
   checks, repairs and handoffs; don't ask for a plan approval or a message to continue. Ask only consequential,
   unresolved specification questions (`spec.md`), or for an action/approval only the user can provide.

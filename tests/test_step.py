@@ -166,3 +166,39 @@ def test_wait_stops_on_a_step_no_one_launched(tmp_path):
                              str(tmp_path / 'logs/build-4.txt')], env=dict(os.environ, CPIPE_WAIT_GRACE='1'),
                             text=True, capture_output=True, timeout=20)
     assert result.returncode == 4 and 'no launch of it is recorded' in result.stdout
+
+
+def test_zero_padded_round_is_rejected_before_launch(tmp_path):
+    from test_facts import _reviewed_run
+    tree, run = _reviewed_run(tmp_path, 0)
+    (run / 'brief-review-01.md').write_text('Review storage')
+    binary = tmp_path / 'hermes'
+    binary.write_text('#!/bin/sh\necho session_id: fixture\n')
+    binary.chmod(0o755)
+    env = dict(os.environ, PATH=f'{tmp_path}{os.pathsep}{os.environ["PATH"]}', HERMES_HOME=str(tmp_path))
+    result = subprocess.run(['sh', str(ROOT / 'skills/run/bin/step.sh'), str(run), str(tree),
+                             'review', '01', '10', '10', 'hermes', 'chat'],
+                            env=env, text=True, capture_output=True, timeout=20)
+    assert result.returncode == 2 and 'leading zero' in result.stderr
+    assert not (run / 'logs/query-review-01.md').exists()
+
+
+@pytest.mark.parametrize('gap', ['', 'check storage'])
+def test_identical_review_launches_are_serialized(tmp_path, gap):
+    from test_facts import _reviewed_run
+    tree, run = _reviewed_run(tmp_path, 0)
+    binary = tmp_path / 'hermes'
+    binary.write_text('#!/bin/sh\necho started >> "$HERMES_HOME/starts"\nsleep 1\necho session_id: fixture\n')
+    binary.chmod(0o755)
+    env = dict(os.environ, PATH=f'{tmp_path}{os.pathsep}{os.environ["PATH"]}',
+               HERMES_HOME=str(tmp_path), CPIPE_REVIEW_GAP=gap)
+    jobs = []
+    for n in ('1', '2'):
+        (run / f'brief-review-{n}.md').write_text('Review storage')
+        jobs.append(subprocess.Popen(['sh', str(ROOT / 'skills/run/bin/step.sh'), str(run), str(tree),
+                                      'review', n, '10', '10', 'hermes', 'chat'], env=env,
+                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+    output = [job.communicate(timeout=20) for job in jobs]
+    assert sorted(job.returncode for job in jobs) == [0, 3], output
+    assert (tmp_path / 'starts').read_text().splitlines() == ['started']
+    assert len(list((run / 'logs').glob('query-review-*.md'))) == 1

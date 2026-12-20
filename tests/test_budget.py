@@ -186,12 +186,36 @@ def test_a_turn_cannot_end_on_a_question_while_the_gate_has_work(tmp_path, monke
     running = []  # Hermes' snapshot of this chat's background processes
     goals = types.SimpleNamespace(gather_background_processes=lambda owner_task_id=None: running)
     monkeypatch.setitem(sys.modules, "hermes_cli.goals", goals)
-    assert "nothing this chat started is running" in cpipe._unfinished(session_id="s1", final_response=wait)["message"]
-    running.append({"pid": 1, "status": "running", "notify_on_complete": True})
+    assert "No verified wake" in cpipe._unfinished(session_id="s1", final_response=wait)["message"]
+    running.append({"session_id": "proc_1", "status": "running", "notify_on_complete": True})
+    assert cpipe._unfinished(session_id="s1", final_response=wait)["action"] == "continue"
+    (run / "now.md").write_text("Wake: proc_1\n")
     assert cpipe._unfinished(session_id="s1", final_response=wait) is None
     assert cpipe._unfinished(session_id="other", final_response=ask) is None  # no run in that chat
     monkeypatch.setenv("CPIPE_STEP", "build")  # a role's own session ends on its reply
     assert cpipe._unfinished(session_id="s1", final_response=ask) is None
+
+
+def test_wait_snapshots_fail_closed_except_for_owned_live_delegates(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("CPIPE_STEP", raising=False)
+    monkeypatch.setattr(cpipe, "_run_dir", lambda _: tmp_path)
+    monkeypatch.setitem(sys.modules, "hermes_cli.goals", None)
+    monkeypatch.setitem(sys.modules, "tools.delegate_tool_registry", None)
+    workers = [{"owner_agent_session_id": "other"}]
+    monkeypatch.setitem(sys.modules, "agent.subagents.registry", SimpleNamespace(list_active_subagents=lambda: workers))
+    (tmp_path / "now.md").write_text("Wake: proc_1\n")
+    wait = "⏳ 6/11 Build · waiting on tests"
+    lanes = "⏳ 2 lanes running, 0 queued · each reports here · resumes on its own"
+    assert cpipe._unfinished("s1", wait)["action"] == "continue"
+    assert cpipe._unfinished("s1", lanes)["action"] == "continue"
+    workers.append({"owner_agent_session_id": "s1"})
+    assert cpipe._unfinished("s1", lanes) is None
+    assert cpipe._unfinished("s1", wait)["action"] == "continue"
+    monkeypatch.setitem(sys.modules, "hermes_cli.goals", SimpleNamespace(gather_background_processes=lambda: []))
+    assert cpipe._unfinished("s1", wait)["action"] == "continue"
 
 
 def test_wait_guard_requires_the_recorded_waking_process(tmp_path, monkeypatch):
@@ -246,6 +270,25 @@ def test_lane_cannot_yield_to_create_a_role_card_even_with_a_legacy_request(tmp_
     assert cpipe._unfinished("other", reply)["action"] == "continue"
     assert cpipe._unfinished("lane", reply)["action"] == "continue"
 
+
+
+def test_distinct_fixes_and_evidence_have_separate_wake_budgets(tmp_path):
+    seen = tmp_path / "watch.txt"
+    def count(reason, status="open", evidence=""):
+        (tmp_path / "track.json").write_text(cpipe.json.dumps([
+            {"id": "T1", "status": status, "evidence": evidence}]))
+        n, stamp = cpipe._progress(tmp_path, "FIX: " + reason, seen)
+        seen.write_text(stamp)
+        return n
+
+    assert count("missing tests | no spec") == 1
+    assert count("no spec | missing  tests") == 2
+    assert count("missing review") == 1
+    assert count("missing review", "implemented", "head A") == 1
+    assert count("missing review", "implemented", "head B") == 1
+    assert count("missing review", "implemented", "head B") == 2
+    assert count("missing review", "done", "head B") == 1
+    assert count("missing review", "done", "head C") == 1
 
 
 def test_checklist_progress_resets_streak(tmp_path):

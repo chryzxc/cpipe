@@ -387,7 +387,12 @@ def _steering(user_message=None, session_id="", **_):
     if run and run.is_dir():
         held = _held(run)
         hold = f'\nThe user holds this run ("{_short(held, 300)}"): it waits for them; act on this message as they ask.' if held else ""
-        return {"context": f"{STEERING}\n{RUN_CONTEXT.format(run=run)}{hold}\nCurrent gate: {_short(_gate(run, session_id), 1500)}"}
+        verdict = _gate(run, session_id)
+        seen = run / "watch.txt"
+        budget = ""
+        if not held and seen.is_file() and _progress(run, verdict, seen)[0] > GIVE_UP:
+            budget = f"\nWatcher exhausted {GIVE_UP} nudges on this unchanged gate. The run is still open."
+        return {"context": f"{STEERING}\n{RUN_CONTEXT.format(run=run)}{hold}{budget}\nCurrent gate: {_short(verdict, 1500)}"}
     return {"context": STEERING} if _pending(session_id) else None
 
 
@@ -403,9 +408,9 @@ UNFINISHED = ("[cpipe] The run's gate still has work, so this turn cannot end he
               "gate has work (recovery.md, Limits). Do the next item now, and finish the goal.")
 
 
-IDLE_WAIT = ("[cpipe] This turn ends on a ⏳ wait, but nothing this chat started is running, so nothing will "
-             "wake the run: start the work it waits on in the background with a completion notification, or do "
-             "the next item now.")
+IDLE_WAIT = ("[cpipe] No verified wake for this wait. Check live delegates and process results first. "
+             "Record the exact notifying process IDs on now.md's Wake: line or do the next item now. "
+             "Do not duplicate running work.")
 STALE_WAIT = ("[cpipe] No process in the recorded wait can wake this chat. Read its saved exit status and "
               "result before continuing. If it is still running without a notification, wait on that exact "
               "process. Never launch it again just because its notification is missing.")
@@ -420,23 +425,24 @@ def _wake_ids(run, response):
 
 
 def _waiting(session_id, wake_ids=()):
-    """True when this chat has a background process or a sub-agent (a --parallel lane) running: its completion
-    notification starts the next turn (the same snapshots Hermes' own goal loop and delegation use)."""
+    """Only a recorded notifying process or a live delegate owned by this chat can wake it."""
+    if not session_id:
+        return False
     try:
-        from tools.delegate_tool_registry import list_active_subagents
-        if not wake_ids and session_id and any(a.get("owner_agent_session_id") == session_id
-                                               for a in list_active_subagents()):
-            return True
-    except ImportError:
-        pass
-    try:
+        if not wake_ids:
+            try:
+                from agent.subagents.registry import list_active_subagents
+            except ImportError:  # older Hermes
+                from tools.delegate_tool_registry import list_active_subagents
+            return any(a.get("owner_agent_session_id") == session_id for a in list_active_subagents())
         from hermes_cli.goals import gather_background_processes
-    except ImportError:  # a host without the snapshot: take the ⏳ line at its word
-        return True
-    running = gather_background_processes(owner_task_id=session_id or None)
-    if wake_ids:
-        return bool(session_id) and any(p.get("session_id") in wake_ids and p.get("notify_on_complete") for p in running)
-    return any(p.get("notify_on_complete") for p in running)
+        return any(p.get("session_id") in wake_ids and p.get("notify_on_complete") is True
+                   and p.get("status", "running") == "running"
+                   and p.get("owner_task_id", session_id) == session_id
+                   for p in gather_background_processes(owner_task_id=session_id))
+    except Exception:  # absent or incompatible snapshots cannot prove a wake
+        logger.debug("cpipe wait snapshot unavailable", exc_info=True)
+        return False
 
 
 def _facts():
@@ -716,7 +722,7 @@ WATCH = ("[cpipe watcher] The registered run is still open. The gate: {verdict}\
          "or until the gate identifies a genuine user action. Keep all original safety and approval boundaries.")
 ASKS = {
     "paused": "The turn limit paused it: go on from its Next line.",
-    "wait": "It ended on a ⏳ wait with nothing running: start what it waits on in the background, or do the work.",
+    "wait": IDLE_WAIT,
     "ask": "Only your questions are left, and no clarify call asked them this turn: a ❓ line in the reply notifies no one. Ask them with the clarify tool now so the user is notified, the ❓ lines as its message, then go on with the answers; end the turn on those lines only when the call goes unanswered (spec.md, Nothing left but answers).",
     "user": "Only the user's own items are left: end the turn on their ⚠️ lines, or finish what you still can.",
     "report": "Every item is done: write the report now (steps/report.md).",
@@ -796,8 +802,11 @@ def _progress(run, verdict, seen):
         last, count, prior_track = "", 0, ""
     try:
         items = json.loads((run / "track.json").read_text()) if run else []
-        track = json.dumps(sorted((item["id"], item["status"]) for item in items
-                                  if item.get("status") in ("done", "user", "not-verified", "skip")))
+        # Open-item prose and retry logs aren't proof. Include evidence for implemented
+        # and settled items: replacing proof can leave both status and gate unchanged.
+        track = json.dumps(sorted((item["id"], item["status"], " ".join((item.get("evidence") or "").split()),
+                                   item.get("after") or "") for item in items
+                                  if item.get("status") in ("implemented", "done", "user", "not-verified", "skip")))
         track_hash = hashlib.sha1(track.encode()).hexdigest()
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         track_hash = prior_track or hashlib.sha1(b"").hexdigest()
@@ -811,6 +820,9 @@ def _progress(run, verdict, seen):
             facts = _facts()
             reported = sorted(lane.name for lane in lanes if facts._lane_report(lane, facts._read(lane / "session")))
         gate = json.dumps([gate, actions, reported])
+    elif verdict.startswith("FIX:"):
+        reasons = {" ".join(reason.split()) for reason in verdict[4:].split(" | ")}
+        gate = json.dumps([gate, sorted(reasons)])
     mark = hashlib.sha1(f"{gate}\n{track_hash}".encode()).hexdigest()
     n = count + 1 if last == mark else 1
     return n, f"{mark} {n} {track_hash}"
@@ -938,7 +950,9 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             logger.warning("cpipe completion watcher could not queue the next turn")
             return "cpipe could not queue its next turn in Hermes. The run is still open."
         event_path.write_text(event)
-        seen.write_text(stamp)
+        seen.write_text(stamp + (" exhausted" if n == GIVE_UP else ""))
+        if n == GIVE_UP:
+            logger.warning("cpipe watcher exhausted %d nudges for unchanged gate in %s", n, seen)
         return "cpipe is continuing with the remaining work; this is not the final report."
     except Exception:
         logger.warning("cpipe completion watcher failed", exc_info=True)

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -76,6 +77,30 @@ def worker(args):
     return f"seen {key}\n{meter(args)}\n{body}"
 
 
+def slow_lane(lane, sid, now, alerts=None):
+    # Never use the session heartbeat as proof of forward motion.
+    session = cpipe._session(sid)
+    if not session or not session['running']:
+        return None
+    try:
+        last = max(session['started'], float(cpipe._read(lane / 'started') or 0))
+        # Total elapsed still matters when a worker keeps producing logs without delivery.
+        if alerts is not None:
+            for limit in (120, 60, 30):
+                if now-last >= limit*60:
+                    alerts.append(f"LONG lane={lane.name} elapsed={limit}m+")
+                    break
+        if now-last < 600:
+            return None
+        evidence = cpipe._lane_evidence(lane)
+        if evidence is None:
+            return None
+        last = max([last] + [f.stat().st_mtime for f in evidence if f.is_file() and not f.is_symlink()])
+    except (OSError, ValueError, TypeError):
+        return None
+    return next((m for m in (40, 20, 10) if now-last >= m*60), None)
+
+
 def batch(args):
     key = None
 
@@ -85,6 +110,8 @@ def batch(args):
         lines = ([f"ASK unchanged: {len(stalled)}"] if stalled and key == args.seen
                  else [f"ASK {q}" for q in stalled])
         for lane, sid in workers.items():
+            if minutes := slow_lane(args.path / lane, sid, time.time(), lines):
+                lines.append(f"SLOW lane={lane} idle={minutes}m+")
             row = counters(sid)
             if row:
                 calls, fresh, output, _ = row

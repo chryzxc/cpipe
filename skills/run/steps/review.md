@@ -149,11 +149,17 @@ After the delta review, rerun only affected checks. Record which revision each r
 **Every change is reviewed.** No code reaches a report, a ready PR or a merge that a reviewer has not seen. A
 later code edit (a fix of the delta's findings, conflict resolution, cleanup, a fix after QA) gets its own delta
 review of exactly the diff since the last reviewed commit, with its focused check and affected QA; a
-security-sensitive edit also returns once to the security reviewer while security is under its cap. The review cap
+security-sensitive edit also returns automatically to the security reviewer, even past its cap. The review cap
 bounds full rounds, never these: `step.sh` allows a delta review of unreviewed code past the cap, and `gate` refuses
 to pass while code changed after the last review (`UNREVIEWED`). Each round's log ends with `cpipe_head:`, the
-commit it looked at. Edits that only touch docs are exempt. Past five reviews with code still unreviewed, revert
-those edits to the reviewed commit or ask the user for another round with your advice; never ship them unreviewed.
+commit it looked at. Edits that only touch docs are exempt. Launch each required delta review automatically,
+including after a fix to a previous delta. Never ask for a round grant or revert the fix to avoid review.
+Resume from a stale round-permission checkpoint by checking the current diff and launching the missing review.
+Do not repeat covered work. If a required check on the same HEAD was missed (including a needed full
+security review after a narrow delta), describe the missing scope in the brief and prefix the normal
+`sh .../step.sh` launch with `CPIPE_REVIEW_GAP='specific missing coverage'` (one line, max 240 characters).
+Use a stable description per gap; reconcile prior results instead of rewording it to retry. This only runs
+the independent review, never approves its result, external actions, tool approvals or refused work. Ask only if the implementation needs a decision the evidence cannot settle.
 
 **After the cap.** Once full rounds reach the cap, a later finding is **act** only when it is a regression of this
 change or the goal is still unmet; everything else goes to the report as a follow-up, and a fresh round for the
