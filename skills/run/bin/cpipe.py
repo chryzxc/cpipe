@@ -731,7 +731,7 @@ def _format_config(files, gh, endpoint):
 def _job_diagnostics(gh, repo, sha, workflow, job, step):
     # Only immutable, completed job ids. Every lane still checks live revisions,
     # run metadata and scope. Never cache decisions, unknowns or raw log bodies.
-    key = json.dumps([1, repo, sha, workflow, job['databaseId'], job['name'], step])
+    key = json.dumps([2, repo, sha, workflow, job['databaseId'], job['name'], step])
     cache = Path(os.getenv('XDG_CACHE_HOME') or Path.home() / '.cache') / 'cpipe' / 'diagnostics'
     path = cache / (hashlib.sha256(key.encode()).hexdigest() + '.json')
     try:
@@ -741,8 +741,21 @@ def _job_diagnostics(gh, repo, sha, workflow, job, step):
     except (OSError, ValueError, TypeError, KeyError):
         pass
     log = gh(['api', f"repos/{repo}/actions/jobs/{job['databaseId']}/logs"])
-    if 'format:check' in step or 'prettier' in step.lower():
-        log = log.rsplit('Checking formatting...', 1)[-1].split('##[error]', 1)[0]
+    # Never attribute earlier tolerated failures to this failed command.
+    lines = [re.sub(r'^\d{4}-\S+Z ', '', line) for line in log.splitlines()]
+    starts = [i for i, line in enumerate(lines) if line == '##[group]' + step]
+    if len(starts) != 1 or not step.startswith('Run '):
+        return []
+    body = []
+    for line in lines[starts[0]+1:]:
+        if line.startswith('##[group]Run '):
+            return []
+        if line.startswith('##[error]Process completed with exit code '):
+            break
+        body.append(line)
+    else:
+        return []
+    log = '\n'.join(body)
     items = _hosted_diagnostics(log, step)
     if items:
         try:
@@ -781,7 +794,8 @@ def _hosted_run(rid, gh, repo, sha, workflow):
             identities = _job_diagnostics(gh, repo, sha, workflow, job, step)
         else:
             log = '\n'.join(x for x in gh(['run', 'view', str(rid), '--log-failed']).splitlines()
-                            if x.startswith(name + '\t'))
+                            # --log-failed includes only failed steps; this job has exactly one.
+                            if x.startswith((name + '\t' + step + '\t', name + '\tUNKNOWN STEP\t')))
             identities = _hosted_diagnostics(log, step)
         failed.update((name, step, kind, item) for kind, item in identities or [('unknown', '')])
     return failed, cancelled, complete, data['event']

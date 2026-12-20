@@ -1633,6 +1633,18 @@ def test_hosted_failure_the_base_branch_already_has_never_blocks(tmp_path):
     assert code == 0 and line.startswith('BASELINE') and 'streamingStaysOrdered' in line and '--admin' not in line
 
 
+def test_diagnostics_ignore_tolerated_earlier_step(tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
+    job = {'databaseId': 123, 'name': 'verify'}
+    step = 'Run npm run format:check'
+    old = '##[group]Run earlier\nChecking formatting...\n[warn] x.ts\n[warn] Code style issues found in 1 file.\n'
+    def parse(log):
+        return facts._job_diagnostics(lambda _: log, 'o/r', 'sha', 'CI', job, step)
+    assert not parse(old + '##[group]' + step + '\ncommand not found\n##[error]Process completed with exit code 1.')
+    assert not parse(old)
+    assert parse(old.replace('Run earlier', step) + '##[error]Process completed with exit code 1.') == [('format', 'x.ts')]
+
+
 def test_format_scope_and_colored_job_log(tmp_path):
     log = '[\x1b[33mwarn\x1b[39m] x.ts\n[warn] Code style issues found in 1 file.'
     assert facts._hosted_diagnostics(log, 'format:check') == [('format', 'x.ts')]
