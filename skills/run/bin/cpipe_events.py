@@ -109,7 +109,7 @@ def classify(text):
 
 # A successful wrapper can print instructions or source as well as inner failures.
 SIGNAL = re.compile(
-    r'^\s*(?:FIX:|CAP:|BLOCKED\b|ERROR\b|FAIL(?:ED)?(?=[:\s]|$)|Traceback|UNREVIEWED\b|'
+    r'^\s*(?:FIX:|CAP:|BLOCKED\b|ERROR\b(?!\.value\s*=(?!=))|FAIL(?:ED)?(?=[:\s]|$)|Traceback|UNREVIEWED\b|'
     r'HOLD\b|approval required|please approve|provider refus(?:ed|al)|refused\b|permission denied|lifecycle guard|'
     r'exit\s+[-+]?[1-9]\d*\b)|\b[1-9]\d*\s+(?:failed|errors?)\b', re.I | re.M,
 )
@@ -233,16 +233,52 @@ def observe(db, q, owner, recovery, after, now, silence=180):
     alerts = []
     live = 0
     with q:
-        for mid, sid, role, body in db.execute(family +
-                'select id,session_id,role,' + message_content(db) + ' from messages where id>? and session_id in family order by id',
-                (*roots, cursor)):
+        q.execute('create table if not exists transitions(seq integer primary key,sid text,status text,at real)')
+        q.execute('create table if not exists audits(at real,through_id integer,checked integer,repaired integer)')
+        q.execute('''create table if not exists findings(seq integer primary key,mid integer,at real,
+            cause text not null,action text not null,evidence text not null,
+            outcome text check(outcome in ('open','investigating','noise','verified')) not null,
+            unique(mid,cause,action,evidence,outcome))''')
+        q.execute('''create view if not exists incidents as select id mid,sid,kind,
+            case when kind='hold' then 'held' else coalesce((select outcome from findings
+            where mid=observed.id order by seq desc limit 1),'open') end state
+            from observed where kind not in ('user','assistant','system','tool','developer')''')
+        audit = q.execute('select at from audits order by rowid desc limit 1').fetchone()
+        content = message_content(db)
+
+        def record(mid, sid, role, body):
             label = incident(role, body) if sid != recovery else None
-            q.execute('insert or ignore into observed values(?,?,?)', (mid,sid,label or role))
-            if label:
-                alerts.append((sid,mid,label))
+            q.execute('insert into observed values(?,?,?)', (mid,sid,label or role))
+            if not label:
+                return
+            alerts.append((sid,mid,label))
+            cause = label
+            if role == 'tool' and label == 'exit' and "NameError: name 'cmd' is not defined" in (body or ''):
+                cause = 'missing-helper'
+            q.execute('insert into findings(mid,at,cause,action,evidence,outcome) values(?,?,?,?,?,?)',
+                      (mid,now,cause,'recorded',f'message:{mid}','open'))
+
+        if not audit or not 0 <= now-audit[0] < 60:
+            # Compare IDs, not bodies. Late-linked children can predate the cursor.
+            known = {r[0] for r in q.execute('select id from observed')}
+            checked = repaired = 0
+            for mid, sid in db.execute(family + 'select id,session_id from messages where id>? and id<=? and session_id in family order by id', (*roots,after,cursor)):
+                checked += 1
+                if mid in known:
+                    continue
+                role, body = db.execute('select role,' + content + ' from messages where id=? and session_id=?',(mid,sid)).fetchone()
+                record(mid,sid,role,body)
+                repaired += 1
+            q.execute('insert into audits values(?,?,?,?)',(now,cursor,checked,repaired))
+        for mid, sid, role, body in db.execute(family +
+                'select id,session_id,role,' + content + ' from messages where id>? and session_id in family order by id',
+                (*roots, cursor)):
+            record(mid,sid,role,body)
 
         def transition(sid, status):
             previous = q.execute('select status from states where sid=?',(sid,)).fetchone()
+            if previous != (status,) or not audit:
+                q.execute('insert into transitions(sid,status,at) values(?,?,?)',(sid,status,now))
             if previous != (status,):
                 q.execute('insert or replace into states values(?,?)',(sid,status))
                 if status not in ('active','busy'):

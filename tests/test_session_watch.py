@@ -4,6 +4,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/run/bin'))
 import cpipe_events as events
 
 
+def test_reconcile_after_restart(tmp_path):
+    db = sqlite3.connect(':memory:')
+    db.executescript("""create table sessions(id,parent_session_id,ended_at,end_reason,started_at);
+    create table messages(id integer primary key,session_id,role,content,timestamp);
+    insert into sessions values ('w','new',null,null,1);
+    insert into messages values (4,'w','tool','provider refused',2),(5,'w','tool','secret',3);""")
+    path = tmp_path/'legacy.sqlite'
+    q = sqlite3.connect(path)
+    q.executescript("""create table observed(id integer primary key,sid text,kind text);
+        insert into observed values (5,'w','exit');""")
+    assert ('w',4,'hold') in events.observe(db,q,'old','new',1,200)
+    q.close()
+    q = sqlite3.connect(path)
+    db.execute("insert into messages values (6,'w','tool','ok',201)")
+    assert not events.observe(db,q,'old','new',1,202)
+    assert q.execute('select status from transitions where sid=? order by seq',('w',)).fetchall() == [('silent',),('active',)]
+    assert q.execute('select mid,state from incidents order by mid').fetchall() == [(4,'held'),(5,'open')]
+    db.execute("insert into messages values (7,'w','tool',?,203)", ("{\"exit_code\":1,\"error\":\"NameError: name 'cmd' is not defined\"}",))
+    events.observe(db,q,'old','new',1,265)
+    assert q.execute('select cause from findings where mid=7').fetchone() == ('missing-helper',)
+    assert q.execute('select repaired from audits order by rowid').fetchall() == [(1,),(0,)]
+    assert 'secret' not in str(list(q.iterdump()))
+
+
 def test_live_handoff(tmp_path):
     db = sqlite3.connect(':memory:')
     db.executescript("""create table sessions(id,parent_session_id,ended_at,end_reason,started_at);
@@ -55,6 +79,8 @@ def test_tool_results_agree_across_watchers():
         (success('exit 1'), 'diagnose'),
         (success('102 passed, 1 failed'), 'diagnose'),
         (success('No refused diagnostics.\nexit 1'), 'diagnose'),
+        (success("  error.value = 'Unable to sign in'"), None),
+        (success("  error.value = ''\nERROR: failed check"), 'diagnose'),
         (success('approval required'), 'hold'),
         (success('Please approve this action'), 'hold'),
         ('{"approval_required":true}', 'hold'),
