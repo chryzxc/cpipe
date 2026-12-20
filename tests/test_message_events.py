@@ -25,3 +25,69 @@ def test_wake_on_problem_not_every_heartbeat():
     assert events.due(q, "owner", 301)
     events.ack(q, "owner", 3)
     assert not events.due(q, "owner", 302)
+
+
+def test_scope_and_classify_long_events():
+    db = sqlite3.connect(":memory:")
+    q = sqlite3.connect(":memory:")
+    events.init(q)
+    db.executescript(
+        'create table sessions(id,parent_session_id,ended_at);create table messages(id integer primary key,session_id,role,content);insert into sessions values("root",null,null),("child","root",null)'
+    )
+    db.executemany(
+        "insert into messages values(?,?,?,?)",
+        [
+            (1, "other", "tool", "failed"),
+            (2, "child", "tool", "x" * 70000 + "unwritten cell <a@example.org>"),
+            (3, "root", "assistant", "No lane worker is currently active"),
+            (4, "child", "tool", "blocked by lifecycle guard"),
+        ],
+    )
+    events.scan(db, q, "root", 0)
+    assert events.pending(q, "root") == "pending=2,3,4"
+    assert events.triage(db, q, "root") == {2: "report-template", 3: "idle", 4: "hold"}
+    assert "example.org" not in str(list(q.iterdump()))
+    events.ack(q, "root", 3)
+    assert events.triage(db, q, "root") == {4: "hold"}
+
+
+def test_controller_recovers_without_chat_and_requires_evidence(tmp_path):
+    db = sqlite3.connect(":memory:")
+    q = sqlite3.connect(tmp_path / "receipts")
+    events.init(q)
+    db.executescript(
+        "create table sessions(id,parent_session_id,ended_at);create table messages(id integer primary key,session_id,role,content);insert into sessions values('root',null,null);insert into messages values(1,'root','assistant','No lane worker is currently active')"
+    )
+    calls = []
+
+    def dispatch(owner, plan):
+        calls.append(plan)
+        return True
+
+    def step(now, held=False):
+        return events.cycle(db, q, "root", 0, now, held, dispatch)
+
+    assert step(1, True) == "held" and not calls
+    assert step(2) == "requested" and calls == [{1: "idle"}]
+    assert step(3) == "waiting" and events.pending(q, "root")
+    q.close()
+    q = sqlite3.connect(tmp_path / "receipts")
+    assert step(4) == "waiting"
+    assert step(183) == "requested"
+    events.ack(q, "root", 1)
+    assert step(184) == "quiet"
+    db.execute("insert into messages values(2,'root','tool','failure')")
+    db.execute("update sessions set ended_at=200")
+    assert step(201) == "held" and len(calls) == 2
+
+
+def test_verify_reports_preserves_holds_and_never_closes(tmp_path):
+    (tmp_path / "report.md").write_text("draft")
+
+    def check(run, *, close):
+        assert not close
+        return "PASS: report only"
+
+    assert events.verify_reports([tmp_path], check) == {tmp_path: "verified"}
+    (tmp_path / "hold.json").touch()
+    assert events.verify_reports([tmp_path], check) == {}

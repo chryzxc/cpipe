@@ -168,3 +168,7 @@ dispatch above. Never infer a worker stopped from a missing result; reconcile ow
 ## In a lane
 
 A lane follows `lane.md`, not this file.
+
+## Persistent recovery controller
+
+For deployments with a configured local supervisor run `python bin/cpipe_events.py OWNER JOB --after MESSAGE_ID --run BATCH` under the service manager. Repeat `--run` for additional batch directories and optionally `--report-run PATH` for trusted report directories. Use the registration cursor, not the latest message at restart. Use one controller per owner and one existing review job; no chat injection. It reads only the specified family, stores IDs and classes, and requests review on incidents, not ordinary traffic. Holds and ended owners suspend dispatch. The job must check current ownership, actual gates and user instructions, including stop requests, before repairs. Inspect `triage(db,q,owner)` and confirm real outcomes before `ack(q,owner,last_processed_id)`; wake success is not resolution. Report verification never closes a run. Unacknowledged incidents retry after three minutes. Keep the metadata watchdog as a fallback for silent workers.
