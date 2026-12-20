@@ -731,7 +731,7 @@ def _format_config(files, gh, endpoint):
 def _job_diagnostics(gh, repo, sha, workflow, job, step):
     # Only immutable, completed job ids. Every lane still checks live revisions,
     # run metadata and scope. Never cache decisions, unknowns or raw log bodies.
-    key = json.dumps([2, repo, sha, workflow, job['databaseId'], job['name'], step])
+    key = json.dumps([3, repo, sha, workflow, job['databaseId'], job['name'], step])
     cache = Path(os.getenv('XDG_CACHE_HOME') or Path.home() / '.cache') / 'cpipe' / 'diagnostics'
     path = cache / (hashlib.sha256(key.encode()).hexdigest() + '.json')
     try:
@@ -740,22 +740,38 @@ def _job_diagnostics(gh, repo, sha, workflow, job, step):
             return saved['items']
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    log = gh(['api', f"repos/{repo}/actions/jobs/{job['databaseId']}/logs"])
-    # Never attribute earlier tolerated failures to this failed command.
-    lines = [re.sub(r'^\d{4}-\S+Z ', '', line) for line in log.splitlines()]
-    starts = [i for i, line in enumerate(lines) if line == '##[group]' + step]
-    if len(starts) != 1 or not step.startswith('Run '):
+    # Display names are customizable. Bind the group to the failed step number
+    # and its run interval; a same-second failure cannot be isolated reliably.
+    endpoint = f"repos/{repo}/actions/jobs/{job['databaseId']}"
+    meta = json.loads(gh(['api', endpoint]))
+    if meta.get('id') != job['databaseId'] or meta.get('head_sha') != sha:
+        return []
+    numbers = [x.get('number') for x in job['steps'] if x.get('conclusion') == 'failure']
+    failed = [x for x in meta['steps'] if x.get('conclusion') == 'failure']
+    if len(failed) != 1 or not failed[0].get('number') or numbers != [failed[0]['number']] or failed[0]['name'] != step:
+        return []
+    start, end = (failed[0].get(k) or '' for k in ('started_at', 'completed_at'))
+    if not start or start >= end:
+        return []
+    lines = gh(['api', endpoint + '/logs']).splitlines()
+    def second(line):
+        return line[:19] + 'Z'
+    starts = [i for i, line in enumerate(lines) if second(line) == start and ' ##[group]Run ' in line]
+    if len(starts) != 1 or not lines[starts[0]].endswith(' ##[group]' + step):
         return []
     body = []
     for line in lines[starts[0]+1:]:
-        if line.startswith('##[group]Run '):
+        if ' ##[group]Run ' in line:
             return []
-        if line.startswith('##[error]Process completed with exit code '):
+        if ' ##[error]Process completed with exit code ' in line:
+            if second(line) != end:
+                return []
             break
         body.append(line)
     else:
         return []
     log = '\n'.join(body)
+
     items = _hosted_diagnostics(log, step)
     if items:
         try:

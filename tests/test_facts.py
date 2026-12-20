@@ -1635,14 +1635,23 @@ def test_hosted_failure_the_base_branch_already_has_never_blocks(tmp_path):
 
 def test_diagnostics_ignore_tolerated_earlier_step(tmp_path, monkeypatch):
     monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path))
-    job = {'databaseId': 123, 'name': 'verify'}
     step = 'Run npm run format:check'
-    old = '##[group]Run earlier\nChecking formatting...\n[warn] x.ts\n[warn] Code style issues found in 1 file.\n'
+    job = {'databaseId': 123, 'name': 'verify', 'steps': [dict(name=step, number=3, conclusion='failure')]}
+    meta = dict(id=123, head_sha='sha', steps=[dict(name=step, number=3, conclusion='failure',
+                started_at='2026-12-01T00:00:10Z', completed_at='2026-12-01T00:00:15Z')])
+    def group(command, start, end, message):
+        return (f'2026-12-01T00:00:{start}.1Z ##[group]{command}\n{message}\n'
+                f'2026-12-01T00:00:{end}.2Z ##[error]Process completed with exit code 1.\n')
+    old = '[warn] x.ts\n[warn] Code style issues found in 1 file.'
     def parse(log):
-        return facts._job_diagnostics(lambda _: log, 'o/r', 'sha', 'CI', job, step)
-    assert not parse(old + '##[group]' + step + '\ncommand not found\n##[error]Process completed with exit code 1.')
-    assert not parse(old)
-    assert parse(old.replace('Run earlier', step) + '##[error]Process completed with exit code 1.') == [('format', 'x.ts')]
+        def gh(args):
+            return log if args[-1].endswith('/logs') else json.dumps(meta)
+        return facts._job_diagnostics(gh, 'o/r', 'sha', 'CI', job, step)
+    assert not parse(group(step, '01', '09', old) + group('Run other', '10', '15', 'command not found'))
+    assert not parse(group(step, '09', '10', old))
+    assert not parse(group(step, '10', '15', 'command not found'))
+    assert parse(group(step, '10', '15', old)) == [('format', 'x.ts')]
+
 
 
 def test_format_scope_and_colored_job_log(tmp_path):
