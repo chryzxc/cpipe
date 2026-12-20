@@ -100,3 +100,15 @@ def test_cap_is_not_a_provider_refusal():
     )
     assert events.classify("CAP: review has run 5 times") == "focused-checks"
     assert events.classify("provider refused. CAP: review has run") == "hold"
+
+
+def test_orphan_keeps_incident_recovery_but_not_explicit_stop():
+    db = sqlite3.connect(":memory:")
+    q = sqlite3.connect(":memory:")
+    events.init(q)
+    db.executescript(
+        "create table sessions(id,parent_session_id,ended_at,end_reason);create table messages(id integer primary key,session_id,role,content);insert into sessions values('root',null,1,'ws_orphan_reap');insert into messages values(1,'root','assistant','No lane worker is currently active')"
+    )
+    assert events.cycle(db, q, "root", 0, 10, False, lambda *a: True) == "requested"
+    db.execute("update sessions set end_reason='stop'")
+    assert events.cycle(db, q, "root", 0, 250, False, lambda *a: True) == "held"

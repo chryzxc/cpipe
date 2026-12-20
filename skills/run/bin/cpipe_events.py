@@ -124,10 +124,21 @@ def triage(db, q, owner):
 
 
 def cycle(db, q, owner, start, now, held, dispatch):
-    if held or db.execute(
-        "select ended_at from sessions where id=?", (owner,)
-    ).fetchone() != (None,):
+    if held:
         return "held"
+    row = db.execute("select ended_at from sessions where id=?", (owner,)).fetchone()
+    if row is None:
+        return "held"
+    if row[0] is not None:
+        # A transport reap permits external incident review, never an automatic chat restart.
+        try:
+            reason = db.execute(
+                "select end_reason from sessions where id=?", (owner,)
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return "held"
+        if reason != ("ws_orphan_reap",):
+            return "held"
     scan(db, q, owner, start)
     if not pending(q, owner):
         return "quiet"
