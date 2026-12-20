@@ -9,6 +9,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py results <out.json> --begin
   python3 cpipe.py track <run dir> bind <id> <check> <test-id> | miss <id> <attempt-id> <observation>
   python3 cpipe.py compare <run dir> <check>
+  python3 cpipe.py supersede <run dir> <red check> <corrected check>
   python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|implemented|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] [--after ready|merge] | open [<step>]
   python3 cpipe.py gate <run dir> [--before-ready | --before-merge]
   python3 cpipe.py pr-proof <run dir> <PR> <final body> <public QA summary> [upload-result.json] [--require-screenshots]
@@ -320,12 +321,12 @@ def _load(path):
     return json.loads(path.read_text()) if path.is_file() else None
 
 
-def _result_record(path, *, allow_raw=False):
+def _result_record(path, *, allow_raw=False, content=None):
     if not path.is_file():
         return None
     problem = f"{path.name}: invalid comparison record; regenerate it with results (keep raw reporter output separate)"
     try:
-        data = _load(path)
+        data = _load(path) if content is None else json.loads(content)
     except (OSError, ValueError) as exc:
         raise ValueError(problem) from exc
     if isinstance(data, dict) and data.get('incomplete'):
@@ -346,11 +347,72 @@ def _bad(r):
     return set(r["failed"]) | set(r["errors"]) if r else set()
 
 
+def _primary_link(run, check, replacement):
+    """Validate both snapshots and the live delivery source before pinning their bytes."""
+    d = run / 'results'
+    problem = f'{check}: invalid or stale primary supersession'
+    if not all(isinstance(key, str) and re.fullmatch(r'[\w-]+(?:\.[\w-]+)*', key)
+               for key in (check, replacement)):
+        raise ValueError(problem)
+    old, new = (d / f'{key}.head.json' for key in (check, replacement))
+    if any(path.is_symlink() or not path.is_file() for path in (old, new)):
+        raise ValueError(problem)
+    original, corrected = old.read_bytes(), new.read_bytes()
+    red = _result_record(old, content=original)
+    green = _result_record(new, content=corrected)
+    for row in (red, green):
+        if (not row or row['kind'] != 'tests' or row.get('parent', False) is not None
+                or type(row['attempt']) is not int or row['attempt'] <= 0
+                or type(row['exit_code']) is not int or not isinstance(row.get('source'), str)
+                or not re.fullmatch('[0-9a-f]{64}', row['source'])):
+            raise ValueError(problem)
+    names = _bad(red) | set(red['passed'] + red['skipped'])
+    if (not _bad(red) or red['exit_code'] != 1 or green['exit_code'] != 0 or _bad(green)
+            or green['skipped'] or green.get('diagnostics') != {} or not names.issubset(green['passed'])
+            or not red['attempt'] < green['attempt'] <= time.time_ns() or red['source'] == green['source']):
+        raise ValueError(problem)
+    # Gate and recovery may be invoked from outside the delivery worktree.
+    tree = _run_worktree(run) or run.parent.parent
+    if (_git_out(tree, 'rev-parse', '--absolute-git-dir') != str(run.parent)
+            or _source(tree) != green['source']):
+        raise ValueError(problem)
+    return dict(check=check, replacement=replacement, red_attempt=red['attempt'],
+                green_attempt=green['attempt'], red_source=red['source'], green_source=green['source'],
+                red_sha256=hashlib.sha256(original).hexdigest(),
+                green_sha256=hashlib.sha256(corrected).hexdigest())
+
+
+def _supersession(run_dir, check, replacement=None):
+    """Record or replay a link between intact primary results, never an isolated rerun."""
+    run = Path(run_dir).resolve()
+    d = run / 'results'
+    receipt = d / f'{check}.supersession.json'
+    recording = replacement is not None
+    if not recording and not receipt.exists():
+        return None
+    problem = f'{check}: invalid or stale primary supersession'
+    try:
+        if not recording:
+            saved = _load(receipt)
+            replacement = saved.get('replacement') if isinstance(saved, dict) else None
+        link = _primary_link(run, check, replacement)
+        if recording:
+            _write_json_atomic(receipt, link, replace=False)
+        if _load(receipt) != link:
+            raise ValueError(problem)
+        return replacement
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        raise ValueError(problem) from exc
+
+
 def compare(run_dir, check):
     """Every failing name on the delivery is new, baseline, flaky or still to run alone: never undecided."""
     d = Path(run_dir) / "results"
     base, head = _result_record(d / f"{check}.base.json"), _result_record(d / f"{check}.head.json")
     out = {k: [] for k in ("new", "baseline", "fixed", "flaky", "rerun-head", "rerun-base", "rerun-group", "rerun-base-group")}
+    if replacement := _supersession(run_dir, check):
+        out['superseded'] = [replacement]
+        return out
     if head is None:
         out["rerun-head"] = ["*"]
         return out
@@ -785,7 +847,8 @@ def _route(run_dir):
 def _check_issues(d, run_dir, items, *, require_checks=True):
     """Local runner and required test evidence used by both the gate and recovery."""
     fix = []
-    checks = sorted({p.name.rsplit(".", 2)[0] for p in [*d.glob("*.base.json"), *d.glob("*.head.json")]})
+    checks = {p.name.rsplit(".", 2)[0] for suffix in ('base', 'head', 'supersession')
+              for p in d.glob(f'*.{suffix}.json')}
     if not checks and require_checks:
         fix.append("no check results: save each check's results on the base and the delivery with results "
                    "(results/<check>.base.json, results/<check>.head.json)")
@@ -796,12 +859,13 @@ def _check_issues(d, run_dir, items, *, require_checks=True):
                 promised.setdefault(check, []).append((item['id'], name))
     for check in sorted(set(checks) | promised.keys()):
         try:
+            c = compare(run_dir, check)
             if check in promised:
-                head = _result_record(d / f'{check}.head.json')
+                effective = c.get('superseded', [check])[0]
+                head = _result_record(d / f'{effective}.head.json')
                 passed = set(head['passed']) - set(head['skipped']) - _bad(head) if head else set()
                 fix += [f'{ident}: required test did not pass: {check}: {name}'
                         for ident, name in promised[check] if name not in passed]
-            c = compare(run_dir, check)
         except ValueError as exc:
             fix.append(str(exc))
             continue
@@ -972,6 +1036,9 @@ def report(run_dir, sid=None, *, draft=False):
             c, head = compare(run_dir, check), _load(p)
         except ValueError as exc:
             checks.append(f'⚠️ {exc}')
+            continue
+        if c.get('superseded'):
+            checks.append(f"{check}: superseded by {c['superseded'][0]}")
             continue
         mark = "✅" if not (any(c[k] for k in ("new", "rerun-head", "rerun-base", "rerun-group", "rerun-base-group"))) else "⚠️"
         checks.append(f"{mark} {check}: {len(head['passed'])} pass, {len(c['baseline'])} baseline, "
@@ -3078,6 +3145,7 @@ ARGS = {
                 "results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>]"
                 " | results <out.json> --begin"),
     "compare": (2, 2, {}, "compare <run dir> <check>"),
+    "supersede": (3, 3, {}, "supersede <run dir> <red check> <corrected check>"),
     "track": (2, None, None, "track <run dir> add|bind|miss|set|open ..."),
     "gate": (1, 1, {"--before-ready": False, "--before-merge": False},
              "gate <run dir> [--before-ready | --before-merge]"),
@@ -3109,7 +3177,7 @@ ARGS = {
               "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only | --dispatch <lane> ...] [--compact]"),
 }
 # Commands whose first argument is a run or batch directory that must already exist.
-NEEDS_DIR = {"compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
+NEEDS_DIR = {"supersede", "compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
              "route", "note", "plan-check", "cost", "lanes"}
 
 
@@ -3176,6 +3244,12 @@ def main(argv):
         r = results(args[0], args[1], args[2:], root, log)
         print(f"{args[0]}: {len(r['passed'])} passed, {len(r['failed'])} failed, {len(r['skipped'])} skipped, "
               f"{len(r['errors'])} errors")
+    elif cmd == 'supersede':
+        try:
+            _supersession(*args)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        print(f'{args[1]}: superseded by {args[2]}')
     elif cmd == "compare":
         try:
             comparison = compare(args[0], args[1])
