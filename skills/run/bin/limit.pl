@@ -1,4 +1,4 @@
-# perl limit.pl [-h|--parallel-heavy] <seconds> <command> [<arguments>]: low priority under a time limit (exit 124).
+# perl limit.pl [-h|--parallel-heavy|--auto-heavy] <seconds> <command> [<arguments>]: low priority under a time limit (exit 124).
 # Low priority is nice 10, plus on macOS the utility QoS clamp (nice alone does not keep it off the fast cores);
 # every process the command starts inherits both.
 # -h: an exclusive heavy job. --parallel-heavy: share the heavy queue with at most one other opted-in job.
@@ -22,8 +22,26 @@ sub queue_file {
   return $f;
 }
 
+# Auto is an explicit opt-in for measured independent jobs, not a command classifier.
+sub resource_blocker {
+  my $floor = $ENV{CPIPE_HEAVY_MIN_AVAILABLE_MB} // '';
+  return 'memory_floor' unless $floor =~ /\A[1-9][0-9]{0,8}\z/;
+  open my $mem, '<', '/proc/meminfo' or return 'meminfo';
+  my ($kb) = map { /^MemAvailable:\s+(\d+)\s+kB\s*$/ } <$mem>;
+  return 'meminfo' unless defined $kb;
+  return 'memory' if $kb < $floor * 1024;
+  for my $resource (qw(cpu memory io)) {
+    open my $psi, '<', "/proc/pressure/$resource" or return 'psi';
+    my $line = <$psi> // '';
+    return 'psi' unless $line =~ /^some avg10=(\d+(?:\.\d+)?)\s/;
+    return "pressure_$resource" if $1 >= ($resource eq 'cpu' ? 20 : 1);
+  }
+  return undef;
+}
+
 my ($l, $slot, $mode, $queued, $started);
-if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--parallel-heavy')) {
+my $auto = @ARGV && $ARGV[0] eq '--auto-heavy';
+if (@ARGV && ($auto || $ARGV[0] eq '-h' || $ARGV[0] eq '--parallel-heavy')) {
   $mode = shift eq '-h' ? 'exclusive' : 'parallel';
   my $lock = $ENV{CPIPE_HEAVY_LOCK} // '/tmp/cpipe-heavy.lock';
   $queued = clock_gettime(CLOCK_MONOTONIC);
@@ -50,20 +68,46 @@ if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--parallel-heavy')) {
       warn "cpipe: shared heavy queue unavailable; running exclusively\n";
       $mode = 'exclusive';
     }
-    if ($mode eq 'parallel') {
-      # Take a slot before entering admission so readers without a slot do not delay exclusive waiters.
-      while (!$slot) {
-        for my $f (@slots) {
-          if (flock $f, LOCK_EX | LOCK_NB) { $slot = $f; last }
-          die "heavy slot lock: $!" unless $!{EWOULDBLOCK} || $!{EAGAIN};
-        }
-        select undef, undef, undef, 0.1 unless $slot;
-      }
+    my $budget = $ENV{CPIPE_HEAVY_WAIT_SECONDS} // 3600;
+    unless ($budget =~ /\A[1-9][0-9]{0,8}\z/) {
+      warn "cpipe: CPIPE_HEAVY_WAIT_SECONDS must be a positive whole number (up to nine digits)\n";
+      exit 2;
     }
-    # Exclusive waiters close admission before waiting on existing readers. The primary lock still
-    # interlocks with older wrappers, which don't participate in admission and have no fairness guarantee.
-    flock $gate, LOCK_EX or die "heavy admission lock: $!" if $gate;
-    flock $l, ($mode eq 'parallel' ? LOCK_SH : LOCK_EX) or die "heavy lock: $!";
+    # One monotonic deadline across all stages. Never release admission while waiting on readers.
+    my $acquire = sub {
+      my ($stage, $kind, @files) = @_;
+      my $next = 0;
+      while (1) {
+        my $elapsed = clock_gettime(CLOCK_MONOTONIC) - $queued;
+        if ($elapsed >= $budget) {
+          printf STDERR "cpipe: heavy state=queue_timeout stage=%s mode=%s wait_s=%.3f run_s=0.000\n",
+            $stage, $mode, $elapsed;
+          exit 124;
+        }
+        for my $f (@files) {
+          return $f if flock $f, $kind | LOCK_NB;
+          die "heavy $stage lock: $!" unless $!{EWOULDBLOCK} || $!{EAGAIN};
+        }
+        if ($elapsed >= $next) {
+          printf STDERR "cpipe: heavy state=waiting stage=%s mode=%s elapsed_s=%.3f limit_s=%d\n",
+            $stage, $mode, $elapsed, $budget;
+          $next = $elapsed + 30;
+        }
+        select undef, undef, undef, 0.1;
+      }
+    };
+    # Readers without a slot must not delay exclusive waiters. Older wrappers use only the primary lock.
+    $slot = $acquire->('slot', LOCK_EX, @slots) if $mode eq 'parallel';
+    $acquire->('admission', LOCK_EX, $gate) if $gate;
+    $acquire->('primary', $mode eq 'parallel' ? LOCK_SH : LOCK_EX, $l);
+    # Sample after waiting, not before. Never upgrade in place: retain admission while
+    # dropping our reader and draining existing readers on the same legacy lock.
+    if ($auto && $mode eq 'parallel' && (my $why = resource_blocker())) {
+      warn "cpipe: auto heavy running exclusively reason=$why\n";
+      flock $l, LOCK_UN or die "heavy unlock: $!";
+      $mode = 'exclusive';
+      $acquire->('primary', LOCK_EX, $l);
+    }
     close $gate if $gate;
     if ($mode eq 'parallel') {
       $ENV{CPIPE_HEAVY_PARALLEL_HELD} = 1;
@@ -73,6 +117,7 @@ if (@ARGV && ($ARGV[0] eq '-h' || $ARGV[0] eq '--parallel-heavy')) {
     }
   }
   $started = clock_gettime(CLOCK_MONOTONIC);
+  printf STDERR "cpipe: heavy state=running mode=%s wait_s=%.3f\n", $mode, $started - $queued;
 }
 sub report_heavy {
   return unless $mode;
@@ -118,7 +163,11 @@ if ($mode && $hang =~ /^\d+$/ && $hang > 0) {
   my $poll = $hang < 60 ? 1 : 30; my %idle;  # pid => [cpu seconds, unchanged since]
   my $done;
   while (!$done) {
-    for (1 .. $poll) { last if $done = waitpid($p, WNOHANG) > 0; sleep 1 }  # notice the end within a second
+    # Do not charge short checks a full second of idle slot time (or race a one-second alarm).
+    for (1 .. $poll * 20) {
+      last if $done = waitpid($p, WNOHANG) > 0;
+      select undef, undef, undef, 0.05;
+    }
     last if $done;
     my (%parent, %cpu, %cmd, %has);
     for (`ps -axo pid=,ppid=,time=,command=`) {
