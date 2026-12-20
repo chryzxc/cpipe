@@ -4,6 +4,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills/run/bin'))
 import cpipe_events as events
 
 
+def test_scheduled_workers_without_monitor_feedback():
+    db = sqlite3.connect(':memory:')
+    q = sqlite3.connect(':memory:')
+    db.executescript("""create table sessions(id,parent_session_id,ended_at,end_reason,started_at,source);
+    create table messages(id integer primary key,session_id,role,content,timestamp);
+    create table session_admissions(target_session_id,principal_id,request_id);
+    insert into sessions values ('job',null,null,null,1,'cron'),('child','job',null,null,1,'subagent'),
+        ('nested','child',null,null,1,'subagent'),('other',null,null,null,1,'cron'),
+        ('foreign','other',null,null,1,'subagent');
+    insert into session_admissions values ('other','cron-owner','cron:abc1:tick'),('other','user','cron:abc:tick');
+    insert into messages values (2,'job','tool','provider refused',2),(3,'nested','tool','provider refused',2),
+        (4,'foreign','tool','provider refused',2),(5,'old','tool','ok',2);""")
+    def tick(t):
+        return events.observe(db,q,'old','new',1,t,job='abc')
+    tick(3)
+    assert list(q.execute('select id from observed')) == [(5,)]
+    db.execute("insert into session_admissions values ('job','cron-owner','cron:abc:tick')")
+    db.execute("insert into messages values (6,'child','tool','ok',4)")
+    assert ('nested',3,'hold') in tick(65)
+    assert list(q.execute('select id from observed order by id')) == [(3,),(5,),(6,)]
+    assert dict(q.execute('select * from states'))['@workers'] == 'busy'
+    assert not tick(66)
+
+
 def test_reconcile_after_restart(tmp_path):
     db = sqlite3.connect(':memory:')
     db.executescript("""create table sessions(id,parent_session_id,ended_at,end_reason,started_at);

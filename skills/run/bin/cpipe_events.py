@@ -221,15 +221,24 @@ def verify_reports(runs, check):
     return outcomes
 
 
-def observe(db, q, owner, recovery, after, now, silence=180):
+def observe(db, q, owner, recovery, after, now, silence=180, job=None):
     """Private journal per handoff. Follow both trees, not the first pending page."""
     q.execute('create table if not exists observed(id integer primary key,sid text,kind text)')
     q.execute('create table if not exists states(sid text primary key,status text)')
     cursor = q.execute('select max(id) from observed').fetchone()[0] or after
-    family = """with recursive family(id) as (
-        select ? union select ? union select s.id from sessions s join family f on s.parent_session_id=f.id)
-        """
     roots = (owner, recovery)
+    params = roots
+    family = 'with recursive family(id) as (select ? union select ? '
+    if job is not None:
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', job):
+            raise ValueError('invalid supervisor job')
+        # Include delegated workers, never the supervisor reading its own alerts.
+        family += """union select w.id from session_admissions a
+            join sessions p on p.id=a.target_session_id and p.source='cron'
+            join sessions w on w.parent_session_id=p.id and w.source='subagent'
+            where a.principal_id='cron-owner' and a.request_id glob ? """
+        params += (f'cron:{job}:?*',)
+    family += 'union select s.id from sessions s join family f on s.parent_session_id=f.id) '
     alerts = []
     live = 0
     with q:
@@ -262,7 +271,7 @@ def observe(db, q, owner, recovery, after, now, silence=180):
             # Compare IDs, not bodies. Late-linked children can predate the cursor.
             known = {r[0] for r in q.execute('select id from observed')}
             checked = repaired = 0
-            for mid, sid in db.execute(family + 'select id,session_id from messages where id>? and id<=? and session_id in family order by id', (*roots,after,cursor)):
+            for mid, sid in db.execute(family + 'select id,session_id from messages where id>? and id<=? and session_id in family order by id', (*params,after,cursor)):
                 checked += 1
                 if mid in known:
                     continue
@@ -272,7 +281,7 @@ def observe(db, q, owner, recovery, after, now, silence=180):
             q.execute('insert into audits values(?,?,?,?)',(now,cursor,checked,repaired))
         for mid, sid, role, body in db.execute(family +
                 'select id,session_id,role,' + content + ' from messages where id>? and session_id in family order by id',
-                (*roots, cursor)):
+                (*params, cursor)):
             record(mid,sid,role,body)
 
         def transition(sid, status):
@@ -284,7 +293,7 @@ def observe(db, q, owner, recovery, after, now, silence=180):
                 if status not in ('active','busy'):
                     alerts.append((sid,0,status))
 
-        rows = db.execute(family + 'select s.id,s.ended_at,s.end_reason,s.started_at from sessions s where s.id in family and (s.ended_at is null or s.id in (?,?) or exists(select 1 from messages m where m.session_id=s.id and m.id>?))', (*roots,*roots,after))
+        rows = db.execute(family + 'select s.id,s.ended_at,s.end_reason,s.started_at from sessions s where s.id in family and (s.ended_at is null or s.id in (?,?) or exists(select 1 from messages m where m.session_id=s.id and m.id>?))', (*params,*roots,after))
         for sid, end, reason, start in rows:
             if end is not None:
                 transition(sid, 'orphan' if reason=='ws_orphan_reap' else 'ended')
