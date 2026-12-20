@@ -1879,6 +1879,13 @@ def _review_receipts(run_dir, tree, role):
         if re.search(r"(?im)\bprovider[ _-]+(?:refus|deni)|\brefused by (?:the )?provider\b|"
                      r"^\s*(?:refus(?:al|ed)\b|approval (?:required|denied)|permission denied)", text):
             outcome = "refused"
+        elif (head and text.endswith("\nexit 2") and re.fullmatch(
+                r"Error: Resume retains gateway session policy; creation overrides are unsupported on resume\. "
+                r"-m/--model, --provider differ from this session's launch: resume without them and use /model after resuming to switch\.\n"
+                r"(?:\ncpipe_review_patch: [0-9a-f]{64}\n)?"
+                r"cpipe_profile: [\w-]+\ncpipe_resume: local-[0-9a-f]{64}\n"
+                r"(?:cpipe_gap: .+\n)?cpipe_head: [0-9a-f]{40}\nexit 2", text)):
+            outcome = "resume-preflight"
         elif head and text.endswith("\nexit 124"):
             outcome = "timeout"
         elif re.search(r"(?m)^session_id: \S+\s*$", text) and text.endswith("\nexit 0"):
@@ -2431,7 +2438,7 @@ def cap(run_dir, role, tree=None, gap=""):
             scope = _fold(gap).casefold()
             attempts = [status for revision, label, status in receipts
                         if (not revision or head.startswith(revision)) and label == scope]
-            if attempts == ["timeout"]:
+            if attempts in (["timeout"], ["resume-preflight"]):
                 return ""  # one recovery of this role, revision and scope, even at the cap
             if attempts and (gap or attempts[-1] != "done" or count[role] < ROUND_CAPS[role] + extra[role]):
                 return "CAP: coverage already attempted here; reconcile the existing result, do not repeat."

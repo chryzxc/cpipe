@@ -47,6 +47,27 @@ def test_no_successful_session_blocks_first_review(tmp_path, body):
     assert facts.unreviewed(run, tree)
 
 
+@pytest.mark.parametrize('role', ['review', 'security'])
+@pytest.mark.parametrize('dirty', [False, True])
+def test_resume_policy_preflight_is_not_coverage(tmp_path, role, dirty):
+    tree, run = _reviewed_run(tmp_path, 0)
+    footer = ''
+    if dirty:
+        (tree / 'app.js').write_text('change\n')
+        digest = facts.review_digest(tree, _git(tree, 'rev-parse', 'HEAD'))
+        assert digest
+        footer = f'\ncpipe_review_patch: {digest}\n'
+    body = ("Error: Resume retains gateway session policy; creation overrides are unsupported on resume. "
+            "-m/--model, --provider differ from this session's launch: resume without them and use /model after resuming to switch.\n"
+            f"{footer}cpipe_profile: tester\ncpipe_resume: local-" + 'a'*64 + '\n')
+    for prefix in ['provider refusal\n', 'session_id: started\n', '']:
+        record(tree, run, 1, role=role, body=prefix + body, end='exit 2\n')
+        assert facts.unreviewed(run, tree, role)
+        assert bool(facts.cap(run, role, tree)) == bool(prefix)
+    record(tree, run, 2, role=role, body=body, end='exit 2\n')
+    assert facts.cap(run, role, tree)
+
+
 def test_security_freshness_is_independent(tmp_path, monkeypatch):
     tree, run = _reviewed_run(tmp_path, 1)
     monkeypatch.setattr(facts, '_run_worktree', lambda _: tree)

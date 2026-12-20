@@ -41,6 +41,14 @@ def launch(tmp_path, *fields):
                           capture_output=True, env=env, timeout=20)
 
 
+def test_explicit_resume_new_requires_validation(tmp_path):
+    run = tmp_path / 'run'; run.mkdir()
+    (run / 'brief-plan-1.md').write_text('Plan this task.')
+    result = launch(tmp_path, str(run), str(tmp_path), 'plan', '1', '10', '10', 'chat', '--resume', 'new')
+    assert result.returncode == 2
+    assert not (tmp_path / 'started').exists()
+
+
 @pytest.mark.parametrize('who,extra', [
     (['hermes', 'chat'], []),
     (['hermes', '-p', 'planner', 'chat'], []),
@@ -48,6 +56,9 @@ def launch(tmp_path, *fields):
     (['-p', 'planner'], []),
     (['hermes', '--profile', 'planner', 'chat'], []),
     (['hermes', 'chat'], ['--resume', 'earlier', '--reasoning', 'high']),
+    (['hermes', '-p', 'planner', 'chat'], ['-m', 'chosen', '--resume', 'earlier', '--provider', 'chosen-provider']),
+    (['hermes', 'chat'], ['--resume', 'earlier', '--model', 'chosen']),
+    (['hermes', 'chat'], ['--model', 'chosen', '--provider', 'chosen-provider']),
 ])
 def test_launcher_accepts_every_documented_form(tmp_path, who, extra):
     run = tmp_path / 'run'; run.mkdir()
@@ -56,6 +67,12 @@ def test_launcher_accepts_every_documented_form(tmp_path, who, extra):
     assert result.returncode == 0, result.stdout + result.stderr
     log = (run / 'logs/plan-1.txt').read_text()
     assert log.count('arg: chat\n') == 1
+    if '--resume' in extra:
+        assert 'arg: --resume\narg: earlier\n' in log
+        assert 'arg: chosen' not in log
+        assert not {'arg: -m', 'arg: --model', 'arg: --provider'}.intersection(log.splitlines())
+    elif '--model' in extra:
+        assert 'arg: --model\narg: chosen\narg: --provider\narg: chosen-provider\n' in log
     assert ('arg: --run-budget\n' in log) == ('--resume' not in extra)
 
 

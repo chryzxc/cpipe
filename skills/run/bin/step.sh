@@ -42,11 +42,16 @@ case $1 in
     prof=$2 profile=$2; shift 2 ;;
 esac
 [ "$1" = chat ] && shift
+resume=new again= run="--run-budget $budget"
 validate_options() {
   while [ $# -gt 0 ]; do
     case $1 in -m|--model|--provider|--resume|--reasoning|--service-tier) ;; *) usage "unexpected option: $1" ;; esac
     [ $# -ge 2 ] || usage "$1 needs a value"
     case $2 in ''|-*) usage "$1 needs a value" ;; esac
+    if [ "$1" = --resume ]; then
+      [ -z "$again" ] && [ "$2" != new ] || usage 'expected one existing session id or last'
+      resume=$2 again=--resume run=
+    fi
     shift 2
   done
 }
@@ -60,19 +65,19 @@ for arg in "$@"; do
 done
 if [ -n "$prof" ]; then set -- -p "$prof" chat "$@"; else set -- chat "$@"; fi
 # A resumed session keeps the run budget it started with and refuses the flag, so only a new one gets it
-case " $* " in *" --resume "*) again=--resume run= ;; *) again= run="--run-budget $budget" ;; esac
-resume=new previous=
-for arg in "$@"; do
-  [ "$previous" = --resume ] && resume=$arg
-  previous=$arg
-done
-if [ "$resume" != new ]; then  # resolve `last` and check a given id before anything is recorded
+if [ -n "$again" ]; then  # resolve `last` and check a given id before anything is recorded
   found=$(python3 "$(dirname "$0")/cpipe.py" session "$r" "$role" "$profile" "$resume" 2>&1) ||
     refuse 2 "resume refused before a session started: $found"
   previous=
   for arg in "$@"; do
     shift
-    if [ "$previous" = --resume ]; then set -- "$@" "$found"; else set -- "$@" "$arg"; fi
+    # Gateway resumes inherit model/provider. Creation overrides can reject the
+    # launch before the reviewer receives its query, even on the same profile.
+    case $previous in
+      --resume) set -- "$@" "$found" ;;
+      -m|--model|--provider) ;;
+      *) case $arg in -m|--model|--provider) ;; *) set -- "$@" "$arg" ;; esac ;;
+    esac
     previous=$arg
   done
   resume=$found
