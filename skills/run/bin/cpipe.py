@@ -2785,6 +2785,11 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
             raise ValueError(f"only {slots} dispatch slots available")
         todo = [eligible[name] for name in dispatch]
     else:
+        if not record and compact and slots and deferred:
+            # Held candidates may occupy the whole preview. Offer substitutes, not extra starts.
+            alternatives = [action.split()[1] for action in todo[slots:] if " after " not in action]
+            if alternatives:
+                rows.append("ALTERNATIVES " + " ".join(alternatives))
         todo = todo[:slots]
     if record:
         changes: dict[Path, str | None] = {capacity: f"{requested_limit}\n"} if requested_limit is not None else {}

@@ -26,7 +26,9 @@ for long checks. Before diagnosing missing credentials, test the configured help
 remote noninteractively; an absent environment variable alone is not an authentication failure.
 
 Use `python <skill dir>/bin/lean.py batch <batch dir>` for compact status (read-only). After reconciling
-owners, add `--record` and one `--dispatch <n>` per selected lane, e.g. `--record --dispatch 2 --dispatch 5`.
+owners, check `ALTERNATIVES` for substitutes when a suggested start is held. These IDs are not
+extra slots or permission to resume: check holds, approvals and new evidence first. To launch,
+add `--record` and one `--dispatch <n>` per selected lane, e.g. `--record --dispatch 2 --dispatch 5`.
 Never use bare `--record` here: legacy bulk mode stamps every suggested start. On rejection, refresh the
 preview and reconcile before launching. Pass the same `--at-once` limit. The `seen` key covers
 only the set of ASK lines: pass `--seen <key>` after handling them while their details remain in context.

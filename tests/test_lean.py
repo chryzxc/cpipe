@@ -97,6 +97,21 @@ def test_batch_omits_only_acknowledged_questions(tmp_path):
     assert (tmp_path / "2/started").exists()
 
 
+def test_preview_exposes_alternatives_without_reserving_extra_slots(tmp_path):
+    for name in '123':
+        lane = tmp_path / name
+        lane.mkdir()
+        (lane / 'brief.md').write_text(f'# Issue #{name}')
+    args = ('batch', tmp_path, '--at-once', '1')
+    preview = cli(tmp_path, *args).splitlines()
+    assert 'START 1' in preview and 'ALTERNATIVES 2 3' in preview
+    assert 'START 2' not in preview and not list(tmp_path.glob('*/started'))
+    recorded = cli(tmp_path, *args, '--record', '--dispatch', '3')
+    assert 'ALTERNATIVES' not in recorded and 'START 3' in recorded
+    assert 'ALTERNATIVES' not in cli(tmp_path, *args)
+    assert [f.parent.name for f in tmp_path.glob('*/started')] == ['3']
+
+
 def test_batch_selective_dispatch(tmp_path):
     for name in "123":
         lane = tmp_path / name
