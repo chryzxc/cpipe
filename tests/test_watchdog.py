@@ -15,9 +15,11 @@ def test_single_run_ignores_checkpoint_heartbeat_and_respects_holds(tmp_path):
     """)
     (tmp_path/'now.md').write_text('Wake: proc_123')
     (tmp_path/'watch.txt').write_text('FIX 8 hash')
+    os.utime(tmp_path/'watch.txt', (60,60))
     snap = w.single(db, 'parent', tmp_path, 1300, 'FIX: missing check')
     assert snap['idle'] == 20 and snap['wake'] == ['proc_123'] and snap['nudges'] == 8
     assert snap['alert'] == 'inspect'
+    assert w.single(db, 'parent', tmp_path, 90, 'FIX: missing check')['alert'] == 'inspect'
     assert not w.single(db,'parent',tmp_path,1300,'ASK: hold')['alert']
     db.execute("insert into sessions values ('worker','parent',100,null,9999)")
     assert not w.single(db,'parent',tmp_path,1300,'FIX: check')['alert']
@@ -84,6 +86,7 @@ def test_child_completion_not_hidden_by_heartbeat_or_busy_sibling():
     assert w.inspect(db,'p',1000,['RESUME 9']) == ['refill:300']
     assert w.inspect(db,'p',1000,['RESUME 9 after 60']) == []
     assert w.inspect(db,'p',1000,['WAIT']) == []
+    assert w.inspect(db,'p',1000,['ASK lane 17 blocked']) == ['blocked:300']
     db.execute("insert into messages values('p','tool',990,'delegate_task')")
     assert w.inspect(db,'p',1000,['START 1']) == []
     assert w.inspect(db,'p',1700,['START 1']) == ['silent:10']

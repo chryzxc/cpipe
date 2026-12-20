@@ -25,6 +25,9 @@ def inspect(db, parent, now, snapshots):
             if now-(last or owner[0]) >= limit*60:
                 flags.append(f'silent:{limit}')
                 break
+    if completed and any(re.search(r'^ASK lane [0-9]+', text, re.M) for text in snapshots):
+        # One stable event per completion, even while a sibling is busy.
+        flags.append(f'blocked:{int(completed)}')
     for index, text in enumerate(snapshots):
         for lane, minutes in re.findall(r'^LONG lane=(\d+) elapsed=(\d+)m\+$', text, re.M):
             flags.append(f'long:{index}:{lane}:{minutes}')
@@ -59,7 +62,11 @@ def single(db, parent, run, now, verdict=None):
             continue
     idle = next((m for m in (40,20,10) if now-last >= m*60), 0)
     held = (run / 'hold.json').exists() or (verdict is not None and not verdict.startswith(('FIX:', 'WAIT:')))
-    alert = 'inspect' if idle and owner and owner[1] is None and not children and not held else None
+    try:
+        repeated = nudges >= 2 and (run / 'watch.txt').stat().st_mtime >= last
+    except OSError:
+        repeated = False
+    alert = 'inspect' if (idle or repeated) and owner and owner[1] is None and not children and not held else None
     return dict(owner=parent, children=children, gate=verdict.partition(':')[0] if verdict else 'UNKNOWN', idle=idle,
                 wake=wake[1].split() if wake else [], nudges=nudges, alert=alert)
 
@@ -93,4 +100,4 @@ if __name__ == '__main__':
     import os
     import json
     for row in registered(Path(os.environ.get('HERMES_HOME') or Path.home()/'.hermes')):
-        print(json.dumps(row,sort_keys=True))
+        print(json.dumps(dict(row, nudges=min(2, row.get('nudges', 0))),sort_keys=True))

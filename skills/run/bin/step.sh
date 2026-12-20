@@ -101,7 +101,17 @@ python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$cand
   refuse 2 "brief refused: $(cat "$candidate.why")"
 gap=${CPIPE_REVIEW_GAP:-}; unset CPIPE_REVIEW_GAP
 head=$(git -C "$w" rev-parse HEAD 2>/dev/null)
+snapshot() {
+  python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from cpipe import review_digest; print(review_digest(*sys.argv[2:]))' "$(dirname "$0")" "$w" "$head"
+}
+digest=
 if [ -n "$pending" ]; then
+  if [ -n "$head" ] && [ -z "$gap" ]; then
+    digest=$(snapshot) || exit 2
+    if [ -n "$digest" ]; then
+      printf '\nInclude the full tracked worktree patch against %s in this review.\ncpipe_review_patch: %s\n' "$head" "$digest" >>"$candidate" || exit 2
+    fi
+  fi
   printf '%s\n%s\n' "$head" "$gap" >"$pending" || exit 2
 fi
 mark=
@@ -112,6 +122,9 @@ if [ -n "$pending" ]; then exec 9>&-; fi
 HERMES_SERVICE_TIER=${tier:-$HERMES_SERVICE_TIER} CPIPE_RUN="$r" CPIPE_STEP="$role" perl "$(dirname "$0")/limit.pl" "$limit" hermes "$@" -Q \
   --query-file "$q" --in "$w" $run --max-turns "$turns" >"$log" 2>&1
 status=$?
+if [ -n "$digest" ] && [ "$digest" = "$(snapshot)" ]; then
+  printf '\ncpipe_review_patch: %s\n' "$digest" >>"$log" || exit 2
+fi
 printf 'cpipe_profile: %s\n' "$profile" >>"$log"
 printf 'cpipe_resume: %s\n' "$resume" >>"$log"
 [ -n "$gap" ] && printf 'cpipe_gap: %s\n' "$gap" >>"$log"

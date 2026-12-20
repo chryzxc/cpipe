@@ -1,5 +1,24 @@
 """Publication needs completed, independent receipts, not just launches."""
 import pytest
+import subprocess
+
+
+def test_reviewed_worktree_committed_without_edits(tmp_path):
+    tree, run = _reviewed_run(tmp_path, 0)
+    (tree / 'app.js').write_text('reviewed\n')
+    patch = subprocess.check_output(['git', 'diff', 'HEAD'], cwd=tree)
+    name = 'review-diff-1.txt'
+    (run / name).write_bytes(patch)
+    record(tree, run, 1, body=f'Delta is clean; no changes needed. The worktree diff matches `{name}`.\nsession_id: fixture\ncpipe_profile: sentry\ncpipe_resume: new\n')
+    (run / 'logs/query-review-1.md').write_text(f'The whole current uncommitted diff is {name}.')
+    _commit(tree, 'app.js', 'reviewed\n')
+    assert not facts.unreviewed(run, tree)
+    (tree / 'app.js').write_text('more')
+    assert facts.unreviewed(run, tree)
+    (tree / 'app.js').write_text('reviewed\n')
+    (run / name).write_bytes(patch + b'bad')
+    assert facts.unreviewed(run, tree)
+
 
 from test_facts import facts, _commit, _git, _reviewed_run
 

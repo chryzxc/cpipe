@@ -1829,6 +1829,59 @@ def _reviewed_head(run_dir, tree, role="review", *, receipts=None):
     return next((head for head, gap, outcome in reversed(receipts) if not gap and outcome == "done"), None)
 
 
+def review_digest(tree, base, *target):
+    """Binary-safe, tracked changes only. Never persist patch contents."""
+    try:
+        data = subprocess.check_output(["git", "-C", str(tree), "diff", "--binary", "--full-index",
+                                        "--no-textconv", "--no-ext-diff", "--ignore-submodules=none",
+                                        base, *target, "--"], stderr=subprocess.DEVNULL)
+        return hashlib.sha256(data).hexdigest() if data else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _committed_snapshot(run_dir, tree, role, base, receipts):
+    """Credit only the exact patch of a completed full round on the sole parent."""
+    if not receipts or receipts[-1] != (base, "", "done"):
+        return False
+    rounds = [n for _, _, kind, n in _launch_files(run_dir) if kind == role]
+    if len(rounds) != len(receipts):
+        return False
+    n = rounds[-1]
+    root = Path(run_dir)
+    query = root / "logs" / f"query-{role}-{n}.md"
+    log = root / "logs" / f"{role}-{n}.txt"
+    try:
+        if query.is_symlink() or log.is_symlink() or _git_out(tree, "show", "-s", "--format=%P", "HEAD") != base:
+            return False
+        text = log.read_text()
+        prompt = query.read_text()
+        if not text.rstrip().endswith(f"cpipe_head: {base}\nexit 0"):
+            return False
+        git = ["git", "-C", str(tree)]
+        if subprocess.check_output(git + ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]):
+            return False
+        diff = git + ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"]
+        marker = "cpipe_review_patch: "
+        if marker in prompt:
+            digest = review_digest(tree, base, "HEAD")
+            return bool(digest and prompt.rstrip().endswith(marker + digest)
+                        and text.rsplit("\ncpipe_profile: ", 1)[0].endswith("\n" + marker + digest))
+        # Earlier runs had no digest. Require an explicit, contemporaneous reviewer
+        # confirmation and the original complete text patch, not just a matching file name.
+        name = f"{role}-diff-{n}.txt"
+        saved = root / name
+        if (saved.is_symlink() or not saved.is_file() or saved.stat().st_ctime_ns > query.stat().st_mtime_ns
+                or f"whole current uncommitted diff is {name}" not in prompt
+                or f"worktree diff matches `{name}`" not in text or "no changes needed" not in text):
+            return False
+        patch = subprocess.check_output(diff + [base, "HEAD"])
+        return (patch.startswith(b"diff --git ") and b"Binary files " not in patch
+                and b"Subproject commit " not in patch and patch == saved.read_bytes())
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return False
+
+
 def unreviewed(run_dir, tree=None, role=None):
     """Publication checks both roles; a launch checks only its own freshness."""
     if role is None:
@@ -1847,6 +1900,8 @@ def unreviewed(run_dir, tree=None, role=None):
     changed = _git_out(tree, "diff", "--name-only", reviewed, "HEAD").splitlines()
     dirty = _git_out(tree, "diff", "--name-only", "HEAD").splitlines()
     files = sorted({f for f in changed + dirty if f and not UNREVIEWED_EXEMPT.search(f)})
+    if changed and not dirty and _committed_snapshot(run_dir, tree, role, reviewed, receipts):
+        files = []
     if not files:
         latest = {gap: status for _, gap, status in receipts}
         files = [f"incomplete {role}: {gap or 'revision review'}" for gap, status in latest.items() if status != "done"]

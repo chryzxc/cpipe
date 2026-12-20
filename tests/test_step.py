@@ -185,6 +185,7 @@ def test_zero_padded_round_is_rejected_before_launch(tmp_path):
 
 @pytest.mark.parametrize('gap', ['', 'check storage'])
 def test_identical_review_launches_are_serialized(tmp_path, gap):
+    from test_facts import facts, _commit
     from test_facts import _reviewed_run
     tree, run = _reviewed_run(tmp_path, 0)
     binary = tmp_path / 'hermes'
@@ -192,6 +193,7 @@ def test_identical_review_launches_are_serialized(tmp_path, gap):
     binary.chmod(0o755)
     env = dict(os.environ, PATH=f'{tmp_path}{os.pathsep}{os.environ["PATH"]}',
                HERMES_HOME=str(tmp_path), CPIPE_REVIEW_GAP=gap)
+    (tree / 'app.js').write_text('delta')
     jobs = []
     for n in ('1', '2'):
         (run / f'brief-review-{n}.md').write_text('Review storage')
@@ -202,3 +204,7 @@ def test_identical_review_launches_are_serialized(tmp_path, gap):
     assert sorted(job.returncode for job in jobs) == [0, 3], output
     assert (tmp_path / 'starts').read_text().splitlines() == ['started']
     assert len(list((run / 'logs').glob('query-review-*.md'))) == 1
+    _commit(tree, 'app.js', 'delta')
+    assert bool(facts.unreviewed(run, tree)) == bool(gap)
+    _commit(tree, 'app.js', 'not reviewed')
+    assert facts.unreviewed(run, tree)
