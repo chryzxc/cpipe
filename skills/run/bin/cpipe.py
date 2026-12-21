@@ -2426,7 +2426,7 @@ _LAYERS = {"client": re.compile(r"^(client|frontend|web|ui|app|mobile)/", re.I),
 
 def _measured(worktree, base):
     """{signal: evidence} the actual diff establishes against <base>."""
-    out = subprocess.run(["git", "-C", str(worktree), "diff", "--numstat", f"{base}...HEAD"],
+    out = subprocess.run(["git", "-C", str(worktree), "diff", "--numstat", "--merge-base", base],
                          capture_output=True, text=True)
     if out.returncode:
         raise SystemExit(f"route: cannot diff {worktree} against {base}: {out.stderr.strip()}")
@@ -2485,7 +2485,7 @@ def route(run_dir, inspect=False, given=(), diff=None):
         note = " (kept)"
     reason = (f"{signal}: {evidence}" if signal else
               ("no edit: " if tier == "inspect" else "no big signal: ") + (
-                  ("measured " + diff[1] + "...HEAD, within ~8 files and ~300 lines") if diff else "from the trace"))
+                  (f"measured worktree from merge base with {diff[1]}, within ~8 files and ~300 lines") if diff else "from the trace"))
     line = f"Route: {tier} · {reason}"
     _write_route(run, line)
     with open(run / "run.md", "a") as log:

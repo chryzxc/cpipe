@@ -30,6 +30,8 @@ ${history}
 
 ## How to work
 
+Compare elapsed time and worker durations with the last change in evidence. Prefer a specific correction
+in the existing builder session over a new plan. Never rerun unchanged work just because it was slow.
 Read the evidence before you form a view. Look for the cause, not the symptom: a check that never wrote a result,
 a timeout that is really a hang, a failure that also happens on the base, a test environment the builder cannot
 see, a builder going in circles on the wrong fix, a reviewer repeating a finding the builder misread. Reproduce

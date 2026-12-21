@@ -7,13 +7,12 @@ independent evidence or a stricter check wins. A configured roster alone is not 
 
 ## A small record, kept from start to finish
 
-Decide the route with `route <run dir> --inspect` or `route <run dir>` (`SKILL.md`, Route); it writes the
+Reuse the bootstrap route and trace without repeating them. The route command wrote the
 `Route:` line under `## Execution mode` in `now.md` and logs it in `run.md`; preserve board fields. Use the same private run record as full delivery:
 `now.md`, `run.md`, and the tracked acceptance items, with no artifact in the repository's tracked files.
 Register with `active`, then capture `cost --start`. Reopen a frozen window only for a new follow-up, not a
 resume. Keep the user's words verbatim; track each instruction and outcome. Keep the current step and next
-action in `now.md`. No user-facing announcement for skipped orchestration; one meaningful progress line
-when work starts, changes phase or waits. Use `lifecycle.md` only for actual waits, steering or a turn limit.
+action in `now.md`. Keep progress private. Use `lifecycle.md` only for actual waits, steering or a turn limit.
 Every tool call resends the whole chat, so write the record in as few calls as it allows: one shell call can
 create the folder, `now.md` and `spec.md`, run every `track add`, register and start `cost`; batch independent
 reads and checks the same way.
@@ -34,37 +33,29 @@ reads and checks the same way.
 
 ## Bounded edit
 
-1. Confirm the exact repository, clean delivery worktree, base and intended target before editing. Use the
-   project's worktree convention and reuse an eligible worktree. Create a worktree if the current checkout
-   isn't suitable; never touch unrelated changes. When necessary, read only Repository/base and Worktree in
-   `steps/setup.md`. Don't sweep old worktrees, spin up a second install, or start a full baseline build by default.
-2. Trace the actual owner, affected callers and preservation case through the code index (`SKILL.md`, Route:
-   `bin/index.sh` on the worktree, then `codegraph` queries). Record the scope, unchanged behavior, and
-   acceptance examples in a short `spec.md`; trace applicable R/C/D/L rows to the checklist. Escalate only on
-   a big signal in `SKILL.md`, observed in the trace or in `git diff --stat` against the base after the first
-   edit and before each commit. An auth, permission or data change stays here with an allowed and a
-   denied example, each proved; a shared function stays here once every caller is traced and none relies on
-   what changes; a UI change stays here with a rendered check.
-3. This chat is the one owner for explore, plan, edit, focused QA and cleanup, as an ordinary prompt would do
-   it: no specialist session, sub-agent or role card unless the user asked for one. Read only what the change
-   touches. Start with
-   the failing example for changed behavior and prove the same example passes. On a visual change, render the
-   real component at relevant desktop and mobile sizes and exercise adjacent/interactive states; capture any
-   requested evidence. If not verified, keep it explicit; never substitute a build for a rendered check.
-4. The coordinator checks the actual diff against the route and the spec, runs the focused checks on the final
-   tree and saves real runner records (`facts.md`, `steps/verify.md` only for the relevant comparison procedure).
-   Establish a focused base comparison when needed, on the base before editing or an isolated base worktree;
-   never invent it. Required project checks, verification and any requested durable local save still apply. If a
-   required check or independent role needs more work, keep the evidence and escalate; do not call it advisory.
-5. Use the same gate, scoped commit rules, and required publication receipts as full delivery. Load
-   `steps/publish.md` only for the actual action, ready and merge included; never infer permission to push or
-   open a PR. Load full delivery only for a release. Freeze usage after the final evidence (`cost --final`). Fill the compact `report`
-   skeleton: the outcome, runnable evidence where useful, unresolved risks or exceptions, the receipt and the
-   exact revision. Verify via `report --check`; if tracked, reconcile the exact card via `kanban.md`.
+**One pass, one owner in this chat.** Do not start a supervisor, dispatch specialists, or split the work
+into planning, build, QA and review sessions. Use the verified trace in `spec.md` as the plan: add the
+preservation case and acceptance checks there, linked to the tracker. Confirm a clean worktree on the intended
+base; reuse it or follow the project's worktree convention. Recheck the trace only if the revision differs.
+
+Use the existing checkpoints (trace, edit, checks) to compare elapsed time with the work left. On a stall
+or repeated error, inspect the last useful output, isolate the cause and change strategy in this session.
+Reuse valid results, never retry unchanged work or interrupt a healthy check merely for being slow.
+
+Reproduce the failure, fix the owner and prove the same example passes. Check affected callers. Prove both
+allowed and denied cases for permission or data changes. For visual changes render the actual component at
+desktop and mobile sizes and exercise relevant states. A build is not rendered proof. Check scope after the
+first edit (below). Inspect the diff and run focused and required checks on the final tree, batching independent
+checks. Save runner records and real base comparisons where needed. Reuse valid results on the same tree;
+never replace required independent evidence with self-review.
+
+Use `gate` and the same scoped commit and publication receipts as full delivery (`steps/publish.md` only for
+those actions). Never infer permission to publish. Freeze usage with `cost --final`, fill the compact `report`
+with outcome, revision, evidence, receipt and gaps, then run `report --check` and reconcile any tracking card.
 
 ## Escalate without restarting
 
-Before any commit or push run `route <run dir> --diff <worktree> <base>`. If it prints `ESCALATE:`, or new
+Stage only intended new files so the worktree diff includes them. After the first edit and before committing or pushing run `route <run dir> --diff <worktree> <base>`. If it prints `ESCALATE:`, or new
 instructions or repository rules add a big signal (`route <run dir> --signal <name>=<evidence>`), load
 `delivery.md`. Keep the delivery ID, worktree where appropriate, and
 tracking card. Carry forward still-valid evidence naming its exact revision/scope and recheck affected areas.

@@ -294,7 +294,8 @@ class Run:
         r["coord_streak"] = r.get("coord_streak", 0) + 1
         history = "\n".join(f"- {c['status']}: {c['diagnosis'][:600]}" for c in r.get("coord_log", [])) or "None."
         self.event("coordinate", problem=problem[:500], streak=r["coord_streak"])
-        self.launch("coordinate", fresh=True, extra={"reason": problem, "history": history})
+        elapsed = now() - r.get("times", {}).get("start", now())
+        self.launch("coordinate", fresh=True, extra={"reason": f"{problem} (elapsed: {elapsed:.0f}s)", "history": history})
         r["procs"]["coordinate"]["problem"] = problem
 
     def progress(self, *stages):
@@ -876,7 +877,8 @@ class Run:
                 continue
             del r["procs"][name]
             code = exit_code(rec["log"], baseline=name == "baseline")
-            self.event("exited", name=name, code=code, killed=bool(rec.get("killed")))
+            self.event("exited", name=name, code=code, killed=bool(rec.get("killed")),
+                       seconds=round(now() - rec.get("began", now()), 1))
             if rec.get("killed"):
                 self.save()
                 continue
@@ -910,7 +912,9 @@ class Run:
             r["build_misses"] = r.get("build_misses", 0) + 1
             miss = r["build_misses"]
             self.event("build_no_result", why=why, code=code, miss=miss)
-            if miss == 1 and sid:  # same warm session, told only to finish
+            if code == 124:
+                self.stuck("build", f"Builder timed out without a valid result. Diagnose the delay before resuming: {rec['log']}")
+            elif miss == 1 and sid:  # same warm session, told only to finish
                 self.launch("build", query=f"Your session ended (exit {code}) without a valid result: {why}. "
                             f"Finish the round and write {self.dir}/out/build-{r['rounds']['build'] + 1}.json now "
                             "with the schema from your brief, then stop.")
@@ -923,6 +927,7 @@ class Run:
                 self.stuck("build", f"The builder ended {miss} times without a valid result ({why}). See {rec['log']}.")
             return
         r["build_misses"] = 0
+        previous = r.get("build_result") or {}
         r["build_result"] = {**res, "round": rec["round"]}
         st = res["status"]
         if st == "green":
@@ -949,9 +954,14 @@ class Run:
             self.mark("first_green")
         elif st == "red":
             r["red_rounds"] = r.get("red_rounds", 0) + 1
-            if r["red_rounds"] >= 3:
+            rounds = r["red_rounds"]
+            repeated = rounds > 1 and res.get("summary") == previous.get("summary")
+            seconds = now() - rec.get("began", now())
+            limit = r.get("limits", {}).get("build", LIMITS["build"])
+            if repeated or rounds >= 3 or seconds >= limit / 2:
                 r["red_rounds"] = 0
-                self.stuck("build", f"The builder could not reach green in 3 rounds. Its last summary:\n{res.get('summary', '')}")
+                self.stuck("build", f"Still red after {rounds} attempt(s); last took {seconds:.0f}s. "
+                           f"Repeated error: {repeated}. Last summary:\n{res.get('summary', '')}")
             else:
                 r.setdefault("feedback", []).append("Supervisor: continue to green; your last summary: "
                                                     + res.get("summary", ""))

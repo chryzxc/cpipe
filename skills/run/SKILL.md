@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.2.0
+version: 5.3.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -26,6 +26,11 @@ their settings. Use the project's own rules and checks. Load references only whe
 - Run required additional independent review and security rounds automatically, including stale cap holds.
   Never ask for a round grant. For uncovered checks on the same revision use `CPIPE_REVIEW_GAP` (steps/review.md).
   Keep all real approvals and refusals intact. Never repeat covered work or treat a launch as a pass.
+- **Auto mode: final output only.** Before editing or starting workers, settle the approach, scope, acceptance, target,
+  checks and publication authority. Resolve questions from evidence and safe defaults first. Batch genuinely
+  consequential unresolved decisions in one question up front. Plan internally; do not seek plan approval.
+  Then work through the result silently, overriding progress notices in references. Only a real external
+  blocker or mandatory approval interrupts delivery. Never infer authority from a request for silence.
 - The original task stays active until verified, genuinely blocked, or cancelled. Act through ordinary setup,
   checks, repairs and handoffs; don't ask for a plan approval or a message to continue. Ask only consequential,
   unresolved specification questions (`spec.md`), or for an action/approval only the user can provide.
@@ -40,29 +45,20 @@ their settings. Use the project's own rules and checks. Load references only whe
   independently allowed work. Never test against production systems or real customer data.
 - Use real evidence on the relevant revision, not a role's claim. On your own initiative, never skip, disable or
   weaken a required check (the user's word overrides this, above); never claim an unverified result passed, or substitute self-review for required independent review.
-  Two stages, in order. First the whole local pipeline (build, verify, review, security when triggered, the full
-  suite) on one head; hosted CI is never local proof and is not read before then. Then, once that head is on a PR,
-  the CI stage: `hosted` judges it against the base branch; a `NEW` failure goes back to the builder and the whole
-  local pipeline runs again before CI is read again. Report verified out-of-scope baseline failures once;
+  Two stages, in order. First the local checks for the selected route on one head (focused proof for bounded;
+  build, verify, review, applicable security and full suite for full; all required checks for both); hosted CI is never local proof and is not read before then. Then, once that head is on a PR,
+  the CI stage: `hosted` judges it against the base branch; a `NEW` failure goes back to the owner and the
+  applicable local checks run again before CI is read again. Report verified out-of-scope baseline failures once;
   continue unrelated work and normal delivery without overriding repository rules (`steps/publish.md`).
 
 ## Route from the request and the actual scope
 
 Size the task from the code, never from a keyword or the user's adjective. Verify the repository, target and
 controlling rules, then trace once: find the code that owns the behavior, its callers and the change it needs
-(a few searches and reads, the same ones the work itself needs, so nothing is read twice). **Trace through the
-code index, never by walking the tree.** First run `sh <skill dir>/bin/index.sh <checkout>` (the checkout you
-trace in, and again on the run's worktree once it exists): it installs and sets up the index when missing,
-never stops the run, and prints one `index:` line, which goes first under `## Trace`. Query it
-(`codegraph explore "<behavior>"`, `callers`, `impact <symbol>`, each with `-p <checkout>`) and read only the
-lines it names; only when the line says `none` do searches stand in. Also reuse what is already known, in the
-same batch: earlier runs' traces (`grep -A8 '^## Trace' <git common dir>/worktrees/*/cpipe/spec.md`) and one
-`session_search` for the repository and area (past root causes, decisions, the user's corrections). Put what
-still holds under `## Trace` with its source, so the roles get it too, and confirm it against today's code
-before relying on it. On a full route, then run `context <run dir> <worktree> <the trace's files and symbols>`:
-it writes the run's shared code map (`context.md`, symbols and line numbers from the index), every brief names
-it, and `step.sh` starts no specialist without it. Rerun it with `--base <base>` before review so the changed
-files are mapped. The task is **big** when any of these is observed:
+(a few searches and reads, the same ones the work itself needs, so nothing is read twice). Use an existing index or targeted searches and reads. Check prior runs and session
+history when the task depends on earlier decisions or the trace leaves a gap. Verify against the target revision.
+Do not install an index, start a worker, or prepare a full baseline just to size a task. A fix restoring an
+existing contract in one handler is not a contract change. The task is **big** when any of these is observed:
 
 - several independent issues or outcomes, each needing its own proof;
 - a requirement the request, code and product leave open, which changes what gets built;
@@ -77,19 +73,27 @@ files are mapped. The task is **big** when any of these is observed:
 |---|---|
 | An explanation, lookup or factual inspection; no edit, external write, or independent gate | `lightweight.md` → Inspect |
 | A code change with none of the big signals: a bug fix or contained feature, auth, permission, data or UI included | `lightweight.md` → Bounded edit |
-| Any big signal | `delivery.md` → Full delivery (plan, build, QA, review and the other applicable roles) |
+| Any big signal | Initial Auto mode → `supervised.md`; explicit in-chat modes or mid-edit escalation → `delivery.md` |
+
+**Auto mode** (default `/cpipe <task>`): use a private run directory for `route` (create it first). On an
+initial full verdict follow `supervised.md` instead of the printed classic next read. Pass the verified trace
+in task notes, not as user instructions. Do not register an in-chat run as well. Otherwise continue directly
+in `lightweight.md` with the same record. If the scope grows after edits, keep the worktree and escalate in
+chat, never launch a second owner. Only classic full delivery needs the shared code map: run
+`sh <skill dir>/bin/index.sh <worktree>` and record its index line under `## Trace`, then
+`context <run dir> <worktree> <trace files and symbols>` before specialists; refresh with `--base <base>` before review.
 
 Apply stricter user or project requirements. Bounded work is done in this chat the way an ordinary prompt
 would, without specialist sessions, so it costs about what that prompt costs. A configured roster, an auth or
-data touch, a ready or merge request, or the word "security" is not by itself a big signal. Tell the user the
-size in one line from what `route` prints. **The route is decided by `cpipe.py route`, never typed:** the policy
+data touch, a ready or merge request, or the word "security" is not by itself a big signal. Record the
+size privately from `route`. **The route is decided by `cpipe.py route`, never typed:** the policy
 (tiers and signals) lives in one table there, so every run routes the same way. After the trace run `route <run
 dir>` (bounded), `route <run dir> --inspect`, or `route <run dir> --signal <name>=<what you observed>` for each
 judged big signal (`route --help` lists them; an unknown or bare one is refused). It writes the `Route:` line to
 `now.md`, logs the decision in `run.md` and prints the next read. Without a big signal `step.sh` starts no
 specialist session. Save the trace (owner, callers, the change, the signal) under `## Trace` in
 `spec.md`: either route starts from it and nobody explores that ground again. When unsure, start bounded: the
-same signals are rechecked against the actual diff with `route <run dir> --diff <worktree> <base>` after the
+same signals are rechecked against the actual diff (stage intended new files first) with `route <run dir> --diff <worktree> <base>` after the
 first edit and before any commit or push; an `ESCALATE:` line moves the run up without restarting it. A route
 never steps down once a specialist session ran. A
 Kanban tracking card is not a reason to add specialists: load `kanban.md`,

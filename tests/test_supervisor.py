@@ -48,6 +48,9 @@ if role == 'coordinate':
     out.write_text(json.dumps(d))
     sys.exit(0)
 if role == 'build':
+    if n <= plan.get('repeat_red', 0):
+        out.write_text(json.dumps({'status': 'red', 'summary': 'same unresolved setup error'}))
+        sys.exit(0)
     checks = Path(re.search(r'If `(\S+checks\.json)` does not exist', brief).group(1)) if 'does not exist' in brief \
         else Path(os.environ['CPIPE_RUN']) / 'checks.json'
     if not checks.exists():
@@ -883,6 +886,35 @@ def test_the_coordinator_shows_failures_are_the_bases_and_the_run_finishes(world
     assert not [n for n in _lines(world[1] / 'notify.jsonl') if n['kind'] == 'ask']  # Christian was never asked
     brief = (run / 'briefs' / 'coordinate-1.md').read_text()
     assert 'cannot tell' in brief and str(run / 'logs') in brief
+
+
+@pytest.mark.parametrize('seconds,code,diagnose', [(4, 0, False), (5, 0, True), (10, 124, True)])
+def test_builder_time_budget_guides_recovery(tmp_path, monkeypatch, seconds, code, diagnose):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    run = sup.Run.__new__(sup.Run)
+    run.r = {'limits': {'build': 10}}
+    log, out = tmp_path / 'log', tmp_path / 'out'
+    log.write_text('session_id: warm-session\n')
+    if not code:
+        out.write_text(json.dumps({'status': 'red', 'summary': 'setup failed'}))
+    decisions = []
+    run.event = lambda *args, **kwargs: None
+    run.stuck = lambda stage, reason: decisions.append(stage)
+    run.done_build({'role': 'build', 'round': 1, 'began': sup.now() - seconds, 'log': str(log), 'out': str(out)}, code)
+    assert decisions == (['build'] if diagnose else [])
+    assert run.r['sessions']['build'] == 'warm-session'
+
+
+def test_repeated_failure_gets_diagnosed_before_another_warm_retry(world):
+    run = _start(world, {'repeat_red': 2, 'coordinate': [
+        {'status': 'builder', 'diagnosis': 'wrong working directory', 'builder_note': 'use the worktree'}]})
+    _finish(world, run)
+    calls = _lines(world[1] / 'calls.jsonl')
+    assert [c['role'] for c in calls[:4]] == ['build', 'build', 'coordinate', 'build']
+    assert calls[3]['resume'] and 'wrong working directory' in (run / 'briefs/build-3.md').read_text()
+    assert 'elapsed' in (run / 'briefs/coordinate-1.md').read_text()
+    assert [n['kind'] for n in _lines(world[1] / 'notify.jsonl')] == ['report']
 
 
 def test_the_coordinator_repairs_the_check_setup_and_reruns_it(world):

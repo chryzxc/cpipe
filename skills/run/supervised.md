@@ -1,4 +1,4 @@
-# cpipe: supervised run (default)
+# cpipe: supervised run (initial full route)
 
 The chat sets the run up and hands it to a supervisor that runs outside the gateway. The supervisor pushes and
 opens a PR only as Christian's instruction for this run says, resumes one warm builder session for every round, starts the
@@ -13,7 +13,8 @@ Do only the steps below in this turn; do not load delivery.md or the step files.
    worktree). Fetch the base first. A task on an existing PR or branch continues that branch (pass `--pr <n>`).
 2. Write the task to `<run dir>/task.md` before starting: Christian's words verbatim first (his task, not the
    cpipe command prompt that came before it), then (under
-   "## Notes") only facts he gave in this chat that the task needs (issue text, links, decisions). The run dir is
+   "## Notes") the settled decisions, acceptance checks, and verified trace with its revision. Clearly label
+   observations separately from user instructions. The run dir is
    `$(git -C <worktree> rev-parse --path-format=absolute --git-common-dir)/worktrees/<worktree name>/cpipe5`
    (create it).
 3. Ready the worktree's dependencies when the lockfile's install is missing (`worktree-gateway` covers env files
@@ -40,8 +41,7 @@ python3 <skill dir>/bin/supervisor.py start <run dir> --worktree <worktree> --ba
   environment). It prints the supervisor's mode (launchd, systemd or setsid). Check it with
   `supervisor.py status <run dir>` a few seconds later: the supervisor is `alive` and the builder is running.
 
-Reply to Christian in three lines: the branch and worktree, what will be pushed or opened as he asked, and
-that he will hear back here when it needs him or is done. Then end the turn. Do not wait, poll or sleep.
+End the turn silently after verifying startup. The supervisor owns the final notification. Do not wait, poll or sleep.
 
 ## 3. Later turns
 

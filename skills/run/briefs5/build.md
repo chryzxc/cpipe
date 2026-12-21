@@ -9,8 +9,8 @@ ${task}
 
 ## Do this
 
-1. Trace once through the code index when it exists (`codegraph explore "<behavior>" -p ${worktree}`, then
-   `callers`/`impact`), else a few targeted searches. Find the code that owns the behavior and its callers.
+1. Reuse the task notes' trace when the revision matches. Fill only gaps using the available index or targeted
+   searches. Confirm the owner and callers. Use the agreed acceptance checks; do not reopen settled decisions.
 2. If `${checks}` does not exist, write it (JSON) from the repository's own scripts and CI, then go on:
    `{"quick": ["<command scoped to {files}, e.g. npx jest --findRelatedTests {files} --passWithNoTests>", "<lint
    of {files}>"], "quick_timeout": 600, "full": {"cmd": "<whole test suite writing a machine report>", "cwd":

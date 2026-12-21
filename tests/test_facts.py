@@ -1862,6 +1862,17 @@ def test_route_decides_from_one_policy_and_logs_the_decision(tmp_path):
     assert facts.cap(run, "plan").startswith("CONTEXT:")
 
 
+def test_route_escalates_before_the_first_commit(tmp_path):
+    repo = _repo(tmp_path, {"server/a.js": 1})
+    run = tmp_path / "run"
+    run.mkdir()
+    assert facts.route(run).startswith("Route: bounded")
+    (repo / "server/a.js").write_text("line\n" * 310)
+    assert facts.route(run, diff=(repo, "HEAD")).startswith("ESCALATE: Route: full · large-diff")
+    subprocess.run(["git", "-C", str(repo), "add", "server/a.js"], check=True)
+    assert facts.route(run, diff=(repo, "HEAD")).startswith("Route: full · large-diff")
+
+
 def test_route_measures_the_diff_and_never_steps_down_after_specialists(tmp_path):
     small = _repo(tmp_path, {"server/routes/a.js": 20, "server/tests/a.test.js": 200})
     run = tmp_path / "run"

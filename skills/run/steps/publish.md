@@ -42,10 +42,10 @@ Before ready, merge or final report, from the delivery worktree run:
 Put the public QA summary, including unverified behavior, verbatim in the final body and read it back after publication. If including images, pass the actual upload result (`images: [{file, markdown}], missing: []`) covering the images you publish. If screenshots are required, always pass `--require-screenshots`; a failed or missing required upload is a blocker, not something to omit silently. Recheck each PR after new QA or a push, even if it was opened earlier.
 
 **The CI stage comes after local work.** Hosted CI is not local verification: never read it while building,
-verifying or reviewing, and never count it as proof of a local check. When the whole local pipeline has passed on
+verifying or reviewing, and never count it as proof of a local check. When the selected route’s local checks have passed on
 one head and that head is on the PR, check its CI as the next stage with `hosted <run dir> <pr>` (below). A `NEW`
-failure goes back to the builder; the fix then runs the whole local pipeline again (verify, review, security when
-triggered, the full suite) before CI is read again. Report the CI stage on its own line, never inside local proof;
+failure goes back to the owner; repeat the route’s local checks (focused for bounded; verify, review, security when
+triggered and the full suite for full delivery; all mandatory checks for either) before CI is read again. Report the CI stage on its own line, never inside local proof;
 never change unrelated jobs or count a skipped check as proof. Required remote checks are enforced by the hosting
 service, not inferred from its status rollup.
 

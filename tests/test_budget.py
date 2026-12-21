@@ -102,8 +102,10 @@ def test_continue_reuses_the_loaded_skill():
     assert cpipe._start(ctx, "continue merge it").startswith("**cpipe** · resuming")
     assert ctx.text.startswith("Continue the cpipe run") and f"has its version {cpipe._version()}" in ctx.text
     assert cpipe.SCOPE in ctx.text  # the user's answer to "may I go beyond the named fix?" travels with the run
-    cpipe._start(ctx, "fix the date filter")  # the default: the chat only starts a detached supervisor
-    assert ctx.text.startswith("Start this cpipe task as a supervised run") and cpipe.SCOPE in ctx.text
+    reply = cpipe._start(ctx, "fix the date filter")
+    assert ctx.text.startswith(cpipe.MARKS[0]) and cpipe.SCOPE in ctx.text
+    assert "route first" in ctx.text and "supervised.md" in ctx.text and reply == ""
+    assert ctx.text.endswith("fix the date filter")
     cpipe._start(ctx, "--classic fix the date filter")
     assert ctx.text.startswith("Load the skill cpipe:run") and cpipe.SCOPE in ctx.text
     assert "Lanes" in cpipe._start(ctx, "--parallel fix #1 and #2") and ctx.text.endswith("--parallel fix #1 and #2")
@@ -128,7 +130,7 @@ def test_a_dash_typed_for_two_hyphens_is_still_the_flag():
     assert "restarting from **build**" in cpipe._start(ctx, "—restart build")
     assert ctx.text.startswith("Continue the cpipe run") and ctx.text.endswith("--restart build")
     assert "Lanes" in cpipe._start(ctx, "–parallel fix #1 and #2")
-    assert cpipe._start(ctx, "fix the A—B toggle").startswith("**cpipe** · fix the A—B toggle")
+    assert cpipe._start(ctx, "fix the A—B toggle") == "" and ctx.text.endswith("fix the A—B toggle")
 
 
 def test_rules_are_pinned_only_for_a_running_session(tmp_path, monkeypatch):

@@ -56,12 +56,15 @@ missing, it works around the obstacle, records what it could not verify, and kee
 
 ## Highlights
 
-- **Unattended, end to end.** The task is the last message you send. No plan approval, no stops to ask: open
-  questions are decided and listed with their reasons in the report.
-- **Supervised by default.** `/cpipe <task>` sets the run up in the chat and hands it to a supervisor that runs
+- **Unattended, end to end.** The task is the last message you send. No plan approval. Open
+  questions that change the outcome are batched before work starts. Otherwise the default command reports only the result or a genuine blocker.
+- **Scope first.** `/cpipe <task>` traces the owner and callers. A contained fix stays in chat for one pass:
+  reproduce, edit, verify and report. Required checks still apply. Larger tasks go to a supervisor that runs
   outside the gateway (launchd on macOS, systemd on Linux). It drives build, review, security and the full suite
   to the end, survives gateway restarts and reboots, and writes back to the chat only when it needs you or is done.
-- **A coordinator for stuck runs.** When the fixed rules run out (a check that keeps vanishing, no green after three
+- **A coordinator for stuck runs.** The supervisor records elapsed time and asks for diagnosis on a repeated
+  build failure, a timeout without a result or a failed round using half its time allowance, before another
+  blind retry. Corrections go back to the same builder session when available. When the fixed rules run out (a check that keeps vanishing, no green after three
   rounds, a suite cut off before it compares, head and base that cannot be compared, the review cap, repeated CI
   failures), a coordinator agent reads the whole run, reproduces what it needs and decides: fix the check setup
   and rerun, give the builder the real cause, show the failures are the base's, re-plan, or ask you one question
@@ -172,7 +175,7 @@ In any Hermes chat, inside or near the repository:
 
 | Command | Does |
 |---|---|
-| `/cpipe <task>` | Delivers the task as a supervised run that survives gateway restarts and reports back in the same chat |
+| `/cpipe <task>` | One pass in chat for contained fixes; supervised delivery for larger tasks |
 | `/cpipe merge\|push\|ready\|reopen\|skip <gate>\|pause\|resume\|stop\|status\|note <text>` | Your order to this chat's supervised run, carried out at once without a model |
 | `/cpipe --classic <task>` | The previous engine, run turn by turn in the chat |
 | `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to eight at once, each reporting back here |
@@ -556,7 +559,7 @@ remaining is sorted like a finding before it becomes another round.
 
 ### Supervised runs
 
-The default engine. The chat only prepares the worktree and writes your task verbatim to the run's `task.md`,
+For an initial full route, the chat prepares the worktree and writes your task verbatim to the run's `task.md`,
 then starts `bin/supervisor.py`, which a service manager keeps alive (launchd, systemd, or `setsid` where neither
 exists). From there the supervisor runs the delivery on its own:
 
@@ -1017,7 +1020,7 @@ cpipe/
 ├── AGENTS.md             rules for changing cpipe
 └── skills/run/
     ├── SKILL.md          small entry point, authority, scope-based routing
-    ├── supervised.md     the default: set up and start a supervised run, then relay its orders and reports
+    ├── supervised.md     full route: set up and start a supervised run, then relay its orders and reports
     ├── briefs5/          briefs for a supervised run's builder, reviewers, planner and coordinator
     ├── bin/supervisor.py the detached supervisor: rounds, gates, base comparison, CI stage, coordinator, orders
     ├── bin/notify.py     reaches the chat from the supervisor through Hermes' notification path
