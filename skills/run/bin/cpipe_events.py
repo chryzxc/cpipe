@@ -174,7 +174,9 @@ def recovery_signal(batches):
     for i, batch in enumerate(batches):
         if not batch.is_dir() or batch.is_symlink() or (batch/'hold.json').exists():
             return ''
-        text = cpipe.lanes(batch, record=False, compact=True)
+        taken = {}
+        text = cpipe.lanes(batch, record=False, compact=True, taken=taken)
+        selected.extend(f'{i}:TAKEN:{name}:{key}' for name, key in taken.items() if name.isdecimal())
         actions = re.findall(r'^(START|RESUME) (\d+)$', text, re.M)
         slots = len(actions)
         alternatives = re.findall(r'^ALTERNATIVES ([0-9 ]+)$', text, re.M)
@@ -209,8 +211,12 @@ def cycle(db, q, owner, start, now, held, dispatch, recovery=''):
         if reason != ("ws_orphan_reap",):
             return "held"
     scan(db, q, owner, start)
-    signal = recovery if row[0] is not None else ''
-    if not signal and not pending(q, owner):
+    # A review is not a dispatch slot. Live supervisors may review stale ownership,
+    # but only an orphan can request reconciliation of START/RESUME actions.
+    entries = recovery.split(',')
+    reviews = [item for item in entries if re.fullmatch(r'\d+:TAKEN:\d+:[0-9a-f]{20}', item)]
+    signal = ','.join(item for item in entries if item not in reviews) if row[0] is not None else ''
+    if not signal and not reviews and not pending(q, owner):
         return "quiet"
     with q:
         q.execute("begin immediate")
@@ -223,15 +229,24 @@ def cycle(db, q, owner, start, now, held, dispatch, recovery=''):
             return "held"
         mid = due(q, owner, now)
         if not mid:
+            orphan = False
             if signal:
                 q.execute('create table if not exists handoffs(owner text primary key, ended real, signal text)')
                 previous = q.execute('select ended, signal from handoffs where owner=?', (owner,)).fetchone()
-                if previous != (row[0], signal):
-                    if not dispatch(owner, {0: 'orphan-reconcile'}):
-                        return 'deferred'
-                    q.execute('insert or replace into handoffs values(?,?,?)', (owner, row[0], signal))
-                    return 'requested'
-            return "waiting"
+                orphan = previous != (row[0], signal)
+            if reviews:
+                q.execute('create table if not exists owner_reviews(owner text, receipt text, primary key(owner, receipt))')
+                reviews = [key for key in reviews if not q.execute(
+                    'select 1 from owner_reviews where owner=? and receipt=?', (owner, key)).fetchone()]
+            if not orphan and not reviews:
+                return 'waiting'
+            if not dispatch(owner, {0: 'orphan-reconcile' if orphan else 'taken-owner-review'}):
+                return 'deferred'
+            if orphan:
+                q.execute('insert or replace into handoffs values(?,?,?)', (owner, row[0], signal))
+            if reviews:
+                q.executemany('insert into owner_reviews values(?,?)', [(owner, key) for key in reviews])
+            return 'requested'
         plan = triage(db, q, owner)
         if "hold" in plan.values():  # Queues created before holds had a separate kind.
             return "held"
@@ -420,8 +435,8 @@ def main():
         signal = ''
         if not held and time.monotonic() >= next_probe:
             next_probe = time.monotonic() + 60
-            if db.execute("select 1 from sessions where id=? and ended_at is not null and "
-                          "end_reason='ws_orphan_reap'", (args.owner,)).fetchone():
+            if db.execute("select 1 from sessions where id=? and (ended_at is null or "
+                          "end_reason='ws_orphan_reap')", (args.owner,)).fetchone():
                 try:
                     signal = recovery_signal(args.run)
                 except (ValueError, OSError, sqlite3.Error) as exc:

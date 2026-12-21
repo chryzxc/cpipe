@@ -577,6 +577,7 @@ def track(run_dir, action, args):
         else:
             item.setdefault('misses', {})[key] = value
             item.update(status='open', evidence='')
+            item.pop('evidence_at', None)
         result = f'{ident}: {action} recorded'
     elif action == "set":
         after = None
@@ -607,6 +608,11 @@ def track(run_dir, action, args):
             raise SystemExit(f"no item {ident}")
         if status == "skip" and _fold(match[0]["text"]) in map(_fold, _told(run_dir)):
             raise SystemExit(NOT_SKIP_TOLD.format(ident))
+        if evidence != match[0].get('evidence', '').strip():
+            if status in ('implemented', 'done'):
+                match[0]['evidence_at'] = time.time()
+            else:
+                match[0].pop('evidence_at', None)
         match[0].update(status=status, evidence=evidence)
         if after:
             match[0]['after'] = after
@@ -3155,6 +3161,69 @@ def progress_file(path, run):
     return True
 
 
+def _taken_evidence(lane, run, now):
+    """Only dated work receipts, never heartbeat, checkpoint, draft report or arbitrary files."""
+    empty = (0, '', '')
+    for root in (lane.parent, lane, run):
+        if root and (root.is_symlink() or (root / 'hold.json').exists() or (root / 'hold.json').is_symlink()):
+            return None  # held: no review wake
+    if not run:
+        return empty
+    results, logs = run / 'results', run / 'logs'
+    files = [run / 'track.json']
+    if not results.is_symlink():
+        files.extend(p for p in results.glob('*.json') if re.fullmatch(r'[\w.-]+', p.name))
+    if logs.is_symlink():
+        return None
+    try:
+        launches = _launch_files(run)
+        for role in ('review', 'security'):
+            rounds = [n for _, _, kind, n in launches if kind == role]
+            if not rounds:
+                continue
+            for n, (_, _, status) in zip(rounds, _review_receipts(run, None, role), strict=True):
+                if status == 'refused':
+                    return None
+                if status == 'done':
+                    files.append(logs / f'{role}-{n}.txt')
+    except (OSError, ValueError):
+        return None  # launch list changed or unreadable; recheck next preview
+    latest = empty
+    for path in files:
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.parent == logs:
+                stamp = path.stat().st_mtime
+                data = path.read_text()
+            elif path == _track_path(run):
+                # A checklist rewrite says nothing about the age of individual receipts.
+                data = [(i['evidence_at'], i.get('id'), i['evidence']) for i in _items(run)
+                        if isinstance(i, dict) and i.get('status') in ('implemented', 'done')
+                        and isinstance(i.get('evidence'), str) and i['evidence'].strip()
+                        and type(i.get('evidence_at')) in (int, float) and 0 < i['evidence_at'] <= now]
+                if not data:
+                    continue
+                stamp = max(row[0] for row in data)
+            elif path.name == 'ci.json':
+                stamp = path.stat().st_mtime
+                data = _load(path)
+                terminal = ('success', 'pass', 'skipped', 'skipping', 'neutral', 'failure', 'fail',
+                            'cancelled', 'cancel', 'timed_out', 'action_required', 'error')
+                if not data['checks'] or not all(_ci_bucket(c) in terminal for c in data['checks']):
+                    continue
+            else:
+                data = _result_record(path)
+                # A copied result is no newer than its recorded runner attempt.
+                stamp = data['attempt'] / 1e9
+            if 0 < stamp <= now:
+                digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
+                latest = max(latest, (stamp, str(path.relative_to(run)), digest))
+        except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError):
+            continue
+    return latest
+
+
 def delivery_rank(lane):
     """A scheduling hint only. Only the report gate establishes delivery."""
     run = _read(lane / 'run')
@@ -3171,12 +3240,12 @@ def delivery_rank(lane):
     return 1
 
 
-def lanes(batch, at_once=None, report_of=None, record=True, compact=False, render_context=None, dispatch=None):
+def lanes(batch, at_once=None, report_of=None, record=True, compact=False, render_context=None, dispatch=None, taken=None):
     """Each lane of a --parallel batch with its state, then what to do: START, RESUME, WAIT or DONE. A START or
     RESUME it prints is recorded as started: the dispatcher runs it in the same reply (parallel.md, Start).
     record=False only reads (the batch's gate). dispatch acknowledges only the named lanes."""
     batch = Path(batch)
-    args = (batch, at_once, report_of, record, compact, render_context, dispatch)
+    args = (batch, at_once, report_of, record, compact, render_context, dispatch, taken)
     if not record:
         return _lanes(*args)
     with _batch_lock(batch):
@@ -3195,7 +3264,7 @@ def _batch_lock(batch):
         os.close(fd)
 
 
-def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch):
+def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch, taken):
     rows, todo, running, queued, now, needed, stalled = [], [], 0, [], time.time(), set(), []
     capacity = batch / "at-once"
     requested_limit = at_once
@@ -3234,7 +3303,11 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
         s = _session(sid) if sid else None
         # A continued child keeps its original start time. Recover its registered owner
         # before searching newer goals; never resurrect a finished session from history.
-        if not (s and (s["running"] or s["chat"])):
+        # An unreadable registration could be a user chat. History or a goal
+        # match cannot authorize a handback or overwrite that marker.
+        unknown_owner = bool(sid and not s and (target := _read(lane / 'run'))
+                             and sid in _read(Path(target) / 'chats').split())
+        if not unknown_owner and not (s and (s["running"] or s["chat"])):
             run = _read(lane / "run")
             for previous in reversed(_read(Path(run) / "chats").split() if run else []):
                 owner = _session(previous)
@@ -3274,8 +3347,29 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
                 running += 1
             if lane.name == report_of:
                 requested_report = text
-        elif s and s["chat"]:  # the user continued its run in a chat of their own: theirs from then on
-            state = f"taken over in its chat · {_now_step(lane)}"
+        elif unknown_owner or (s and s["chat"]):
+            ownership = 'unverified owner' if unknown_owner else 'taken over in its chat'
+            state = f'{ownership} · {_now_step(lane)}'
+            target = _read(lane / 'run')
+            run = Path(target) if target else None
+            evidence = _taken_evidence(lane, run, now)
+            stamp, source, digest = evidence or (0, '', '')
+            status = 'unknown' if not s else 'ended' if ended is not None else 'active' if s['running'] else 'silent'
+            idle = now - max(started or 0, s['started'] if s else 0, stamp)
+            if evidence is None:
+                state += f' · owner={sid} ({status}) · held'
+            elif idle >= 600:
+                why = f'stale evidence {source}' if source else 'missing evidence'
+                state += f' · owner={sid} ({status}) · {why} · idle={int(idle // 60)}m'
+                # Keep age and heartbeat out of both the lean --seen and supervisor receipts.
+                key = (str(lane), registrations[lane], target, digest)
+                receipt = hashlib.sha256(repr(key).encode()).hexdigest()[:20]
+                stalled.append(f'lane {lane.name} (#{label}): verify progress in its chat '
+                               f'or request explicit handback; do not replace [{receipt}]')
+                if taken is not None:
+                    taken[lane.name] = receipt
+            elif source and now - stamp < 600:
+                state += f' · owner={sid} ({status}) · recent evidence {source}'
             running += 1
         elif s and s["running"]:  # with its time and rounds, so a progress answer has the figures (parallel.md)
             workers[lane.name] = sid
@@ -3323,7 +3417,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch)
         counts[kind] = counts.get(kind, 0) + 1
         if not compact or lane.name == report_of:
             rows.append(f"{lane.name} {issue} · {state}")
-        elif kind in ("waiting", "taken"):
+        elif kind in ("waiting", "taken", "unverified"):
             rows.append(f"{lane.name} · {state}")
 
     if compact:
