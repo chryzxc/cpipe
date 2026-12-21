@@ -1359,6 +1359,68 @@ def _command(env_name, default):
     return argv
 
 
+def _systemd_text(run_dir, argv, envs, *, legacy=False):
+    log = run_dir / "logs/supervisor.txt"
+    guards = "" if legacy else (
+        f"ConditionPathExists={run_dir}/run.json\nConditionPathIsDirectory={run_dir}/logs\n"
+        "StartLimitIntervalSec=300\nStartLimitBurst=5\n")
+    return (f"[Unit]\nDescription=cpipe supervisor {run_dir}\n{guards}\n[Service]\nExecStart={shlex.join(argv)}\n"
+            f"WorkingDirectory={run_dir}\n{envs}\nRestart=on-failure\nRestartSec=5\nKillMode=process\n"
+            f"StandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n")
+
+
+def _systemd_owner(path):
+    """Recognize only our exact current or pre-guards template, not a name or description alone."""
+    if not re.fullmatch(r"cpipe-[0-9a-f]{12}\.service", path.name) or path.is_symlink() or not path.is_file():
+        return None
+    text = path.read_text()
+    match = re.search(r"^WorkingDirectory=(/[^\n]+)$", text, re.M)
+    if not match:
+        return None
+    d = Path(match[1])
+    if "%" in str(d) or d.resolve() != d or path.stem != f"cpipe-{run_id(d)}":
+        return None
+    argv = [sys.executable, str(Path(__file__).resolve()), "run", str(d)]
+    envs = "\n".join(line for line in text.splitlines() if line.startswith("Environment="))
+    if text in (_systemd_text(d, argv, envs), _systemd_text(d, argv, envs, legacy=True)):
+        return d
+    return None
+
+
+def _missing_run_dir(d):
+    try:
+        d.lstat()  # a broken symlink or a surviving directory with missing metadata is not proof
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _sweep_systemd(directory):
+    """Retire orphans before detach's daemon-reload. Never stop a running supervisor."""
+    for path in directory.glob("cpipe-*.service"):
+        try:
+            d = _systemd_owner(path)
+            if not d or not _missing_run_dir(d):
+                continue
+            expected = {"Id": path.name, "FragmentPath": str(path), "DropInPaths": "", "MainPID": "0",
+                        "NeedDaemonReload": "no"}
+            fields = ",".join([*expected, "ActiveState", "SubState"])
+            result = sh(["systemctl", "--user", "show", "--all", f"--property={fields}", path.name], timeout=10)
+            state = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+            if any(state.get(k) != v for k, v in expected.items()):
+                continue
+            if (state.get("ActiveState"), state.get("SubState")) not in (
+                    ("inactive", "dead"), ("failed", "failed"), ("activating", "auto-restart")):
+                continue
+            if _systemd_owner(path) != d or not _missing_run_dir(d):
+                continue
+            sh(["systemctl", "--user", "disable", "--now", path.name], timeout=15)
+            if _systemd_owner(path) == d and _missing_run_dir(d):
+                path.unlink()
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(f"cpipe: could not retire {path.name}: {exc}", file=sys.stderr)
+
+
 def detach(run_dir):
     """Keep the supervisor alive outside the gateway: a per-run LaunchAgent (macOS) or user unit (Linux); both
     restart it after a crash or reboot and leave its workers running (AbandonProcessGroup / KillMode=process)."""
@@ -1388,13 +1450,17 @@ def detach(run_dir):
         return f"launchd {label}"
     if mode in ("auto", "systemd") and sys.platform.startswith("linux") and shutil.which("systemctl") and \
             sh(["systemctl", "--user", "is-system-running"], check=False).stdout.strip() in ("running", "degraded"):
+        if any(c in str(run_dir) for c in ("%", "\n", "\r")):
+            raise RuntimeError("cpipe: unsupported systemd run directory")
+        if not (run_dir / "run.json").is_file() or not (run_dir / "logs").is_dir():
+            raise RuntimeError(f"cpipe: {run_dir} requires run.json and a logs directory")
         unit = f"cpipe-{rid}"
         path = Path.home() / ".config/systemd/user" / f"{unit}.service"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if (path.is_symlink() or path.exists()) and _systemd_owner(path) != run_dir:
+            raise RuntimeError(f"cpipe: refusing to replace unrecognized unit {path}")
         envs = "\n".join(f"Environment={shlex.quote(f'{k}={v}')}" for k, v in env.items())
-        path.write_text(f"[Unit]\nDescription=cpipe supervisor {run_dir}\n\n[Service]\nExecStart={shlex.join(argv)}\n"
-                        f"WorkingDirectory={run_dir}\n{envs}\nRestart=on-failure\nRestartSec=5\nKillMode=process\n"
-                        f"StandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n")
+        _sweep_systemd(path.parent)
+        atomic_write(path, _systemd_text(run_dir, argv, envs))
         sh(["systemctl", "--user", "daemon-reload"])
         sh(["systemctl", "--user", "enable", "--now", unit])
         return f"systemd --user {unit}"
@@ -1419,7 +1485,7 @@ def undetach(run_dir):
     if plist.exists():
         plist.unlink()  # exit 0 is not restarted (SuccessfulExit false); the label unloads at logout
     unit = Path.home() / ".config/systemd/user" / f"cpipe-{rid}.service"
-    if unit.exists():
+    if _systemd_owner(unit) == Path(run_dir).resolve():
         sh(["systemctl", "--user", "disable", f"cpipe-{rid}"], check=False)
         unit.unlink()
         sh(["systemctl", "--user", "daemon-reload"], check=False)  # forget the unit; it exits 0 right after
