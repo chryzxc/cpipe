@@ -51,7 +51,7 @@ inputs and environment. Batch final readbacks; do not repeat unchanged checks fo
 verifying or reviewing, and never count it as proof of a local check. When the selected route’s local checks have passed on
 one head and that head is on the PR, check its CI as the next stage with `hosted <run dir> <pr>` (below). A `NEW`
 failure goes back to the owner; repeat the route’s local checks (focused for bounded; verify, review, security when
-triggered and the full suite for full delivery; all mandatory checks for either) before CI is read again. Report the CI stage on its own line, never inside local proof;
+triggered and impact-scoped verification for full delivery; all mandatory checks for either) before CI is read again. Report the CI stage on its own line, never inside local proof;
 never change unrelated jobs or count a skipped check as proof. Required remote checks are enforced by the hosting
 service, not inferred from its status rollup.
 

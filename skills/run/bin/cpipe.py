@@ -205,7 +205,10 @@ def _jest(files, root):
                 name = f"{where}::{_unrooted(' '.join([*t.get('ancestorTitles', []), t.get('title', '')]).strip(), root)}"
                 status = t.get("status")
                 if status == 'failed':
-                    _signature(out, name, '\n'.join(t.get('failureMessages') or []), root)
+                    message = '\n'.join(t.get('failureMessages') or [])
+                    _signature(out, name, message, root)
+                    if re.search(r'Exceeded timeout of \d+ ms', message):
+                        out.setdefault('timeouts', set()).add(name)
                 has_failure |= status == "failed"
                 out["passed" if status == "passed" else "failed" if status == "failed" else "skipped"].add(name)
             if suite.get("status") == "failed" and not any(t.get("status") == "failed" for t in tests):
@@ -319,18 +322,40 @@ def _collect_shard(path, marker, record):
                   shards=[part['attempt'] for part in parts])
     for state in states:
         merged[state] = sorted(name for part in parts for name in part[state])
+    if any(part.get('timeouts') for part in parts):
+        merged['timeouts'] = sorted(name for part in parts for name in part.get('timeouts', []))
     _write_json_atomic(path, merged)
     return merged
 
 
-def begin_results(out, *, before_run=False, root='.', shard=None):
+def begin_results(out, *, before_run=False, root='.', shard=None, baseline_key=None, reuse_from=None):
     path = Path(out)
+    if baseline_key is not None or reuse_from:
+        if not (before_run and not shard and path.name.endswith('.base.json') and baseline_key
+                and baseline_key.strip() and (not reuse_from or Path(reuse_from).name == path.name)):
+            raise SystemExit('baseline reuse requires matching <check>.base.json and a nonempty key')
+        scope = subprocess.check_output(['git', '-C', root, 'rev-parse', '--path-format=absolute',
+                                         '--git-common-dir', '--show-prefix'])
+        baseline_key = hashlib.sha256(scope + baseline_key.encode()).hexdigest()
+        if reuse_from:
+            try:
+                prior = _result_record(Path(reuse_from))
+            except (OSError, ValueError):
+                prior = None
+            if (prior and prior.get('baseline_key') == baseline_key and prior.get('source')
+                    and prior['source'] == _source(root) and prior.get('exit_code') in (0, 1, 2)):
+                if Path(reuse_from).resolve() != path.resolve():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    _write_json_atomic(path, prior)
+                return prior
     path.parent.mkdir(parents=True, exist_ok=True)
     if shard:
         return _begin_shard(path, root, shard)
     marker: dict = {'incomplete': True}
     path.write_text(json.dumps(marker))  # invalidate old evidence before inspecting inputs
     if before_run:
+        if baseline_key:
+            marker['baseline_key'] = baseline_key
         parent = _primary(path)
         marker.update(start=time.time_ns(), source=_source(root), parent=(_load(parent) or {}).get('attempt') if parent else None)
         path.write_text(json.dumps(marker))
@@ -383,6 +408,8 @@ def results(out, fmt, files, root, log=None, *, shard=None):
             raise SystemExit('source changed during check; rerun on stable inputs')
     record = {"kind": kind, **{k: sorted(v) for k, v in data.items()}}
     if named:
+        if marker.get('baseline_key'):
+            record['baseline_key'] = marker['baseline_key']
         record.update(attempt=started, source=marker.get('source'), parent=marker.get('parent'), exit_code=status,
                       diagnostics={k: sorted(v) for k, v in signatures.items()})
     if shard:
@@ -2539,7 +2566,7 @@ def route(run_dir, inspect=False, given=(), diff=None):
         if _RULE_CITED.search(evidence):
             raise SystemExit(f"route: {name} cites a rule, not an observation: rules apply as checks inside the "
                              "route and never add specialists. Give what the code, the diff or the user's words show.")
-        if name == "user-asked" and not _quoted_instruction(run, evidence):
+        if name == "user-asked" and not _quoted_instruction(run, evidence, scope=True):
             raise SystemExit("route: user-asked needs the user's own words, quoted (\"...\", 3+ words), as saved "
                              "under '## Instructions' in now.md; a rule or an inference is not the user asking")
         signals[name] = evidence
@@ -2584,7 +2611,7 @@ _RULE_CITED = re.compile(r"\brules?\b|rules\.md|\bpolic(y|ies)\b", re.I)
 _QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
 
 
-def _quoted_instruction(run, evidence):
+def _quoted_instruction(run, evidence, *, scope=False):
     """True when a quoted span of the evidence (3+ words) is in now.md's verbatim instructions."""
     said = " ".join(_instructions(run).translate(_QUOTES).lower().split())
     for quote in re.findall(r'"([^"]+)"', evidence.translate(_QUOTES)):
@@ -2593,6 +2620,9 @@ def _quoted_instruction(run, evidence):
             if re.search(r"(?<!\S)(?:/cpipe\b|(?:--|[—–])\w)", quote):
                 raise SystemExit("route: a mode is not scope evidence; quote only the explicit specialist, "
                                  "independent review or full delivery request, otherwise omit user-asked")
+            if scope and not re.search(r"(?<!\S)@\w+|\b(?:specialists?|independent(?:ly)? (?:review|verify|check)|reviewers?|full (?:delivery|workflow|pipeline))\b", quote):
+                raise SystemExit("route: quote the requested specialist, independent review or full delivery; "
+                                 "a generic task request is not a scope signal")
             return True
     return False
 
@@ -3650,7 +3680,7 @@ def preview(path):
 # writing anything: an unknown flag is never ignored, so a mistyped read-only flag cannot record a launch.
 ARGS = {
     "preview": (1, 1, {}, "preview <log>"),
-    "results": (1, None, {"--begin": False, "--log": True, "--root": True, "--shard": True},
+    "results": (1, None, {"--begin": False, "--baseline-key": True, "--reuse-from": True, "--log": True, "--root": True, "--shard": True},
                 "results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>] [--shard I/N]"
                 " | results <out.json> --begin [--shard I/N]"),
     "compare": (2, 2, {}, "compare <run dir> <check>"),
@@ -3713,6 +3743,10 @@ def _usage_error(cmd, args):
         return f"takes at most {most} argument{'s' * (most != 1)}, got {len(positional)}: {' '.join(positional[most:])}"
     if cmd == "results" and "--begin" not in args and len(positional) < 2:
         return "needs a format after <out.json>, or --begin"
+    if cmd == 'results' and ('--baseline-key' in args or '--reuse-from' in args):
+        if (args[1:3] != ['--begin', '--baseline-key'] or not (len(args) == 4 or
+                (len(args) == 6 and args[4] == '--reuse-from'))):
+            return 'use <check>.base.json --begin --baseline-key KEY [--reuse-from FILE]'
     if cmd == 'results' and '--shard' in args:
         i = args.index('--shard')
         match = re.fullmatch(r'([1-9][0-9]{0,8})/([1-9][0-9]{0,8})', args[i+1])
@@ -3753,8 +3787,13 @@ def main(argv):
             i = args.index('--shard')
             shard = tuple(map(int, args[i+1].split('/')))
             args = args[:i] + args[i+2:]
-        if len(args) == 2 and args[1] == '--begin':
-            begin_results(args[0], before_run=True, shard=shard)
+        if (len(args) == 2 or '--baseline-key' in args) and args[1] == '--begin':
+            prior = begin_results(args[0], before_run=True, shard=shard,
+                                  baseline_key=args[3] if len(args) >= 4 else None,
+                                  reuse_from=args[5] if len(args) == 6 else None)
+            if prior and '--reuse-from' in args:
+                print(f'{args[0]}: reused baseline from {args[5]}, exit {prior["exit_code"]}; compare, do not rerun')
+                return
             print(f'{args[0]}: awaiting this attempt')
             return
         root = os.getcwd()
@@ -3782,6 +3821,10 @@ def main(argv):
             comparison = compare(args[0], args[1])
         except ValueError as exc:
             raise SystemExit(str(exc)) from None
+        if comparison['baseline']:
+            head = _result_record(Path(args[0]) / 'results' / f'{args[1]}.head.json')
+            for name in sorted(set(head.get('timeouts', [])) & set(comparison['baseline'])):
+                print(f'Matched baseline timeout: {name}; retain failure, do not repeat unchanged inputs')
         for k, v in comparison.items():
             print(f"{k}: {', '.join(v) or '-'}")
     elif cmd == "track":

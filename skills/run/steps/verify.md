@@ -52,7 +52,7 @@ Start with tests for the change. Run each local check where it proves something 
   `vitest related <files>` or `jest --findRelatedTests <files>`); a runner without one runs the test files beside
   the changed files and the ones that import them. Build in the first verify, then only when source, configuration, dependencies or other build inputs changed. With no fix round,
   the first verify's results stand for the last one.
-- **Coverage.** Run the task’s required local checks, including the full suite only when needed and permitted. Report unavailable coverage honestly. Hosted CI is not local proof; it is the later CI stage (`steps/publish.md`).
+- **Coverage.** Full delivery selects roles, not suite size. Record the affected callers and checks. Run all user, repository and supervisor requirements; for bounded impact add focused, related and preservation tests. Run the full suite when required or impact cannot be bounded, subject to permission. On resume reconcile existing evidence before expanding coverage. Never repeat identical matched base/head timeouts by splitting or retrying unchanged inputs; retain the failures and investigate changed diagnostics or incomplete runs. Report unavailable coverage honestly. Hosted CI is not local proof; it is the later CI stage (`steps/publish.md`).
 - **After the baseline.** The baseline (the build and the light checks on the base, `steps/setup.md` step 8) runs
   in its own worktree. The first verify's build starts only once `logs/baseline.done` exists, so two heavy jobs
   never run together; until then run the narrow and related tests and the light checks, then end the turn on the

@@ -1469,6 +1469,35 @@ def test_a_batch_resumes_a_lane_with_a_stale_report(tmp_path, monkeypatch, chang
     assert facts.check_report(batch).startswith("PASS:")
     assert not active.exists()
 
+def test_generic_task_is_not_specialist_request(tmp_path):
+    (tmp_path / 'now.md').write_text('## Instructions\n--parallel I want you to work on this task\n')
+    with pytest.raises(SystemExit, match="specialist"):
+        facts.route(tmp_path, given=['user-asked="I want you to work on this task"'])
+
+
+def test_shared_baseline_preserves_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(facts, '_source', lambda root: 'same')
+    a, b = (tmp_path / lane / 'unit.base.json' for lane in ('one', 'two'))
+    key = 'batch42 node22 jest test.js test-env'
+    def begin(out, identity=key):
+        return facts.begin_results(out, before_run=True, baseline_key=identity, reuse_from=a)
+    assert not begin(a)
+    raw, log = tmp_path / 'report', tmp_path / 'runner'
+    raw.write_text(json.dumps({'testResults': [{'name': 'test.js', 'assertionResults': [
+        {'title': 'slow', 'status': 'failed', 'failureMessages': ['Exceeded timeout of 600000 ms']}]}]}))
+    log.write_text('exit 1\n')
+    facts.results(a, 'jest', [raw], '.', log)
+    assert begin(b)
+    assert facts._result_record(b) == facts._result_record(a)
+    assert facts._result_record(b)['failed'] == ['test.js::slow']
+    assert facts._result_record(b)['timeouts'] == ['test.js::slow']
+    assert not begin(b, key + ' changed')
+    monkeypatch.setattr(facts, '_source', lambda root: 'different')
+    assert not begin(b)
+    with pytest.raises(SystemExit):
+        begin(tmp_path / 'unit.head.json')
+
+
 def test_failed_empty_jest_report_is_inconclusive(tmp_path):
     with pytest.raises(SystemExit, match="inconclusive"):
         facts.results(tmp_path / 'out', 'jest', [write(tmp_path / 'raw', {'success': False, 'testResults': []})], '.')

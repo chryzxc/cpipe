@@ -386,6 +386,11 @@ def test_live_worker_does_not_mask_refill(tmp_path, monkeypatch):
     monkeypatch.setattr(cpipe, "_queue", lambda ctx, sid, text: ctx.inject_message(text, "user", sid))
     chat = _Chat()
 
+    monkeypatch.setattr(cpipe, "_gate", lambda *_: "WAIT: lanes 1 running")
+    cpipe._watch(chat, session_id="s", turn_id="plain", user_message="go",
+                 assistant_response="Both workers are still active.")
+    assert not chat.sent
+
     def cycle(n, action):
         for verdict in ("WAIT: lanes 1 running", f"FIX: {action} (parallel.md, A lane's result) · ASK: question {n}"):
             monkeypatch.setattr(cpipe, "_gate", lambda *_: verdict)

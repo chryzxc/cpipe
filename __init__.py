@@ -930,6 +930,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if _provider_pause(run):
             return _independent_work(ctx, session_id, run)
         verdict = pending if pending is not None else (_gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent))
+        if verdict.startswith("WAIT: lanes ") and _waiting(session_id):
+            return  # The live dispatcher gets a completion event even for a plain-text status.
         if run and verdict.startswith(('PASS:', 'NEEDS-USER:')):
             final = run / 'report.md'
             if final.is_file() and final.read_text().strip() == response.strip():

@@ -1,5 +1,7 @@
 # cpipe: deliveries in parallel (`--parallel`)
 
+Coordinate one owner per identical baseline within the batch (`facts.md`, `--baseline-key`). Peers verify their own heads while waiting. Scope checks by impact (`steps/verify.md`), not by lane count or route.
+
 When the task message starts with `--parallel`, or the user asks for issues in parallel in their own words, each
 issue (`delivery.md`, One issue, one delivery) is delivered by a sub-agent of this chat, a lane (Hermes'
 `delegate_task`): it runs in the background, shows inside this chat, where the user opens it to watch, and stays
