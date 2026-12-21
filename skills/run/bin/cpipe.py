@@ -6,7 +6,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
 `<command> --help` prints one command's usage.
 
   python3 cpipe.py results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>]
-  python3 cpipe.py results <out.json> --begin
+  python3 cpipe.py results <out.json> --begin [--shard I/N]
   python3 cpipe.py track <run dir> bind <id> <check> <test-id> | miss <id> <attempt-id> <observation>
   python3 cpipe.py compare <run dir> <check>
   python3 cpipe.py supersede <run dir> <red check> <corrected check>
@@ -257,9 +257,54 @@ def _primary(path):
     return path.with_name(m[1] + '.json') if m else None
 
 
-def begin_results(out, *, before_run=False, root='.'):
+def _begin_shard(path, root, shard):
+    """Only a fresh first shard or the next unfinished slot can start."""
+    index, total = shard
+    if index == 1:
+        _write_json_atomic(path, dict(incomplete=True))
+    source = _source(root)
+    if not source or not re.search(r'\.(head|base)\.json$', path.name):
+        raise SystemExit('shards require a primary test result in a source tree')
+    if index == 1:
+        marker = dict(incomplete=True, source=source, total=total, parts=[])
+    else:
+        marker = _load(path) or {}
+        if (not marker.get('incomplete') or marker.get('total') != total
+                or len(marker.get('parts', [])) != index - 1):
+            raise SystemExit('begin the next unfinished shard with the original total')
+        if source != marker.get('source'):
+            raise SystemExit('source changed between shards; restart from shard 1')
+    marker.update(start=time.time_ns(), shard=index)
+    _write_json_atomic(path, marker)
+
+
+def _collect_shard(path, marker, record):
+    """Checkpoint validated results, never exposing a partial aggregate as a primary."""
+    states = ('passed', 'failed', 'skipped', 'errors')
+    parts = marker['parts']
+    seen = {name for part in parts for state in states for name in part[state]}
+    if any(seen.intersection(record[state]) for state in states):
+        raise SystemExit('overlapping test identities across shards')
+    parts.append(record)
+    if len(parts) < marker['total']:
+        del marker['start'], marker['shard']
+        _write_json_atomic(path, marker)
+        return marker
+    merged = dict(kind='tests', parent=None, source=marker['source'], attempt=parts[0]['attempt'],
+                  exit_code=max(part['exit_code'] for part in parts),
+                  diagnostics={k: v for part in parts for k, v in part['diagnostics'].items()},
+                  shards=[part['attempt'] for part in parts])
+    for state in states:
+        merged[state] = sorted(name for part in parts for name in part[state])
+    _write_json_atomic(path, merged)
+    return merged
+
+
+def begin_results(out, *, before_run=False, root='.', shard=None):
     path = Path(out)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if shard:
+        return _begin_shard(path, root, shard)
     marker: dict = {'incomplete': True}
     path.write_text(json.dumps(marker))  # invalidate old evidence before inspecting inputs
     if before_run:
@@ -268,13 +313,17 @@ def begin_results(out, *, before_run=False, root='.'):
         path.write_text(json.dumps(marker))
 
 
-def results(out, fmt, files, root, log=None):
+def results(out, fmt, files, root, log=None, *, shard=None):
     path = Path(out)
     if any(Path(f).resolve() == path.resolve() for f in files):
         raise SystemExit('raw and normalized results need separate files')
     previous = _load(path) if path.is_file() else None
     marker = previous if isinstance(previous, dict) and previous.get('incomplete') else {}
     started = marker.get('start')
+    if shard or 'parts' in marker:
+        if (not shard or not started or not log or fmt not in ('junit', 'jest')
+                or shard != (marker.get('shard'), marker.get('total'))):
+            raise SystemExit('begin this test shard first and collect with matching --shard and --log')
     if not started:
         begin_results(out)
     named = re.search(r'\.(?:base|head)(?:-(?:alone.*|group))?\.json$', path.name)
@@ -313,6 +362,8 @@ def results(out, fmt, files, root, log=None):
     if named:
         record.update(attempt=started, source=marker.get('source'), parent=marker.get('parent'), exit_code=status,
                       diagnostics={k: sorted(v) for k, v in signatures.items()})
+    if shard:
+        return _collect_shard(path, marker, record)
     Path(out).write_text(json.dumps(record, indent=1) + "\n")
     return record
 
@@ -3349,9 +3400,9 @@ def preview(path):
 # writing anything: an unknown flag is never ignored, so a mistyped read-only flag cannot record a launch.
 ARGS = {
     "preview": (1, 1, {}, "preview <log>"),
-    "results": (1, None, {"--begin": False, "--log": True, "--root": True},
-                "results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>]"
-                " | results <out.json> --begin"),
+    "results": (1, None, {"--begin": False, "--log": True, "--root": True, "--shard": True},
+                "results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>] [--shard I/N]"
+                " | results <out.json> --begin [--shard I/N]"),
     "compare": (2, 2, {}, "compare <run dir> <check>"),
     "supersede": (3, 3, {}, "supersede <run dir> <red check> <corrected check>"),
     "track": (2, None, None, "track <run dir> add|bind|miss|set|open ..."),
@@ -3437,8 +3488,18 @@ def main(argv):
         sys.stdout.buffer.write(preview(args[0]))
         return
     if cmd == "results":
+        shard = None
+        if '--shard' in args:
+            i = args.index('--shard')
+            match = re.fullmatch(r'([1-9][0-9]*)/([1-9][0-9]*)', args[i+1])
+            if not match or int(match[1]) > int(match[2]) or args.count('--shard') != 1:
+                raise SystemExit('--shard needs I/N with 1 <= I <= N')
+            shard = int(match[1]), int(match[2])
+            args = args[:i] + args[i+2:]
+            if not (len(args) == 2 and args[1] == '--begin') and (len(args) < 5 or '--log' not in args):
+                return _usage(cmd, 'shard needs --begin or a reporter and --log')
         if len(args) == 2 and args[1] == '--begin':
-            begin_results(args[0], before_run=True)
+            begin_results(args[0], before_run=True, shard=shard)
             print(f'{args[0]}: awaiting this attempt')
             return
         root = os.getcwd()
@@ -3449,7 +3510,10 @@ def main(argv):
         if '--log' in args:
             i = args.index('--log')
             log, args = args[i+1], args[:i] + args[i+2:]
-        r = results(args[0], args[1], args[2:], root, log)
+        r = results(args[0], args[1], args[2:], root, log, shard=shard)
+        if r.get('incomplete'):
+            print(f"{args[0]}: {len(r['parts'])}/{r['total']} shards collected; incomplete")
+            return
         print(f"{args[0]}: {len(r['passed'])} passed, {len(r['failed'])} failed, {len(r['skipped'])} skipped, "
               f"{len(r['errors'])} errors")
     elif cmd == 'supersede':
