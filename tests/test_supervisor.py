@@ -443,7 +443,8 @@ def test_failed_ask_survives_restart_and_only_creates_one_card(world, monkeypatc
     calls = _lines(world[1] / 'attempts.jsonl')
     assert [c['id'] for c in calls] == [n['id'], n['id']]
     assert [c['attempts'] for c in calls] == [1, 2]
-    assert len(_lines(world[1] / 'notify.jsonl')) == 1
+    notices = _lines(world[1] / 'notify.jsonl')
+    assert len(notices) == 1 and 'clarify' in notices[0]['text'] and 'Answer in chat' not in notices[0]['text']
 
 
 @pytest.mark.parametrize('recover', [True, False])

@@ -101,7 +101,7 @@ final report with the action's outcome. The gate never asks for what comes after
 
 A machine-only exception can finish a report, not a required acceptance check for readiness. Obtain equivalent evidence on the same revision. Truly inapplicable checks are `n/a:`. When the action-specific gate
 says `READY`, perform only the authorized transition and read back its remote state before closing its checklist row: no extra review,
-comparison or readiness pass first. `FIX` is work, `WAIT` a wait line, `ASK` a clarify call with the ❓ waiting lines,
+comparison or readiness pass first. `FIX` is work, `WAIT` a wait line, `ASK` a Hermes clarify form,
 `NEEDS-USER` the `⚠️ Done except` line.
 
 "No new failing test" is the last verify's by-name comparison with the baseline on the committed tree. When the

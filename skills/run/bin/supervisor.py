@@ -276,8 +276,9 @@ class Run:
         self.r.update(state="needs_input", question=question)
         self.event("ask", question=question)
         self.notify("ask", f"cpipe needs you: {self.r['title']}"[:200],
-                    f"{question}\n\nAnswer in chat; the agent relays it with `cpipe ctl {self.dir} note \"…\"` "
-                    f"(or skip <gate> / merge-now / stop).\nRun: {self.dir}")
+                    f"Owning chat: verify the run still needs this decision. Use Hermes clarify once, not prose. "
+                    f"Relay only submitted answers via cpipe ctl note. Never replace native command approval.\n"
+                    f"Run: {self.dir}\nDecision: {question}")
 
     def stuck(self, stage, problem):
         """The fixed rules have no next step that will work. Before Christian is asked, a coordinator reads the

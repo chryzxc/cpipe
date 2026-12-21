@@ -199,7 +199,7 @@ def test_user_questions_use_the_clarify_tool_so_herm_notifies():
     assert 'Ask with the clarify tool, never as plain text' in spec
     assert 'a `❓` line in the chat does not' in spec
     assert 'kind=needs_input' in spec  # Kanban cards block instead of ending on a line
-    assert 'ask again with the clarify tool so the user is notified' in lifecycle
+    assert 'Never retry a denial' in lifecycle
     assert 'the clarify call was not answered' in lifecycle
     assert 'never by a plain ❓ or ⚠️ line' in contract
     hooks = (root.parents[1] / '__init__.py').read_text()

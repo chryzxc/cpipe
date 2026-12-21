@@ -94,7 +94,7 @@ Profiles (used only if the task sizes as full delivery):
 - **Learned:** {learned}{extra}
 
 Runs on its own and reports here. Open questions are decided and listed in the report; one only you can
-answer is noted as ❓ while the work goes on, and asked with a notification once only answers are left. Nothing is pushed unless you asked.
+answer is queued privately while the work goes on, and asked with a notification once only answers are left. Nothing is pushed unless you asked.
 
 ✅ done · ⏳ waiting, resumes on its own · ❓ your answer needed · ⚠️ problem, handled"""
 
@@ -161,6 +161,7 @@ def register(ctx):
         turns = {}
 
         def before(session_id="", turn_id="", user_message="", **_):
+            new_turn = not turn_id or turns.get(session_id, (None,))[0] != turn_id
             if turn_id and session_id and not os.environ.get("CPIPE_STEP"):
                 if len(turns) >= 128:
                     turns.pop(next(iter(turns)), None)
@@ -169,8 +170,9 @@ def register(ctx):
                 if len(_SAID) >= 128:
                     _SAID.pop(next(iter(_SAID)), None)
                 _SAID[session_id] = _text(user_message)[:4000]
-                _ASKED.pop(session_id, None)
-                _ANSWERED.pop(session_id, None)
+                if new_turn:
+                    _ASKED.pop(session_id, None)
+                    _ANSWERED.pop(session_id, None)
             return _steering(user_message=user_message, session_id=session_id)
 
         def finish(session_id="", turn_id="", response_text="", **_):
@@ -181,6 +183,8 @@ def register(ctx):
             notice = _watch(ctx, session_id=session_id, turn_id=turn_id, user_message=current[1],
                             assistant_response=response_text)
             reply = _text(response_text)
+            if notice == PROMPT_PENDING or (notice and "❓" in reply):
+                return notice
             return f"{reply}\n\n{notice}" if reply and notice else notice
 
         def verify(session_id="", **kw):
@@ -396,7 +400,7 @@ REFUSAL_REJECTED = ("[cpipe] `now.md` records `Blocker: provider-refused`, but {
 
 
 UNFINISHED = ("[cpipe] The run's gate still has work, so this turn cannot end here: {verdict}\n"
-              "A turn ends only on a ⏳ wait line or the report; a ❓ question goes with the next tool call; a choice between fixes is never the user's while the "
+              "A turn ends only on a ⏳ wait line or the report; queue questions privately for the clarify tool; a choice between fixes is never the user's while the "
               "gate has work (recovery.md, Limits). Do the next item now, and finish the goal.")
 
 
@@ -475,8 +479,9 @@ def _clarified(tool_name="", result=None, session_id="", **_):
         data = json.loads(result) if isinstance(result, str) else (result or {})
     except ValueError:
         data = {}
-    said = [str(r.get("user_response") or "") for r in (data.get("responses") or ()) if isinstance(data, dict)
-            and isinstance(r, dict) and r.get("status") == "answered"]
+    responses = data.get("responses") if isinstance(data, dict) and data.get("outcome", "submitted") == "submitted" else None
+    said = [str(r["user_response"]) for r in (responses or ())
+            if isinstance(r, dict) and r.get("status") == "answered" and r.get("user_response")]
     if len(_ASKED) >= 128:
         _ASKED.pop(next(iter(_ASKED)), None)
     _ASKED[session_id] = "answered" if said else _ASKED.get(session_id) or "open"
@@ -682,7 +687,7 @@ def _refusal_rejected(run):
 
 def _unfinished(session_id="", final_response="", user_message="", **_):
     """pre_verify: the chat is about to end its turn. While `cpipe.py gate` says FIX, only a wait or pause line
-    (⏳) with work running may end it (ASK, only the user's answers left, ends on its ❓ lines); anything else (a question, a "not ready" summary, a wait on nothing)
+    (⏳) with work running may end it (ASK, only the user's answers left, requires a clarify call); anything else (a question, a "not ready" summary, a wait on nothing)
     gets the gate's own verdict back."""
     try:
         run = None if os.environ.get("CPIPE_STEP") else _run_dir({"session_id": session_id})
@@ -698,6 +703,8 @@ def _unfinished(session_id="", final_response="", user_message="", **_):
                 return None if _waiting(session_id, ids) else {"action": "continue", "message": STALE_WAIT}
             return None if _waiting(session_id) else {"action": "continue", "message": IDLE_WAIT}
         verdict = _gate(run, session_id)
+        if _decision(verdict) and not _asked(session_id, verdict):
+            return {"action": "continue", "message": ASKS["ask"]}
         if not verdict.startswith("FIX"):
             return None
         return {"action": "continue", "message": _their_word(run, user_message) + _refusal_rejected(run) +
@@ -715,7 +722,9 @@ WATCH = ("[cpipe watcher] The registered run is still open. The gate: {verdict}\
 ASKS = {
     "paused": "The turn limit paused it: go on from its Next line.",
     "wait": IDLE_WAIT,
-    "ask": "Only your questions are left, and no clarify call asked them this turn: a ❓ line in the reply notifies no one. Ask them with the clarify tool now so the user is notified, the ❓ lines as its message, then go on with the answers; end the turn on those lines only when the call goes unanswered (spec.md, Nothing left but answers).",
+    "ask": "Ask them with the clarify tool now so the user is notified. Batch up to five independent decisions "
+           "in one form with separate choices. Never echo questions in chat, infer consent, or replace Hermes "
+           "command approval. Apply only submitted answers; leave unanswered items pending without re-prompting.",
     "user": "Only the user's own items are left: end the turn on their ⚠️ lines, or finish what you still can.",
     "report": "Every item is done: write the report now (steps/report.md).",
     "fix": "Do the next item.",
@@ -757,6 +766,13 @@ def _held(run):
         return None
 
 
+PROMPT_PENDING = "Decision pending in Hermes."
+
+
+def _decision(verdict):
+    return verdict.startswith(("ASK:", "SPEC:", "NEEDS-USER: approval", "NEEDS-USER: permission"))
+
+
 def _asked(session_id, verdict):
     """True when this turn put its questions to the user with the clarify tool, or an earlier turn already did for
     this same gate and nobody answered. A ❓ line alone is a chat message: no prompt, no notification."""
@@ -773,8 +789,8 @@ def _nudge(reply, verdict, asked=True):
     kind = verdict.split(":", 1)[0]
     if reply.lstrip().startswith("⏳ Paused"):
         return "paused"
-    if kind in ("SPEC", "ASK"):
-        return None if "❓" in reply and asked else "ask"
+    if _decision(verdict):
+        return None if asked else "ask"
     if kind == "NEEDS-USER":
         return None if "⚠" in reply else "user"
     if kind == "PASS":
@@ -904,7 +920,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                 _waiting(session_id, ids) if ids else _waiting(session_id)):
             # Live workers do not excuse unused slots or an unanswered question.
             pending = _gate(run, session_id) if run else ""
-            unanswered = pending.startswith("ASK:") and not ("❓" in response and _asked(session_id, pending))
+            unanswered = _decision(pending) and not _asked(session_id, pending)
             if not pending.startswith(("FIX: START ", "FIX: RESUME ")) and not unanswered:
                 return
         if _provider_pause(run):
@@ -915,7 +931,11 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             if final.is_file() and final.read_text().strip() == response.strip():
                 if _facts().check_report(run, sid=session_id).startswith('PASS:'):
                     return
-        ask = "wait" if ids else _nudge(response, verdict, _asked(session_id, verdict))
+        if _decision(verdict):
+            if _asked(session_id, verdict):
+                return PROMPT_PENDING if any(mark in response for mark in ("❓", "?", "⚠")) else None
+            ids = []
+        ask = "wait" if ids else _nudge(response, verdict, asked=False)
         if not ask:
             return
         # A repeated hook callback is not a new turn. Keep the recovery budget for actual turns, not duplicates.
@@ -932,7 +952,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             if _text(user_message).lstrip().startswith('[cpipe watcher]'):
                 return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
             return  # the ordinary turn already saw the gate; preserve its answer
-        hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT else (STALE_WAIT if ids else ASKS[ask])
+        hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT and ask != "ask" else (STALE_WAIT if ids else ASKS[ask])
         if verdict.startswith(("FIX: START ", "FIX: RESUME ")) and n < STUCK_AT:
             hint = ("Reconcile live owners, limits and holds; refill all eligible lanes now (parallel.md, Lean dispatch). "
                     "Handle independent blockers separately. Never duplicate a worker.")
@@ -945,6 +965,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         seen.write_text(stamp + (" exhausted" if n == GIVE_UP else ""))
         if n == GIVE_UP:
             logger.warning("cpipe watcher exhausted %d nudges for unchanged gate in %s", n, seen)
+        if ask == "ask":
+            return PROMPT_PENDING
         return "cpipe is continuing with the remaining work; this is not the final report."
     except Exception:
         logger.warning("cpipe completion watcher failed", exc_info=True)

@@ -366,7 +366,7 @@ def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkey
     verdict["v"] = "ASK: answer: R3"  # a new question is asked again
     assert "clarify tool" in turn("❓ R3: which?", user="[cpipe] lane 4 finished")
     verdict["v"] = "ASK: answer: R2"
-    assert "ASK: answer: R2" in turn("Still working.")  # a reply without the question still gets nudged
+    assert turn("Decision pending.") is None  # no repeat form on a wake
     verdict["v"] = "PASS: every item done"
     assert "write the report" in turn("All done!")
     assert "write the report" in (turn("✅ Done · fix it") or "")  # prose cannot close a registered run

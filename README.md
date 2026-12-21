@@ -80,9 +80,9 @@ missing, it works around the obstacle, records what it could not verify, and kee
   spec has one, and each is proven by a test and a QA step that show both outputs side by side, field by field,
   in a non-UTC zone. The review checks the same on its own.
 - **Spec questions that never block.** Each run writes `spec.md`: every requirement and constraint quoting your
-  words, checked against the code. Where the two disagree and nothing settles it, the run posts a `❓` question
-  and keeps building on its recommended answer; it waits for you only when nothing else is left, and never
-  reports around an open question. Plan first however you like (your host's plan mode, or a conversation) and
+  words, checked against the code. Resolve decisions up front in a Hermes form. Late questions stay private
+  until independent work finishes. A skipped question stays open. Protected commands use Hermes approval.
+  Plan first however you like (your host's plan mode, or a conversation) and
   then start cpipe: that plan becomes the spec, the planner turns it into the builder's steps, and each spec
   line is proven and listed with its proof in the report. `/cpipe-spec` lets your plan profile work out the
   spec with you first, on its own bot, model and skills, in the same chat, its questions put to you as choices to

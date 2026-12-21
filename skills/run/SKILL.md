@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.3.0
+version: 5.3.1
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -28,7 +28,10 @@ their settings. Use the project's own rules and checks. Load references only whe
   Keep all real approvals and refusals intact. Never repeat covered work or treat a launch as a pass.
 - **Auto mode: final output only.** Before editing or starting workers, settle the approach, scope, acceptance, target,
   checks and publication authority. Resolve questions from evidence and safe defaults first. Batch genuinely
-  consequential unresolved decisions in one question up front. Plan internally; do not seek plan approval.
+  consequential unresolved decisions in one Hermes clarify form up front. Plan internally; do not seek plan approval.
+  In every mode use `clarify` for workflow decisions, not text. Batch up to five independent questions
+  with separate choices (recommended first), naming each action and target. Never repeat on wakes.
+  Apply only submitted, answered items. For protected tools use Hermes native approval, never a chat substitute.
   Then work through the result silently, overriding progress notices in references. Only a real external
   blocker or mandatory approval interrupts delivery. Never infer authority from a request for silence.
 - The original task stays active until verified, genuinely blocked, or cancelled. Act through ordinary setup,

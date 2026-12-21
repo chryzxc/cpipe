@@ -49,8 +49,7 @@ and prints data and a verdict, and you act on what it prints:
 - `report <run dir> --draft [--check]`: prepare/check `report-draft.md` without publishing it or closing the run; it cannot substitute for the final report.
 - `gate <run dir>`: the run's verdict. `FIX: …` is the loop's next work; `WAIT: …` ends the turn on a wait line;
   `SPEC: …` the spec is still drafted with the user (`spec.md`, --spec);
-  `ASK: …` is only the user's answers left: ask them with the clarify tool, else end the turn on the `❓`
-  waiting lines (`spec.md`, Nothing left but answers);
+  `ASK: …` means only decisions remain: use the clarify tool once (`spec.md`, Nothing left but answers);
   `NEEDS-USER: …` is what only the user may do; `PASS` means the checklist is settled, with any machine-only
   verification exceptions kept explicit in the report. It never proves absent CI green. Merge only when asked
   and its conditions hold, then report.

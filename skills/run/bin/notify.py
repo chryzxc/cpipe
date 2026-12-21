@@ -86,7 +86,10 @@ def send(target_file, kind, title, text_file):
     c = _conn()
     card = kb.create_task(c, title=title[:200], body=text, assignee=None, initial_status="blocked",
                           created_by="cpipe-supervisor")
-    kbn.add_notify_sub(c, task_id=card, **_sub_kwargs(t))  # cursor starts after the creation events
+    sub = _sub_kwargs(t)
+    if kind == "ask":
+        sub["delivery_mode"] = "wake"  # the owning chat presents the form, not a duplicate text notification
+    kbn.add_notify_sub(c, task_id=card, **sub)
     if kind == "ask":
         ok = kb.block_task(c, card, reason=text[:2000], kind="needs_input")
     else:

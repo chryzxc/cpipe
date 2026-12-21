@@ -90,31 +90,23 @@ A question never stops the work:
    `track <run dir> add <step> "<the question>"`, then
    `track <run dir> set <id> user "answer: R2: <the question> · recommended: <answer>"`. `track` refuses an
    `answer:` item that names no R or C line in `spec.md`.
-2. Post it in one line with the run's next tool call, up to five questions in one line each:
-   `❓ <n>/11 <Step> · R2: <the question> · going with <recommended> until you answer`.
-3. Keep working on the recommended answer. Work that a different answer would undo goes last.
+2. Resolve known decisions before execution with one Hermes clarify form. Record late questions privately.
+3. Continue only independent work until the decision is settled. Never assume the recommendation is consent.
 
-Never call a clarify or question tool while other work is left: it halts the whole run until the user answers.
-It is the way to ask once nothing else is left (`ASK`, below) and while drafting the spec with `--spec`, where
-nothing runs until the user answers.
-
-**The answer** arrives as a message mid-run, steering like any other (`lifecycle.md`, Unattended). Rewrite the line
+**The answer** comes from a submitted form or explicit user steering (`lifecycle.md`, Unattended). Rewrite the line
 it settles with their words as its `from:`, mark the question `answered: <their words>`, close the item
 (`track set <id> done "answered: <their words>"`), and when it differs from the recommended answer, revise
 `plan.md` and redo what it changes. A reply that does not answer leaves the question open.
 
 **Nothing left but answers.** When `gate` says `ASK`, every other item is done and the run waits on the user.
 Ask with the clarify tool, never as plain text: a clarify call is what notifies the user (Herm shows it as a
-question to answer), a `❓` line in the chat does not. The message that makes the call holds one line per open
-question, `❓ <n>/11 <Step> · waiting on your answer · R2: <the question> · recommended: <answer>`, and no
-report and no next step. The call puts each open question as one question, at most five per call (a second call
-for the rest): the question in plain words with its R or C id, its recommended answer as the first choice, at
+question to answer), a `❓` line in the chat does not. Do not echo the questions. Use one form, up to five questions per call
+(batch any remaining questions separately): the question in plain words with its R or C id, its recommended answer as the first choice, at
 most four choices, none for an open question. A submitted answer is the user's answer (The answer, above):
 close it, finish what it changes, run `gate` again and go on in the same turn. A skipped question stays open.
-When the call is not submitted (cancelled or timed out), or this chat has no clarify tool (a one-shot or
-scheduled session), end the turn on the `❓` lines instead; a Kanban card blocks with `kind=needs_input` and the
-questions as its reason. The answer starts the next turn. A `FIX` or `WAIT` is never ended on a question line:
-that turn is still the loop's.
+Cancelled, undelivered, skipped or timed-out requests are not permission. Keep the item pending;
+never repeat it in prose or re-open it on a watcher wake. Without interactive tools route to the owning
+chat (a Kanban card blocks with `kind=needs_input`), or report only that input remains pending.
 
 ## Permission
 
@@ -125,8 +117,8 @@ themselves), the run asks once, with what it recommends:
 `track <run dir> set <id> user "permission: <what the goal needs and the limit that stops it> · recommended:
 <your advice and why, with its size and risk, and the smaller alternative and what it gives up>"`
 
-`gate` treats it like a spec question (`ASK`): post it as a `❓` line, keep working on everything the answer does
-not change, and ask it with the clarify tool once nothing else is left, the recommendation as the first choice.
+`gate` treats it like a spec question (`ASK`): keep it private, continue independent work and put
+the exact action and target in the clarify tool once. Never substitute it for native command approval.
 Never report the goal as blocked, unresolved or "a follow-up" instead of asking. A yes is built in this run: append
 their words to now.md's Instructions, then for a cap record them with `grant <run dir> <role> <rounds> "<their
 words>"` so `cap` lets the granted rounds launch (and `grant <run dir> ci "<their words>"` when they said not to
@@ -184,15 +176,11 @@ in its place (`roles.md`) does it.
    Its first message starts from what explore found, before any question, so the user can correct the picture
    first: the existing features this change joins or resembles, how they work and look today and where the new
    part would go among them, by file and line, and for a screen what it shows now.
-3. **Carry it.** Post one line, `❓ 4/11 Spec · <planner> asks`, then the planner's message word for word without
-   its `Q:` lines. Put those questions to the user in one clarify tool call, so the choices show as options to
-   pick: each `Q:` line one question, its choices in order, none for an open one. Resume the planner's session
-   with the answers as `Q: <question> → <answer>` lines, word for word ("skipped" for a skipped one), add nothing
-   of your own, and carry its next message the same way. When the planner asked nothing in `Q:` form, the call
-   is not submitted, or this chat has no clarify tool, end the turn on the planner's message instead: the user's
-   reply is for the planner, resumed the same way. While `spec.md` says drafting, nothing else starts: no design,
-   plan or build brief, and no ⏳ wait on one. A planner that wrote its recommendations and asked nothing has
-   still not agreed anything with the user: carry its message, and the user agrees or corrects it.
+3. **Carry it.** Put the planner's questions in one Hermes clarify form, one per `Q:` line with choices
+   in order, none for open questions. Include the context in the form, not a separate chat message.
+   If no question is supplied, request agreement or corrections to the proposal in the form.
+   Resume the planner with submitted `Q: <question> → <answer>` lines verbatim. Never infer agreement
+   from silence. Keep drafting until agreed; do not start design, planning or building while waiting.
 4. **Agreed.** When `spec.md` says `Status: agreed`, the run goes on unattended from plan step 5, the plan
    written in the same plan profile session, and builds and proves the spec line by line. A question later in
    the run is asked as in Asking mid-run.
