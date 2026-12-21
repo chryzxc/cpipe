@@ -30,6 +30,9 @@ def suite(tmp_path, monkeypatch):
             args.extend(['--shard', part])
         assert command(*args) is None
 
+    for args in [('--begin', '--shard', '0/2'), ('junit', '--shard', '1/2'), ('--begin', '--shard', '3/2')]:
+        assert command(*args) == 2
+        assert not dest.exists()
     return dest, begin, collect
 
 

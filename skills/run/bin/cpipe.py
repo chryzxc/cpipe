@@ -3463,6 +3463,16 @@ def _usage_error(cmd, args):
         return f"takes at most {most} argument{'s' * (most != 1)}, got {len(positional)}: {' '.join(positional[most:])}"
     if cmd == "results" and "--begin" not in args and len(positional) < 2:
         return "needs a format after <out.json>, or --begin"
+    if cmd == 'results' and '--shard' in args:
+        i = args.index('--shard')
+        match = re.fullmatch(r'([1-9][0-9]{0,8})/([1-9][0-9]{0,8})', args[i+1])
+        if not match or int(match[1]) > int(match[2]) or args.count('--shard') != 1:
+            return '--shard needs I/N with 1 <= I <= N'
+        if '--begin' in args:
+            if args[:i] + args[i+2:] != [positional[0], '--begin']:
+                return 'begin a shard with <out.json> --begin --shard I/N'
+        elif len(positional) < 3 or '--log' not in args:
+            return 'shard needs a reporter and --log'
     if cmd in NEEDS_DIR and positional and not Path(positional[0]).is_dir():
         return f"not a directory: {positional[0]}"
     if cmd in ("reply", "compacted", "preview") and not Path(positional[-1]).is_file():
@@ -3491,13 +3501,8 @@ def main(argv):
         shard = None
         if '--shard' in args:
             i = args.index('--shard')
-            match = re.fullmatch(r'([1-9][0-9]*)/([1-9][0-9]*)', args[i+1])
-            if not match or int(match[1]) > int(match[2]) or args.count('--shard') != 1:
-                raise SystemExit('--shard needs I/N with 1 <= I <= N')
-            shard = int(match[1]), int(match[2])
+            shard = tuple(map(int, args[i+1].split('/')))
             args = args[:i] + args[i+2:]
-            if not (len(args) == 2 and args[1] == '--begin') and (len(args) < 5 or '--log' not in args):
-                return _usage(cmd, 'shard needs --begin or a reporter and --log')
         if len(args) == 2 and args[1] == '--begin':
             begin_results(args[0], before_run=True, shard=shard)
             print(f'{args[0]}: awaiting this attempt')
