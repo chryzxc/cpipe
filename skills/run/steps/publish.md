@@ -41,6 +41,12 @@ Before ready, merge or final report, from the delivery worktree run:
 `python3 <skill dir>/bin/cpipe.py pr-proof <run dir> <PR URL> <final-body.md> <public-qa.md> [upload-result.json] [--require-screenshots]`.
 Put the public QA summary, including unverified behavior, verbatim in the final body and read it back after publication. If including images, pass the actual upload result (`images: [{file, markdown}], missing: []`) covering the images you publish. If screenshots are required, always pass `--require-screenshots`; a failed or missing required upload is a blocker, not something to omit silently. Recheck each PR after new QA or a push, even if it was opened earlier.
 
+Before final verification and again before waiting on hosted checks, fetch the target and run
+`route <run dir> --diff <worktree> origin/<base>` with the original signals. On `REFRESH:` integrate as below
+when updating the branch is in scope, then verify the new head. Never mutate a review-only target.
+Draft the PR body and report during independent waits. Reuse evidence only for identical revision, scope,
+inputs and environment. Batch final readbacks; do not repeat unchanged checks for reporting.
+
 **The CI stage comes after local work.** Hosted CI is not local verification: never read it while building,
 verifying or reviewing, and never count it as proof of a local check. When the selected route’s local checks have passed on
 one head and that head is on the PR, check its CI as the next stage with `hosted <run dir> <pr>` (below). A `NEW`

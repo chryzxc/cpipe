@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.3.1
+version: 5.4.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -85,14 +85,19 @@ chat, never launch a second owner. Only classic full delivery needs the shared c
 `context <run dir> <worktree> <trace files and symbols>` before specialists; refresh with `--base <base>` before review.
 
 Apply stricter user or project requirements. Bounded work is done in this chat the way an ordinary prompt
-would, without specialist sessions, so it costs about what that prompt costs. A configured roster, an auth or
+would, with focused review only for impact. A configured roster, an auth or
 data touch, a ready or merge request, or the word "security" is not by itself a big signal. Record the
 size privately from `route`. **The route is decided by `cpipe.py route`, never typed:** the policy
 (tiers and signals) lives in one table there, so every run routes the same way. After the trace run `route <run
 dir>` (bounded), `route <run dir> --inspect`, or `route <run dir> --signal <name>=<what you observed>` for each
 judged big signal (`route --help` lists them; an unknown or bare one is refused). It writes the `Route:` line to
-`now.md`, logs the decision in `run.md` and prints the next read. Without a big signal `step.sh` starts no
-specialist session. Save the trace (owner, callers, the change, the signal) under `## Trace` in
+`now.md`, logs the decision in `run.md` and prints the next read. Independently of size, pass `--signal "impact=<observed risk>"` for changes to stored values,
+destructive operations or access decisions, including refactors. Diff detection supplements this judgment.
+Use a linked worktree with the run at `$(git rev-parse --absolute-git-dir)/cpipe`. For impact, compare identical
+inputs on old and new code, including omitted, null and valid falsy fields for updates. Record storage outcomes,
+not just status codes. Close both automatic items with full final HEAD and evidence after independent review.
+Start with the smallest failing example; expand to required checks. Fetch the actual target before final checks;
+resolve `REFRESH:` before spending time on superseded CI. Recheck on base movement before merge. Save the trace (owner, callers, the change, the signal) under `## Trace` in
 `spec.md`: either route starts from it and nobody explores that ground again. When unsure, start bounded: the
 same signals are rechecked against the actual diff (stage intended new files first) with `route <run dir> --diff <worktree> <base>` after the
 first edit and before any commit or push; an `ESCALATE:` line moves the run up without restarting it. A route

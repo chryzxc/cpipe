@@ -1215,6 +1215,14 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
             pass
         fix.append(f'{record.stem}: run pr-proof on the final published body, screenshots and QA')
     fix += _check_issues(d, run_dir, items, require_checks=not inspection)
+    if any(i["text"] == _IMPACT_REVIEW for i in items):
+        tree = _run_worktree(run_dir)
+        head = tree and _git_out(tree, "rev-parse", "HEAD")
+        for check in (_PRESERVE, _IMPACT_REVIEW):
+            if not head or not any(i["text"] == check and i["status"] == "done" and head in i["evidence"] for i in items):
+                fix.append(f"impact: record proof with full final HEAD: {check}")
+        if not head or not _reviewed_head(run_dir, tree, receipts=list(_review_receipts(run_dir, tree, "review", explicit=True))):
+            fix.append("impact: independent review receipt required in a linked worktree (steps/review.md)")
     if not inspection and (left := unreviewed(run_dir, role="review")):
         fix.append(f"UNREVIEWED: code changed after the last review ({left[0][:9]}..HEAD: {', '.join(left[1][:8])}"
                    f"{' …' if len(left[1]) > 8 else ''}); launch a delta review of exactly that diff before reporting, "
@@ -2434,7 +2442,7 @@ ROUTE_TIERS = {
     "bounded": ("lightweight.md", "Bounded edit", "a code change with no big signal; done in this chat"),
     "full": ("delivery.md", "Full delivery", "a big signal; plan, build, QA, review and the roles it needs"),
 }
-ROUTE_SIGNALS = {  # name: (how it is established, what it means); every one of them routes full
+ROUTE_SIGNALS = {  # size signals; impact adds proof independently below
     "issues": ("judged", "several independent outcomes within this delivery, not sibling deliveries"),
     "open-requirement": ("judged", "a requirement the request, code and product leave open that changes what is built"),
     "cross-layer": ("judged+measured", "new behavior across layers: an endpoint, its data and its screen"),
@@ -2446,6 +2454,11 @@ ROUTE_SIGNALS = {  # name: (how it is established, what it means); every one of 
     "user-asked": ("judged", "the user explicitly requires independent review, a specialist or full delivery; quote only that requirement, not mode flags"),
 }
 BIG_SIGNALS = tuple(ROUTE_SIGNALS)
+ROUTE_SIGNALS["impact"] = ("judged+measured", "changed persistence, destructive or access semantics; focused proof, not size")
+_IMPACT_REVIEW = "Resolve independent review of the affected behavior on the final revision"
+_PRESERVE = "Compare old and new behavior with the same inputs; verify intended change and preserved cases"
+_WRITE = r"(find(ById|One)And(Update|Replace|Delete)|update(One|Many)|delete(One|Many)|replaceOne|bulkWrite)[[:space:]]*\(|\$(set|unset)[[:space:]]*:"
+
 NOT_SIGNALS = ("security", "auth", "permission", "data", "sensitive", "merge", "ready", "roster")  # never on their own
 LARGE_FILES, LARGE_LINES = 8, 300
 _NOT_SOURCE = re.compile(r"(^|/)(tests?|__tests__|spec|cypress|e2e|docs?|fixtures?)/|\.(test|spec)\.[a-z]+$|"
@@ -2474,12 +2487,17 @@ def _measured(worktree, base):
     layers = sorted(n for n, rx in _LAYERS.items() if any(rx.search(f) for *_, f in source))
     if len(layers) >= 3 or {"client", "server"} <= set(layers):
         found["cross-layer"] = "touches " + ", ".join(layers)
+    if source:
+        writes = subprocess.run(["git", "-C", str(worktree), "diff", "--merge-base", base,
+                                 "--name-only", "-G", _WRITE, "--"], capture_output=True, text=True, check=True)
+        if paths := [p for p in writes.stdout.splitlines() if not _NOT_SOURCE.search(p)]:
+            found["impact"] = "changed write in " + paths[0]
     return found
 
 
 def decide(edit, signals):
     """(tier, signal, evidence) from the policy: the cheapest tier the evidence allows, in ROUTE_SIGNALS order."""
-    for name in ROUTE_SIGNALS:
+    for name in BIG_SIGNALS:
         if name in signals:
             return "full", name, signals[name]
     return ("bounded", "", "") if edit else ("inspect", "", "")
@@ -2510,7 +2528,11 @@ def route(run_dir, inspect=False, given=(), diff=None):
     if diff:
         for name, evidence in _measured(*diff).items():
             signals.setdefault(name, "measured: " + evidence)
-    tier, signal, evidence = decide(not inspect or bool(diff), signals)
+    if "impact" in signals:
+        track(run, "add", ["verify", _PRESERVE])
+        track(run, "add", ["review", _IMPACT_REVIEW])
+    impact = any(i["text"] == _IMPACT_REVIEW for i in _items(run))
+    tier, signal, evidence = decide(impact or not inspect or bool(diff), signals)
     before = _route(run) if re.search(r"^Route: ", _execution_mode(run), re.M) else None
     note = ""
     if before == "full" and tier != "full" and _launches(run):
@@ -2519,14 +2541,23 @@ def route(run_dir, inspect=False, given=(), diff=None):
     reason = (f"{signal}: {evidence}" if signal else
               ("no edit: " if tier == "inspect" else "no big signal: ") + (
                   (f"measured worktree from merge base with {diff[1]}, within ~8 files and ~300 lines") if diff else "from the trace"))
+    if impact:
+        reason += " · impact: " + signals.get("impact", "retained") + "; compare behavior and run independent review (steps/review.md)"
     line = f"Route: {tier} · {reason}"
+    if diff:
+        tree, base = diff
+        status = subprocess.run(["git", "-C", str(tree), "merge-base", "--is-ancestor", base, "HEAD"]).returncode
+        if status == 1:
+            note += "\nREFRESH: target moved; integrate before final verification or waiting on CI (steps/publish.md)."
+        elif status:
+            raise SystemExit("route: cannot verify base ancestry")
     _write_route(run, line)
     with open(run / "run.md", "a") as log:
         log.write(f"\n- route {time.strftime('%Y-%m-%dT%H:%M:%S')}: {line}"
                   f"{'' if before in (None, tier) else f' (was {before})'}{note}\n")
     read, part, _ = ROUTE_TIERS[tier]
     move = "ESCALATE: " if before in ("inspect", "bounded") and tier == "full" else ""
-    return f"{move}{line}\nnext: {read} → {part}"
+    return f"{move}{line}{note}\nnext: {read} → {part}"
 
 
 _RULE_CITED = re.compile(r"\brules?\b|rules\.md|\bpolic(y|ies)\b", re.I)

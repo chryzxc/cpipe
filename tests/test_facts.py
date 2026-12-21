@@ -1862,6 +1862,49 @@ def test_route_decides_from_one_policy_and_logs_the_decision(tmp_path):
     assert facts.cap(run, "plan").startswith("CONTEXT:")
 
 
+def test_write_impact_survives_reroute_and_requires_independent_proof(tmp_path):
+    repo = _repo(tmp_path, {"server/routes/save.js": 1})
+    run = tmp_path / "run"
+    run.mkdir()
+    (tmp_path / "gitdir").write_text(str(repo / ".git"))
+    path = repo / "server/routes/save.js"
+    path.write_text("return Summary.findOneAndUpdate(id, changes)\n")
+    out = facts.route(run, diff=(repo, "HEAD"))
+    assert out.startswith("Route: bounded") and "impact" in out
+    assert "impact" in facts.route(run)
+    head = facts._git_out(repo, "rev-parse", "HEAD")
+    for item in facts._items(run):
+        facts.track(run, "set", [item["id"], "done", "proof " + head])
+    assert facts.cap(run, "review", repo) == ""
+    assert "independent review receipt" in facts.gate(run)
+    (run / "logs").mkdir()
+    (run / "logs/query-review-1.md").write_text("review the write")
+    (run / "logs/review-1.txt").write_text(f"APPROVE\ncpipe_head: {head}")
+    assert "independent review receipt" in facts.gate(run)  # legacy text is not a session
+    (run / "logs/review-1.txt").write_text(
+        f"APPROVE\nsession_id: review-session\ncpipe_profile: reviewer\ncpipe_resume: none\ncpipe_head: {head}\nexit 0")
+    assert "independent review receipt" not in facts.gate(run)
+    assert "UNREVIEWED" in facts.gate(run)  # local edits still need coverage
+    assert len(facts._items(run)) == 2
+    subprocess.run(["git", "-C", str(repo), "commit", "-qam", "change update"], check=True)
+    assert "full final HEAD" in facts.gate(run)
+    assert "impact" in facts.route(run, given=["impact=partial update clears stored fields"])
+    assert len(facts._items(run)) == 2
+    assert facts.route(run, given=["contract=changed the shared schema"]).startswith("ESCALATE: Route: full")
+
+
+def test_diff_warns_before_verifying_a_stale_branch_not_test_fixtures(tmp_path):
+    repo = _repo(tmp_path, {"tests/save.js": 1})
+    run = tmp_path / "run"
+    run.mkdir()
+    (repo / "tests/save.js").write_text("db.updateOne({})")
+    assert "impact" not in facts.route(run, diff=(repo, "HEAD"))
+    subprocess.run(["git", "-C", str(repo), "checkout", "--", "tests/save.js"], check=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "--detach", "HEAD~1"], check=True)
+    out = facts.route(run, diff=(repo, "main"))
+    assert "REFRESH:" in out and "impact" not in out
+
+
 def test_route_escalates_before_the_first_commit(tmp_path):
     repo = _repo(tmp_path, {"server/a.js": 1})
     run = tmp_path / "run"

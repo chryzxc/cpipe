@@ -1286,7 +1286,7 @@ def _start(ctx, raw):
                 if auto else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
         if not resume and kanban:
             text += ("Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
-                     "run, including parallel lanes. Do not create role cards; only full deliveries use direct profile sessions "
+                     "run, including parallel lanes. Do not create role cards; full deliveries and focused impact reviews use direct profile sessions "
                      "under that card. Only the coordinator updates the card.\n\n")
         if ctx.inject_message(text + task, role="user",
                               session_key=key):

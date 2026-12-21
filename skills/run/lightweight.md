@@ -33,8 +33,10 @@ reads and checks the same way.
 
 ## Bounded edit
 
-**One pass, one owner in this chat.** Do not start a supervisor, dispatch specialists, or split the work
-into planning, build, QA and review sessions. Use the verified trace in `spec.md` as the plan: add the
+**One pass, one owner in this chat.** Do not start a supervisor or split ordinary work into sessions.
+For `impact` only, keep implementation here and launch the configured independent reviewer via `step.sh`
+(`roles.md`, `steps/review.md`, including applicable security). Review the frozen commit and preservation
+cases while other checks run; reconcile findings and verify deltas. No self-approval. Use the verified trace in `spec.md` as the plan: add the
 preservation case and acceptance checks there, linked to the tracker. Confirm a clean worktree on the intended
 base; reuse it or follow the project's worktree convention. Recheck the trace only if the revision differs.
 
