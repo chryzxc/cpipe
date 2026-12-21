@@ -145,6 +145,28 @@ def _unrooted(text, root):
     return text
 
 
+def _diagnostic_detail(text):
+    text = re.sub(r'\b(GENERATED|Report generated on) +(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) '
+                  r'\d{1,2}, \d{4} \d{1,2}:\d{2} +[AP]M\b', r'\1 <time>', text)
+    # Status assertions often include the request path. Number generated object
+    # segments by first use so repeated and distinct references stay distinct.
+    if re.fullmatch(r'/[\w./-]+\s+[1-5]\d\d\s+!==\s+[1-5]\d\d\s*', text):
+        ids = {}
+
+        def object_id(match):
+            return f'<object:{ids.setdefault(match[0], len(ids))}>'
+
+        text = re.sub(r'(?<=/)[a-f0-9]{24}(?=[/\s])', object_id, text)
+    # Keep the fatal reason, signal, modules and relative offsets. Only the
+    # process header, absolute frame addresses and register values vary per run.
+    if 'Failed to launch the browser process:' in text and 'Received signal ' in text:
+        text = re.sub(r'(?m)^\[\d+:\d+:\d{4}/\d{6}\.\d+:(?=FATAL:)', '[', text)
+        text = re.sub(r'(?m)^(#\d+ )0x[\da-f]+(?= \([^)\n]+\+0x[\da-f]+\))', r'\1<addr>', text)
+        text = re.sub(r'\b(r(?:[89]|1[0-5])|[abcd]x|[ds]i|[bsi]p|efl|cgf|erf|trp|msk|cr2): [\da-f]{16}\b',
+                      r'\1: <reg>', text)
+    return text
+
+
 def _signature(out, name, detail, root):
     if detail and detail.strip():
         normalized = ' '.join(VOLATILE.sub('<time>', _unrooted(detail, root)).split())
@@ -164,6 +186,7 @@ def _junit(files, root):
                 if child.tag in ('failure', 'error'):
                     detail = child.get('message') or child.text
                     if detail:
+                        detail = _diagnostic_detail(detail)
                         _signature(out, name, f"{child.tag}:{child.get('type', '')}:{detail}", root)
     return out
 
