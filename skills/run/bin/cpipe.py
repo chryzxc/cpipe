@@ -659,7 +659,34 @@ def _images(markdown):
 def _published(pr, fields, run):
     reply = run(['gh', 'pr', 'view', str(pr), '--json', fields], capture_output=True, text=True, timeout=20)
     if reply.returncode:
-        raise ValueError('cannot read the published pull request')
+        if 'baseRefOid' not in fields.split(',') or 'Unknown JSON field: "baseRefOid"' not in reply.stderr:
+            raise ValueError('cannot read the published pull request')
+        requested = [f for f in fields.split(',') if f != 'baseRefOid']
+        lookup = list(dict.fromkeys(requested + ['url', 'headRefOid']))
+        view = run(['gh', 'pr', 'view', str(pr), '--json', ','.join(lookup)], capture_output=True, text=True, timeout=20)
+        if view.returncode:
+            raise ValueError('cannot read the published pull request')
+        data = json.loads(view.stdout)
+        if not isinstance(data, dict) or not all(f in data for f in lookup):
+            raise ValueError('incomplete published pull request')
+        match = re.fullmatch(r'https://github\.com/([\w-]+)/([\w.-]+)/pull/([1-9]\d*)', str(data['url']))
+        if not match:
+            raise ValueError('cannot identify the published pull request')
+        owner, repo, number = match.groups()
+        rest = run(['gh', 'api', f'repos/{owner}/{repo}/pulls/{number}'], capture_output=True, text=True, timeout=20)
+        if rest.returncode:
+            raise ValueError('cannot read the published pull request base')
+        remote = json.loads(rest.stdout)
+        if not isinstance(remote, dict) or not all(isinstance(remote.get(k), dict) for k in ('base', 'head')):
+            raise ValueError('incomplete published pull request base or head')
+        base = remote['base'].get('sha')
+        if (remote.get('html_url') != data['url'] or remote['head'].get('sha') != data['headRefOid']
+                or ('body' in requested and (remote.get('body') or '') != data['body'])
+                or not all(isinstance(s, str) and re.fullmatch(r'[a-f0-9]{40}', s)
+                           for s in (base, data['headRefOid']))):
+            raise ValueError('published pull request changed during read')
+        data['baseRefOid'] = base
+        return {f: data[f] for f in fields.split(',')}
     return json.loads(reply.stdout)
 
 

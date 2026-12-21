@@ -32,6 +32,25 @@ def test_published_rejects_inconsistent_rest_head():
         facts._published(url, 'url,headRefOid,baseRefOid', run)
 
 
+@pytest.mark.parametrize('change', [{'body': 'edited'}, {'head': None}, {'base': None},
+                                    {'base': {'sha': 'invalid'}}, {'html_url': 'wrong'}])
+def test_legacy_pr_read_rejects_stale_or_incomplete_data(change):
+    url = 'https://github.com/example/project/pull/9'
+    head = '1' * 40
+    replies = iter([SimpleNamespace(returncode=1, stderr='Unknown JSON field: "baseRefOid"'),
+                    SimpleNamespace(returncode=0, stdout=json.dumps(dict(url=url, headRefOid=head, body='QA'))),
+                    SimpleNamespace(returncode=0, stdout=json.dumps({
+                        'html_url': url, 'head': {'sha': head}, 'base': {'sha': '2' * 40}, 'body': 'QA', **change}))])
+    with pytest.raises(ValueError):
+        facts._published(url, 'headRefOid,baseRefOid,body', lambda *a, **kw: next(replies))
+
+
+def test_legacy_pr_read_does_not_retry_unrelated_errors():
+    replies = iter([SimpleNamespace(returncode=1, stderr='permission denied')])
+    with pytest.raises(ValueError):
+        facts._published('9', 'headRefOid,baseRefOid', lambda *a, **kw: next(replies))
+
+
 def test_published_pr_proof_follows_real_body_images_head_and_qa(tmp_path, monkeypatch):
     closed(tmp_path)
     for tree in ("base", "head"):
