@@ -378,6 +378,58 @@ def test_the_watcher_queues_the_next_turn_until_the_run_is_done(tmp_path, monkey
 
 
 
+def test_stopped_lanes_keep_dispatch_instructions_and_surface_exhaustion(tmp_path, monkeypatch):
+    monkeypatch.delenv("CPIPE_STEP", raising=False)
+    monkeypatch.setattr(cpipe, "_run_dir", lambda _: tmp_path)
+    monkeypatch.setattr(cpipe, "_gate", lambda *_: "FIX: RESUME 1, RESUME 2 (parallel.md, A lane's result)")
+    monkeypatch.setattr(cpipe, "_waiting", lambda *_: True)  # unrelated worker
+    monkeypatch.setattr(cpipe, "_subagent", lambda _: False)
+    monkeypatch.setattr(cpipe, "_queue", lambda ctx, sid, text: ctx.inject_message(text, "user", sid))
+    chat = _Chat()
+    hooks = {}
+    chat.register_skill = lambda *_: None
+    chat.register_hook = hooks.__setitem__
+    cpipe.register(chat)
+    verify = hooks["pre_verify"](session_id="s", final_response="⏳ waiting")
+    assert verify and "delegate_task" in verify["message"]
+    for n in range(cpipe.GIVE_UP + 1):
+        msg = chat.sent[-1] if chat.sent else "[cpipe watcher] continue"
+        hooks["pre_llm_call"](session_id="s", turn_id=str(n), user_message=msg)
+        result = hooks["transform_llm_output"](session_id="s", turn_id=str(n), response_text="[SILENT]")
+    assert len(chat.sent) == cpipe.GIVE_UP
+    assert all("delegate_task" in m and "lean.py batch" in m and str(tmp_path) in m for m in chat.sent)
+    assert "[SILENT]" not in result and "RESUME 1, RESUME 2" in result and "paused" in result
+
+
+def test_lost_completion_rechecks_owner_and_recovers_once(tmp_path, monkeypatch):
+    import types
+    monkeypatch.delenv("CPIPE_STEP", raising=False)
+    monkeypatch.setattr(cpipe, "_run_dir", lambda _: tmp_path)
+    monkeypatch.setattr(cpipe, "_subagent", lambda _: False)
+    monkeypatch.setattr(cpipe, "_waiting", lambda *_: True)
+    monkeypatch.setattr(cpipe, "_facts", lambda: types.SimpleNamespace(_session=lambda sid: {"id": sid, "ended": None}))
+    monkeypatch.setattr(cpipe, "_queue", lambda ctx, sid, text: ctx.inject_message(text, "user", sid))
+    ticks = []
+    monkeypatch.setattr(cpipe, "_later", lambda callback: ticks.append(callback))
+    gate = ["WAIT: lanes 1 running"]
+    monkeypatch.setattr(cpipe, "_gate", lambda *_: gate[0])
+    chat = _Chat()
+    for turn in ("a", "b"):
+        cpipe._watch(chat, session_id="lost", turn_id=turn, assistant_response="⏳ waiting")
+    ticks.pop(0)()  # superseded
+    ticks.pop(0)()  # still running
+    assert not chat.sent and len(ticks) == 1
+    gate[0] = "FIX: RESUME 1 (parallel.md, A lane's result)"
+    ticks.pop()()
+    assert len(chat.sent) == 1 and "RESUME 1" in chat.sent[0] and not ticks
+    gate[0] = "WAIT: lanes 1 running"
+    cpipe._watch(chat, session_id="lost", turn_id="c", assistant_response="waiting")
+    (tmp_path / "hold.json").write_text('{"words":"stop"}')
+    gate[0] = "FIX: RESUME 1"
+    ticks.pop()()
+    assert len(chat.sent) == 1 and not ticks
+
+
 def test_live_worker_does_not_mask_refill(tmp_path, monkeypatch):
     monkeypatch.delenv("CPIPE_STEP", raising=False)
     monkeypatch.setattr(cpipe, "_run_dir", lambda _: tmp_path)

@@ -165,6 +165,7 @@ def register(ctx):
         turns = {}
 
         def before(session_id="", turn_id="", user_message="", **_):
+            _monitors.pop(session_id, None)
             new_turn = not turn_id or turns.get(session_id, (None,))[0] != turn_id
             if turn_id and session_id and not os.environ.get("CPIPE_STEP"):
                 if len(turns) >= 128:
@@ -187,7 +188,7 @@ def register(ctx):
             notice = _watch(ctx, session_id=session_id, turn_id=turn_id, user_message=current[1],
                             assistant_response=response_text)
             reply = _text(response_text)
-            if notice == PROMPT_PENDING or (notice and "❓" in reply):
+            if notice == PROMPT_PENDING or (notice and ("❓" in reply or reply.strip() == "[SILENT]")):
                 return notice
             return f"{reply}\n\n{notice}" if reply and notice else notice
 
@@ -689,6 +690,18 @@ def _refusal_rejected(run):
     return REFUSAL_REJECTED.format(reason=rejected) if claimed and rejected else ""
 
 
+def _refill(run, verdict):
+    if not run or not verdict.startswith(("FIX: START ", "FIX: RESUME ")):
+        return ""
+    import shlex
+    preview = shlex.join(["python3", str(SKILL.parent / "bin/lean.py"), "batch", str(run)])
+    return (f"Recheck `{preview}` now. Match live owners by exact lane; a handoff, old wake ID or another "
+            "worker is not ownership. Respect holds, refusals, approvals and capacity. Follow parallel.md Lean "
+            "dispatch: record only eligible lanes (--record with --dispatch per lane), then refill via "
+            "delegate_task from saved checkpoints in this turn. Never duplicate a worker. Verify launch; "
+            "if unavailable, identify the exact blocker instead of waiting for a stopped worker.")
+
+
 def _unfinished(session_id="", final_response="", user_message="", **_):
     """pre_verify: the chat is about to end its turn. While `cpipe.py gate` says FIX, only a wait or pause line
     (⏳) with work running may end it (ASK, only the user's answers left, requires a clarify call); anything else (a question, a "not ready" summary, a wait on nothing)
@@ -701,12 +714,15 @@ def _unfinished(session_id="", final_response="", user_message="", **_):
         if _provider_pause(run) or _held(run):
             return None
 
+        verdict = _gate(run, session_id)
+        if refill := _refill(run, verdict):
+            return {"action": "continue", "message": _their_word(run, user_message) + _refusal_rejected(run) +
+                    _short(verdict, 1500) + "\n" + refill}
         if reply.startswith("⏳"):
             ids = _wake_ids(run, reply)
             if ids:
                 return None if _waiting(session_id, ids) else {"action": "continue", "message": STALE_WAIT}
             return None if _waiting(session_id) else {"action": "continue", "message": IDLE_WAIT}
-        verdict = _gate(run, session_id)
         if _decision(verdict) and not _asked(session_id, verdict):
             return {"action": "continue", "message": ASKS["ask"]}
         if not verdict.startswith("FIX"):
@@ -905,9 +921,48 @@ def _independent_work(ctx, session_id, run):
     return 'cpipe is checking for independent work; the blocked requirement remains open.'
 
 
+_monitors = {}
+
+
+def _later(callback):
+    import threading
+    timer = threading.Timer(60, callback)
+    timer.daemon = True
+    timer.start()
+
+
+def _monitor(ctx, sid, run):
+    """A completion notification can disappear. Only wake the same idle dispatcher on a gate change."""
+    import contextvars
+    context = contextvars.copy_context()
+    token = _monitors[sid] = object()
+
+    def tick():
+        if _monitors.get(sid) is not token:
+            return
+        try:
+            owner = _facts()._session(sid)
+            if (not owner or owner["id"] != sid or owner["ended"] is not None or
+                    _run_dir({"session_id": sid}) != run or not run.is_dir() or _held(run) or _provider_pause(run)):
+                return
+            verdict = _gate(run, sid)
+            if _monitors.get(sid) is not token:
+                return
+            if verdict.startswith("WAIT: lanes "):
+                _later(lambda: context.run(tick))
+                return
+            _monitors.pop(sid, None)
+            _watch(ctx, session_id=sid, turn_id=f"reconcile-{time.time_ns()}", user_message="[cpipe watcher] reconcile")
+        except Exception:
+            logger.warning("cpipe could not reconcile idle dispatcher", exc_info=True)
+
+    _later(lambda: context.run(tick))
+
+
 def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="", conversation_history=None):
     """Check the registered run, not the transcript. Return a status notice only when resuming or blocked."""
     try:
+        _monitors.pop(session_id, None)
         if not session_id or os.environ.get("CPIPE_STEP") or _halt(_text(user_message)):
             return  # a role's session ends on its step; a lane (a sub-agent) is resumed by its dispatcher
         run = _run_dir({"session_id": session_id})
@@ -925,13 +980,14 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             # Live workers do not excuse unused slots or an unanswered question.
             pending = _gate(run, session_id) if run else ""
             unanswered = _decision(pending) and not _asked(session_id, pending)
-            if not pending.startswith(("FIX: START ", "FIX: RESUME ")) and not unanswered:
+            if not pending.startswith(("FIX: START ", "FIX: RESUME ", "WAIT: lanes ")) and not unanswered:
                 return
         if _provider_pause(run):
             return _independent_work(ctx, session_id, run)
         verdict = pending if pending is not None else (_gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent))
-        if verdict.startswith("WAIT: lanes ") and _waiting(session_id):
-            return  # The live dispatcher gets a completion event even for a plain-text status.
+        if run and verdict.startswith("WAIT: lanes "):
+            _monitor(ctx, session_id, run)
+            return
         if run and verdict.startswith(('PASS:', 'NEEDS-USER:')):
             final = run / 'report.md'
             if final.is_file() and final.read_text().strip() == response.strip():
@@ -956,12 +1012,11 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         # The limit caps synthetic wakes, not the model's ability to act on a new user turn.
         if n > GIVE_UP:
             if _text(user_message).lstrip().startswith('[cpipe watcher]'):
-                return "cpipe paused: repeated recovery turns did not change the gate. The run is still open."
+                return f"cpipe paused after {GIVE_UP} recovery attempts. Still open: {_short(verdict, 500)}"
             return  # the ordinary turn already saw the gate; preserve its answer
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT and ask != "ask" else (STALE_WAIT if ids else ASKS[ask])
-        if verdict.startswith(("FIX: START ", "FIX: RESUME ")) and n < STUCK_AT:
-            hint = ("Reconcile live owners, limits and holds; refill all eligible lanes now (parallel.md, Lean dispatch). "
-                    "Handle independent blockers separately. Never duplicate a worker.")
+        if refill := _refill(run, verdict):
+            hint = (f"Attempt {n}: previous recovery did not change the dispatch list. " if n >= STUCK_AT else "") + refill
         accepted = _queue(ctx, session_id, _their_word(run, user_message) + _refusal_rejected(run) +
                           WATCH.format(verdict=_short(verdict, 1500), ask=hint))
         if not accepted:
