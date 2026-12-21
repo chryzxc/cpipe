@@ -70,7 +70,7 @@ last checkpoint once, not every wake. On a stalled strategy steer once to the la
 2. **Lanes.** One folder per issue, `<batch dir>/<n>/`, numbered from 1, each with an empty `inbox.md` and a
    `brief.md` that starts with `# <the issue in one line>` and then says, in this order:
    - Load the skill cpipe:run with skill_view (without skill_view, read `<skill dir>/SKILL.md` with your file
-     tool) and deliver this one issue as a lane of a parallel batch: follow `lane.md` and `delivery.md`.
+     tool) and deliver this one issue as a lane of a parallel batch: follow `lane.md` and the shared `SKILL.md` route before choosing the delivery steps.
      The Hermes root: `<root>`. Lane folder: `<lane dir>`. Repository: `<its repository>`. Run it
      unattended to the report: this is my last message, so never stop to ask or wait.
    - The issue in full: its number or link and everything the user said about it.

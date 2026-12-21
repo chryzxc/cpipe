@@ -1123,8 +1123,8 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     """Check local work and explicit requirements, then user actions. Hosted CI is advisory."""
     if any((p / "brief.md").exists() for p in Path(run_dir).iterdir()):  # a --parallel batch: its lanes decide
         return _batch_gate(run_dir)
-    if _drafting(run_dir):  # --spec: the user and the planner are still working out what to build
-        return "SPEC: the plan profile is working out the spec with the user (spec.md, --spec)"
+    if _drafting(run_dir):  # --spec: the user has not agreed to the spec yet
+        return "SPEC: working out the spec with the user (spec.md, --spec)"
     fix, ask, user = [], [], []
     items = _items(run_dir)
     inspection = _route(run_dir) == 'inspect'
@@ -1852,14 +1852,14 @@ def _told(run_dir):
 
 
 def _launch_text(line):
-    """True for a line of cpipe's own run text (__init__.py START, SPEC_START, CONTINUE), not the user's."""
+    """True for a line of cpipe's own run text (__init__.py start and resume prompts), not the user's."""
     global _LAUNCH
     if _LAUNCH is None:
         try:
             spec = importlib.util.spec_from_file_location("cpipe_plugin", Path(__file__).resolve().parents[3] / "__init__.py")
             plugin = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(plugin)
-            _LAUNCH = _fold(" ".join((plugin.START, plugin.SPEC_START, plugin.CONTINUE,
+            _LAUNCH = _fold(" ".join((plugin.START, plugin.AUTO_START, plugin.SPEC_START, plugin.CONTINUE,
                                       *getattr(plugin, "OLD_SCOPES", ()))))
         except (OSError, AttributeError, SyntaxError):
             _LAUNCH = ""
@@ -2435,7 +2435,7 @@ ROUTE_TIERS = {
     "full": ("delivery.md", "Full delivery", "a big signal; plan, build, QA, review and the roles it needs"),
 }
 ROUTE_SIGNALS = {  # name: (how it is established, what it means); every one of them routes full
-    "issues": ("judged", "several independent issues or outcomes, each needing its own proof"),
+    "issues": ("judged", "several independent outcomes within this delivery, not sibling deliveries"),
     "open-requirement": ("judged", "a requirement the request, code and product leave open that changes what is built"),
     "cross-layer": ("judged+measured", "new behavior across layers: an endpoint, its data and its screen"),
     "contract": ("judged+measured", "a new or changed shared contract: API shape, schema, migration, shared component"),
@@ -2443,7 +2443,7 @@ ROUTE_SIGNALS = {  # name: (how it is established, what it means); every one of 
     "new-flow": ("judged", "a new screen or user flow that needs design"),
     "large-diff": ("measured", "beyond ~8 source files or ~300 changed lines"),
     "release": ("judged", "a release"),
-    "user-asked": ("judged", "the user asked for a spec, lanes, a Kanban card, independent review or a named bot"),
+    "user-asked": ("judged", "the user explicitly requires independent review, a specialist or full delivery; quote only that requirement, not mode flags"),
 }
 BIG_SIGNALS = tuple(ROUTE_SIGNALS)
 NOT_SIGNALS = ("security", "auth", "permission", "data", "sensitive", "merge", "ready", "roster")  # never on their own
@@ -2539,6 +2539,9 @@ def _quoted_instruction(run, evidence):
     for quote in re.findall(r'"([^"]+)"', evidence.translate(_QUOTES)):
         quote = " ".join(quote.lower().split())
         if len(quote.split()) >= 3 and quote in said:
+            if re.search(r"(?<!\S)(?:/cpipe\b|(?:--|[—–])\w)", quote):
+                raise SystemExit("route: a mode is not scope evidence; quote only the explicit specialist, "
+                                 "independent review or full delivery request, otherwise omit user-asked")
             return True
     return False
 

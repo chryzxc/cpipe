@@ -1907,6 +1907,18 @@ def test_route_refuses_rules_as_signals_and_user_asked_needs_the_users_words(tmp
     assert out.startswith("Route: full · user-asked")
 
 
+@pytest.mark.parametrize("mode", ["--parallel", "--kanban --parallel", "--inherit", "--spec",
+                                  "--classic", "--budget small", "/cpipe-kanban", "run --parallel"])
+def test_modes_do_not_supply_scope_evidence(tmp_path, mode):
+    request = f"{mode} fix the date filter and push it"
+    (tmp_path / "now.md").write_text(f"## Instructions\n{request}\nhave @sentry review it\n")
+    with pytest.raises(SystemExit, match="mode"):
+        facts.route(tmp_path, given=[f'user-asked="{request}"'])
+    assert facts.route(tmp_path, inspect=True).startswith("Route: inspect")
+    assert facts.route(tmp_path).startswith("Route: bounded")
+    assert facts.route(tmp_path, given=['user-asked="have @sentry review it"']).startswith("ESCALATE: Route: full")
+
+
 def test_note_writes_the_checkpoint_in_one_command(tmp_path):
     """ClimateRX #6089: 37 separate now.md patches, each resending the whole chat."""
     run = tmp_path / "run"

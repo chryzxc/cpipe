@@ -112,7 +112,7 @@ yourself:
 Write `spec.md` from the request and any planning the user did in the chat before the run, add each R, C, D and L
 line to the checklist, and reconcile it with what explore found
 (`skill_view(name='cpipe:run', file_path='spec.md')`). A plan the user made first is the spec, not this plan:
-step 5 still runs on the plan profile. With `--spec`, the plan profile works out the spec with the user first
+step 5 still runs on the plan profile. With `--spec`, use the spec already agreed in the owning chat
 (`spec.md`, --spec). Never stop to ask (`lifecycle.md`, Unattended).
 List what the request leaves open: a product decision, which of
 two behaviors is wanted, which base or tenant, an external system you have no access to. A question one of the

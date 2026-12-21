@@ -1,7 +1,8 @@
 # cpipe: in a lane of a `--parallel` batch
 
 The brief names a lane folder: this sub-agent delivers that one issue through the whole flow of `cpipe:run`,
-with these differences. `parallel.md` is the dispatcher's file: a lane never loads it.
+with these differences. Apply `SKILL.md` Route to this issue alone. This lane is the in-chat owner for
+`lightweight.md`; use `delivery.md` only for a full verdict. `parallel.md` is the dispatcher's file: a lane never loads it.
 
 - **Board tracking.** Keep the parent's `Board:` and `Tracking card:` in `## Execution mode` so every specialist
   brief inherits the same binding. Only the parent writes the board. If `lanes` reports a legacy handoff, the
@@ -63,4 +64,4 @@ with these differences. `parallel.md` is the dispatcher's file: a lane never loa
 - **Taken over.** When `active` says this chat took the lane over (the lane had stopped and the user
   continued it here), this is a chat like any other from then on: run and wait on role steps as `roles.md`, Run
   says. The dispatcher leaves the lane to this chat and posts the run's `report.md` (`steps/report.md`, Report).
-- **The report** is this sub-agent's final reply, in the sections of `steps/report.md`; the dispatcher posts it.
+- **The report** is this sub-agent's final reply, using the selected route's checked `report.md`; the dispatcher posts it.

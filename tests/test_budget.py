@@ -106,6 +106,11 @@ def test_continue_reuses_the_loaded_skill():
     assert ctx.text.startswith(cpipe.MARKS[0]) and cpipe.SCOPE in ctx.text
     assert "route first" in ctx.text and "supervised.md" in ctx.text and reply == ""
     assert ctx.text.endswith("fix the date filter")
+    for mode in ("--classic", "--spec", "--parallel", "--kanban", "--inherit", "--budget small",
+                 "--kanban --parallel --spec --inherit --budget small", "feedback", "--continue", "--restart"):
+        cpipe._start(ctx, f"{mode} fix the date filter")
+        assert cpipe.ROUTE_FIRST in ctx.text, mode
+        assert ctx.text.endswith(f"{mode} fix the date filter")
     cpipe._start(ctx, "--classic fix the date filter")
     assert ctx.text.startswith("Load the skill cpipe:run") and cpipe.SCOPE in ctx.text
     assert "Lanes" in cpipe._start(ctx, "--parallel fix #1 and #2") and ctx.text.endswith("--parallel fix #1 and #2")

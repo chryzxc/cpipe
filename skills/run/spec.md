@@ -2,7 +2,7 @@
 
 What the user asked for, line by line, checked against the code, and the questions where the two disagree. Every
 run writes it in plan step 4 (`steps/plan.md`), from the request and any planning the user did before the run
-(Planned before the run), or with the user first on the plan profile with `--spec`. It lives in
+(Planned before the run), or with the user first in chat with `--spec`. It lives in
 `<run dir>/spec.md`; the plan is built from it and the delivery proves it line by line.
 
 ## Format
@@ -139,7 +139,7 @@ builder's plan:
   words: the planner builds on it, and where the code contradicts it, that is a Reconcile row and a question.
 - **A question that conversation already answered** is never asked again.
 
-The planner still runs (`steps/plan.md`, step 5, on the plan profile): a spec says what to build and how it
+For full delivery the planner still runs (`steps/plan.md`, step 5, on the plan profile): a spec says what to build and how it
 works, often not completely, and the plan fills in what the builder needs, from the code, the standard approach
 and the steps. Where the plan adds a decision of its own it is an I line; where it would change an R, C or D line
 it is a question.
@@ -155,32 +155,13 @@ for the new line. The Where it shows line is proven on the screen, against the u
 
 ## --spec
 
-With `--spec` at the start of the task, the plan profile works out the spec with the user before any code: its
-bot, model and skills, whatever this chat runs on. How it asks is its own setup (its brainstorming or planning
-skills); cpipe only carries the conversation and takes the result. Without a plan profile, the profile that plans
-in its place (`roles.md`) does it.
+The owning chat works out the spec before dispatch, design, planning or implementation. Use the scope trace,
+not full setup. Save `Status: drafting` under the `spec.md` title so `gate` says `SPEC` until agreement.
+Show the relevant existing behavior, where the change fits and the proposed requirements in Hermes clarify.
+Ask up to five independent questions at once, recommendations first. Request agreement or corrections there.
+Keep submitted answers verbatim; silence, cancellation and skipped answers are not agreement. Repeat only for
+new decisions or revisions. If a specialist is explicitly required, honor that requirement through the shared route.
 
-1. **Set up** as any run (`steps/setup.md`), and write `spec.md` with the line `Status: drafting` under its
-   title. While it says so, `gate` says `SPEC` and the turn may end on the planner's message.
-2. **Hand it over.** Brief the plan profile (`roles.md`, Handing a step to a role). The brief says this is the
-   spec conversation with the user, and leaves out the run's unattended wording (keep working, go with a
-   recommendation, ask only when needed): those are for after the spec is agreed. Explore (`steps/plan.md`,
-   step 2), then work out with the user what to build, using its own skills, step by step until the idea is
-   complete: as many questions and rounds as it takes, no limit from cpipe. It runs in a session of its own, where
-   no one sees a clarify or question tool: every message for the user is its final reply, and the brief says so.
-   The brief also asks it to end each reply with its questions for this round, at most five, one per line as
-   `Q: <question> | <choice> | <choice> …` (its recommended choice first, at most four choices, none for an
-   open question), and to read the answers that come back as `Q: <question> → <answer>` lines. When the user
-   agrees, it writes `spec.md` in this file's format, reconciled with the code, with `Status: agreed`, each
-   agreed design choice a D line, where it shows included (Where it shows). It writes no plan and no code.
-   Its first message starts from what explore found, before any question, so the user can correct the picture
-   first: the existing features this change joins or resembles, how they work and look today and where the new
-   part would go among them, by file and line, and for a screen what it shows now.
-3. **Carry it.** Put the planner's questions in one Hermes clarify form, one per `Q:` line with choices
-   in order, none for open questions. Include the context in the form, not a separate chat message.
-   If no question is supplied, request agreement or corrections to the proposal in the form.
-   Resume the planner with submitted `Q: <question> → <answer>` lines verbatim. Never infer agreement
-   from silence. Keep drafting until agreed; do not start design, planning or building while waiting.
-4. **Agreed.** When `spec.md` says `Status: agreed`, the run goes on unattended from plan step 5, the plan
-   written in the same plan profile session, and builds and proves the spec line by line. A question later in
-   the run is asked as in Asking mid-run.
+On explicit agreement write `Status: agreed` and the agreed choices in this file's format. Preserve the trace
+and pass the applicable requirements to each delivery. Use `SKILL.md` Route on the agreed scope, then prove
+each requirement under the selected route. Never infer publication authority from spec agreement.

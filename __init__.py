@@ -28,20 +28,23 @@ OLD_SCOPES = ("Stick to the task's scope and never ask me for it: what the task 
               "this run. A limit I wrote myself (only these PRs, only this screen) holds the same way. Only "
               "credentials, destructive actions, what leaves this machine beyond what I asked for, and the approvals "
               "Hermes asks are mine.",)
+ROUTE_FIRST = ("route first with cpipe.py route for each delivery, including each lane. Modes do not set scope. "
+               "Use the verdict before starting specialists or full checks. ")
 START = ("Load the skill cpipe:run with skill_view (without skill_view, read {skill} with your file tool) and follow "
          "it to deliver this task: its files decide how the work is done, whichever profile this chat is. The "
-         "Hermes root: {root}. Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), "
+         "Hermes root: {root}. In-chat mode: " + ROUTE_FIRST +
+         "Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), "
          "keep working while they are open, and wait on them only when nothing else is left. " + SCOPE + "\n\n")
 # The skill chooses the engine from the trace, not the command's wording.
 AUTO_START = ("Load the skill cpipe:run with skill_view (without skill_view, read {skill} with your file tool). "
-              "Auto mode: route first. Inspect and bounded work stay in this chat; for an initial full verdict "
+              "Auto mode: " + ROUTE_FIRST + "Inspect and bounded work stay in this chat; for an initial full verdict "
               "follow supervised.md instead of delivery.md. The Hermes root: {root}. " + SCOPE + "\n\n")
-# --spec: the spec is worked out with the user first, so the unattended wording above must not reach the planner.
+# --spec: the spec is worked out with the user first, so omit the unattended wording until agreement.
 SPEC_START = START.replace(
     "Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), keep working while "
     "they are open, and wait on them only when nothing else is left.",
     "Work out the spec with me first (cpipe:run, spec.md, --spec): nothing is designed, planned or built until I "
-    "agree to it, and every reply of the planner comes to me, questions or not. Once I agree, run it to the report "
+    "agree to it, and you present the proposal in this chat. Once I agree, run it to the report "
     "without stopping.")
 assert SPEC_START != START
 
@@ -49,7 +52,8 @@ assert SPEC_START != START
 CONTINUE = ("Continue the cpipe run in this chat: load skill_view(name='cpipe:run', file_path='continue.md') and "
             "follow it. Load the skill cpipe:run itself with skill_view again unless this chat has its version "
             "{version} (without skill_view, read {skill} with your file tool). The "
-            "Hermes root: {root}. Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), "
+            "Hermes root: {root}. Preserve the saved route; for missing or changed scope, " + ROUTE_FIRST +
+            "Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), "
             "keep working while they are open, and wait on them only when nothing else is left. " + SCOPE + "{verdict}\n\n")
 MARKS = (START[:30], CONTINUE[:30])  # how the chat's run messages start
 
@@ -99,7 +103,7 @@ answer is queued privately while the work goes on, and asked with a notification
 ✅ done · ⏳ waiting, resumes on its own · ❓ your answer needed · ⚠️ problem, handled"""
 
 LANES = "\n- **Lanes:** each issue in a sub-agent of this chat (open it from the chat to watch), up to 4 at once"
-SPEC = "\n- **Spec:** first worked out with your plan profile, here in this chat; then the run builds on its own"
+SPEC = "\n- **Spec:** first agreed here in this chat; then the run builds on its own"
 BOARD = "\n- **Board:** one tracking card; any specialist work runs in separate profile sessions"
 
 
@@ -349,8 +353,8 @@ def _pinned(info):
 
 STEERING = ("[cpipe] A cpipe run is going in this chat and this message arrived mid-run: it is steering, not a new "
             "task (lifecycle.md, Unattended). Do what it asks as part of the run, answer it in one "
-            "line before the run's next action when it asks you to act. An answer to a ❓ question goes into spec.md and closes its item; while spec.md says drafting, the "
-            "message is the user's reply to the planner: pass it on word for word (cpipe:run, spec.md). A message that "
+            "line before the run's next action when it asks you to act. Record spec answers verbatim in spec.md and close the answered items. "
+            "While drafting, get explicit agreement in this chat (cpipe:run, spec.md). A message that "
             "tells you to stop or cancel the run, or not to use cpipe, is not steering: it ends the run now "
             "(lifecycle.md, The user ends the run).")
 
@@ -1282,7 +1286,7 @@ def _start(ctx, raw):
                 if auto else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
         if not resume and kanban:
             text += ("Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
-                     "run, including parallel lanes. Do not create role cards; spawn specialists through direct profile sessions "
+                     "run, including parallel lanes. Do not create role cards; only full deliveries use direct profile sessions "
                      "under that card. Only the coordinator updates the card.\n\n")
         if ctx.inject_message(text + task, role="user",
                               session_key=key):

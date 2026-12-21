@@ -168,7 +168,8 @@ def test_lane_loads_its_own_short_file_not_the_dispatcher_file():
     parallel = (root / 'parallel.md').read_text()
     lane = (root / 'lane.md').read_text()
     # The dispatcher's batch procedure stays out of every lane's context.
-    assert 'follow `lane.md` and `delivery.md`' in parallel
+    assert 'follow `lane.md` and the shared `SKILL.md` route' in parallel
+    assert '`lightweight.md`; use `delivery.md` only for a full verdict' in lane
     assert len(parallel.split('## In a lane', 1)[1]) < 200
     assert 'parallel.md` is the dispatcher' in lane
     for rule in ('wait.sh', 'inbox.md', 'active <run dir>', 'Taken over', 'Only this issue'):

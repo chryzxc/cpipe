@@ -61,16 +61,14 @@ controlling rules, then trace once: find the code that owns the behavior, its ca
 (a few searches and reads, the same ones the work itself needs, so nothing is read twice). Use an existing index or targeted searches and reads. Check prior runs and session
 history when the task depends on earlier decisions or the trace leaves a gap. Verify against the target revision.
 Do not install an index, start a worker, or prepare a full baseline just to size a task. A fix restoring an
-existing contract in one handler is not a contract change. The task is **big** when any of these is observed:
-
-- several independent issues or outcomes, each needing its own proof;
-- a requirement the request, code and product leave open, which changes what gets built;
-- new behavior across layers (an endpoint, its data and its screen), or a new or changed shared contract: API
-  shape, schema or migration, shared component, style tokens, or a function other callers rely on as it is;
-- a root cause still unknown after the trace, so the blast radius is unknown;
-- a new screen or user flow that needs design;
-- an expected diff one focused set of tests cannot prove (as a guide: beyond ~8 source files or ~300 lines);
-- a release, or the user asking for a spec, parallel lanes, a Kanban card, independent review or a named bot.
+existing contract in one handler is not a contract change. Use `python <skill dir>/bin/cpipe.py route --help` once for the authoritative
+signal list. Apply it to **one delivery at a time** in every mode, including feedback and direct skill calls.
+Separate independent deliveries before sizing, sequential or parallel. The dispatcher coordinates; each lane
+runs the same route command for its own trace, never the batch size or another lane's diff. Multiple independent
+outcomes still within one delivery can be a signal. Flags, tracking, scheduling, model, budget and spec dialogue
+are not scope evidence. For `user-asked` quote only the specific requirement, never the launch command.
+Resolve tracking first. For `--spec`, get agreement in the owning chat before dispatch or implementation;
+route the agreed scope. Keep required checks and explicit independent roles in every mode.
 
 | Observed scope | Next read |
 |---|---|
@@ -100,8 +98,7 @@ same signals are rechecked against the actual diff (stage intended new files fir
 first edit and before any commit or push; an `ESCALATE:` line moves the run up without restarting it. A route
 never steps down once a specialist session ran. A
 Kanban tracking card is not a reason to add specialists: load `kanban.md`,
-resolve the exact card first and preserve its saved ownership, dependencies and acceptance. On `--parallel`,
-load `parallel.md` too (a lane, whose brief names a lane folder, loads `lane.md` instead); separate issues retain separate deliveries. For `--spec`, load `spec.md` before work.
+resolve the exact card first and preserve its saved ownership, dependencies and acceptance. For parallel work the dispatcher loads `parallel.md`; each lane loads `lane.md` instead. For `--spec`, load `spec.md` before work.
 Rerun `route` on new instructions and against the actual diff; if scope grows, escalate before editing further
 or publishing. Carry forward only evidence still applicable.
 

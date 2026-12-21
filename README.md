@@ -84,8 +84,8 @@ missing, it works around the obstacle, records what it could not verify, and kee
   until independent work finishes. A skipped question stays open. Protected commands use Hermes approval.
   Plan first however you like (your host's plan mode, or a conversation) and
   then start cpipe: that plan becomes the spec, the planner turns it into the builder's steps, and each spec
-  line is proven and listed with its proof in the report. `/cpipe-spec` lets your plan profile work out the
-  spec with you first, on its own bot, model and skills, in the same chat, its questions put to you as choices to
+  line is proven and listed with its proof in the report. `/cpipe-spec` lets the chat work out the
+  spec with you first, its questions put to you as choices to
   pick, after it shows you the related features it found and where the change would go; then the run delivers it
   on its own. A change people see is placed where the same kind of thing already shows, in its format, or where
   your screenshot shows, and that placement is a spec line the run proves on the screen.
@@ -181,7 +181,7 @@ In any Hermes chat, inside or near the repository:
 | `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to eight at once, each reporting back here |
 | `/cpipe-kanban [--parallel] <task>` | One Kanban tracking card for the entire run, with separate specialist sessions under it |
 | `/cpipe-inherit <task>` | The same, with every profile inheriting this chat's model and provider for this run only |
-| `/cpipe-spec <task>` | Your plan profile works out the spec with you first, its questions shown as choices to pick; then the run delivers it unattended |
+| `/cpipe-spec <task>` | The chat works out the spec with you first, its questions shown as choices to pick; then the run delivers it unattended |
 | `/cpipe-budget [<tier>\|off]` | Shows the default budget, or saves or clears it in `cpipe.yaml` |
 | `/cpipe-continue [<note>]` | Picks up a run that stopped, at its first unfinished step; **continue** in the chat does the same |
 | `/cpipe-restart [<step>]` | Redoes the run from that step (Explore by default) on its own roles, in the same chat |
@@ -788,6 +788,10 @@ the coordinator posts phase changes and verified results there. Each role, revie
 tracker. `/cpipe-kanban --parallel <issues>` also uses that one tracker across all lanes. The coordinator
 resumes the exact card and closes it only when the requested delivery is verified. It does not take over a
 live worker or replace an existing card it cannot adopt.
+
+Every delivery uses the same `cpipe.py route` decision. Modes change coordination, not scope. For example,
+a Kanban batch can contain a read-only inspection, a bounded fix and a full delivery on the same card.
+Each issue keeps its own evidence, required checks and escalation on diff growth.
 
 ### In parallel
 
