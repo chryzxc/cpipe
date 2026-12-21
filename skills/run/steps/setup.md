@@ -129,7 +129,8 @@ a profile, in the background or not, in this chat or in a role's session, runs u
 `perl <skill dir>/bin/limit.pl [-h|--parallel-heavy] <seconds> <command>`: at the limit it stops the command and everything it
 started, and exits 124. It also runs it at low priority (nice 10, and on macOS the utility QoS clamp), so the user's
 own work on the machine stays responsive. A heavy job (an install, a large test run, a build) passes `-h` by
-default: it waits its turn and runs alone. Only use `--parallel-heavy` for a check that the operator has explicitly
+default: it waits its turn and runs alone in its queue. On configured Linux hosts, follow [worktree admission](../admission.md)
+instead of the default host slot rules below. Only use `--parallel-heavy` for a check that the operator has explicitly
 opted in after measuring the workload on this host. At most two opted-in jobs can overlap; neither can overlap an
 exclusive job. The time limit starts once the command gets its turn, not while it waits. Use the same heavy-lock
 path across runs on the host. The check log includes `wait_s` and `run_s` for each heavy invocation.

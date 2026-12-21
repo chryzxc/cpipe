@@ -572,7 +572,7 @@ exists). From there the supervisor runs the delivery on its own:
   limit, crashed, no report) is not a verdict on the code and never goes to the builder as failures.
 - **Two stages.** All local work finishes on one head first; the PR's hosted CI is read only after that, as its
   own stage. A new CI failure sends the builder back and the local pipeline runs again.
-- **Heavy work in turns.** Full suites take a machine-wide lock so parallel runs do not starve each other; a
+- **Heavy work in turns.** Full suites take a machine-wide lock by default or a worktree lock on configured Linux hosts; a
   heavy check started inside another shares its turn instead of waiting on itself.
 - **A coordinator when it is stuck.** When a fixed rule runs out, the supervisor starts a coordinator
   (`--coordinate <profile>`, the plan profile by default) with the whole run in front of it. It decides
@@ -974,7 +974,12 @@ read the current acceptance contract and instructions rather than starting explo
 
 Checks can use `bin/check.sh` to save full logs and print a short tail while preserving the actual exit status.
 
-**Heavy-work scheduling.** Use `check.sh -h <seconds> <log> <command> ...` for an exclusive turn. After profiling
+**Linux worktree queues.** Put `worktree` in `~/.config/cpipe/queue-scope` to run independent trees concurrently
+while serializing checks within each tree. All heavy flags then wait for memory, disk and pressure headroom.
+Use separate leases for shared writable resources. Explicit `CPIPE_HEAVY_LOCK` selects the legacy queue instead.
+See [admission](skills/run/admission.md) and [disposable scratch](skills/run/scratch.md) for limits and cleanup.
+
+**Default heavy-work scheduling.** Use `check.sh -h <seconds> <log> <command> ...` for an exclusive turn. After profiling
 the same check with its normal workers, operators can opt an independent, bounded check into two-job concurrency
 with `check.sh --parallel-heavy <seconds> <log> <command> ...`. Supervised runs accept the JSON boolean
 `"parallel_heavy": true` in the `full` check in `checks.json` for both base and head invocations. Leave it unset

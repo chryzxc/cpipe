@@ -18,45 +18,104 @@ sub queue_file {
   my @st = stat $f;
   return undef unless @st && -f _;
   # Aliased lock files can make a wrapper block on a lock it already holds.
-  return undef if $private && ($st[3] != 1 || $st[4] != $> || ($st[2] & 0077));
+  return undef if $private && ($st[3] != 1 || $st[4] != $>);
+  # Migrate old umask-created primaries in the private directory without splitting a live lock.
+  if ($private eq 'worktree' && (($st[2] & 07777) == 0644 || ($st[2] & 07777) == 0664)) {
+    chmod 0600, $f or return undef;
+  } elsif ($private && ($st[2] & 0077)) { return undef }
   return $f;
 }
 
-# Auto is an explicit opt-in for measured independent jobs, not a command classifier.
+# Legacy auto falls back to exclusive; worktree admission waits for headroom.
 sub resource_blocker {
-  my $floor = $ENV{CPIPE_HEAVY_MIN_AVAILABLE_MB} // '';
+  my ($local, $remaining) = @_;
+  my $floor = $ENV{CPIPE_HEAVY_MIN_AVAILABLE_MB} // ($local ? 3584 : '');
   return 'memory_floor' unless $floor =~ /\A[1-9][0-9]{0,8}\z/;
   open my $mem, '<', '/proc/meminfo' or return 'meminfo';
   my ($kb) = map { /^MemAvailable:\s+(\d+)\s+kB\s*$/ } <$mem>;
   return 'meminfo' unless defined $kb;
   return 'memory' if $kb < $floor * 1024;
+  my %threshold = $local ? (cpu => 75, memory => 5, io => 20) : (cpu => 20, memory => 1, io => 1);
   for my $resource (qw(cpu memory io)) {
     open my $psi, '<', "/proc/pressure/$resource" or return 'psi';
     my $line = <$psi> // '';
     return 'psi' unless $line =~ /^some avg10=(\d+(?:\.\d+)?)\s/;
-    return "pressure_$resource" if $1 >= ($resource eq 'cpu' ? 20 : 1);
+    return ($local ? $resource : "pressure_$resource") if $1 >= $threshold{$resource};
   }
+  return undef unless $local;
+  my $scratch = $ENV{CPIPE_SCRATCH_ROOT} || $ENV{TMPDIR} || '/tmp';
+  my $disk = $ENV{CPIPE_HEAVY_MIN_DISK_MB} // 4096;
+  return 'disk_floor' unless $disk =~ /\A[1-9][0-9]{0,8}\z/;
+  # Bound even a stalled filesystem probe. No shell, no mount-name parsing.
+  local $ENV{LC_ALL} = 'C';
+  my $seconds = sprintf '%.6f', $remaining < 2 ? $remaining : 2;
+  return 'disk' if $seconds == 0;
+  open my $df, '-|', '/usr/bin/timeout', '-s', 'KILL', $seconds,
+    '/usr/bin/df', '-k', '--output=avail', '--', $scratch or return 'disk';
+  my ($header, $available) = <$df>;
+  return 'disk' unless close($df) && defined($available) && $available =~ /^\s*(\d+)\s*$/ && $1 >= $disk * 1024;
   return undef;
+}
+
+sub worktree_scope {
+  return 0 if $^O ne 'linux' || exists $ENV{CPIPE_HEAVY_LOCK};
+  return $ENV{CPIPE_QUEUE_SCOPE} eq 'worktree' if exists $ENV{CPIPE_QUEUE_SCOPE};
+  return 0 unless $ENV{HOME};
+  my $path = "$ENV{HOME}/.config/cpipe/queue-scope";
+  return 0 unless -f $path;
+  open my $config, '<', $path or die "queue scope: $!\n";
+  local $/;
+  return (<$config> // '') =~ /\A\s*worktree\s*\z/;
+}
+
+sub worktree_lock {
+  require Cwd;
+  require Digest::SHA;
+  require File::Path;
+  require File::Basename;
+  # Git may itself be a queue wrapper. Both linked trees and ordinary checkouts have a .git marker.
+  my $cwd = Cwd::getcwd() // die "missing working directory\n";
+  my $root = $cwd;
+  while (!-d "$root/.git" && !-f "$root/.git") {
+    my $parent = File::Basename::dirname($root);
+    if ($parent eq $root) { $root = $cwd; last }
+    $root = $parent;
+  }
+  die "worktree queue needs an absolute HOME\n" unless $ENV{HOME} =~ m{^/};
+  my $dir = "$ENV{HOME}/.local/share/cpipe-capacity/worktrees";
+  File::Path::make_path($dir, {mode => 0700});
+  my @st = lstat $dir;
+  die "unsafe worktree queue\n" unless @st && -d _ && $st[4] == $> && ($st[2] & 07777) == 0700;
+  return "$dir/" . Digest::SHA::sha256_hex($root) . '.lock';
 }
 
 my ($l, $slot, $mode, $queued, $started);
 my $auto = @ARGV && $ARGV[0] eq '--auto-heavy';
 if (@ARGV && ($auto || $ARGV[0] eq '-h' || $ARGV[0] eq '--parallel-heavy')) {
   $mode = shift eq '-h' ? 'exclusive' : 'parallel';
-  my $lock = $ENV{CPIPE_HEAVY_LOCK} // '/tmp/cpipe-heavy.lock';
+  my $local = worktree_scope();
+  my $lock = $local ? worktree_lock() : ($ENV{CPIPE_HEAVY_LOCK} // '/tmp/cpipe-heavy.lock');
+  if ($local) {
+    $mode = 'exclusive';
+    warn "cpipe: scope=worktree\n";
+  }
   $queued = clock_gettime(CLOCK_MONOTONIC);
   if (exists $ENV{CPIPE_HEAVY_PARALLEL_HELD}) {
     print STDERR "cpipe: cannot start a nested heavy check inside a parallel heavy check\n";
     exit 2;
   }
-  if (($ENV{CPIPE_HEAVY_HELD} // '') eq $lock) {
+  if (exists $ENV{CPIPE_HEAVY_HELD}) {
+    if ($ENV{CPIPE_HEAVY_HELD} ne $lock) {
+      print STDERR "cpipe: cannot start a nested heavy check under a different heavy lock\n";
+      exit 2;
+    }
     $mode = 'exclusive';
   } else {
-    $l = queue_file($lock, 0) or die "heavy lock: $lock is not an accessible regular file\n";
+    $l = queue_file($lock, $local ? 'worktree' : 0) or die "heavy lock: $lock is not an accessible regular file\n";
     # An optional queue private to the primary lock's owner. A missing or unsafe queue falls back to -h.
     my ($gate, @slots);
     my $dir = "$lock.d";
-    if (-o $l) {
+    if (!$local && -o $l) {
       mkdir $dir, 0700;
       my @st = lstat $dir;
       if (@st && -d _ && ($st[2] & 07777) == 0700 && $st[4] == $>) {
@@ -84,6 +143,13 @@ if (@ARGV && ($auto || $ARGV[0] eq '-h' || $ARGV[0] eq '--parallel-heavy')) {
             $stage, $mode, $elapsed;
           exit 124;
         }
+        if (!@files) {
+          my $why = resource_blocker(1, $budget - $elapsed);
+          $elapsed = clock_gettime(CLOCK_MONOTONIC) - $queued;
+          $stage = "pressure_$why" if $why;
+          next if $elapsed >= $budget;
+          return unless $why;
+        }
         for my $f (@files) {
           return $f if flock $f, $kind | LOCK_NB;
           die "heavy $stage lock: $!" unless $!{EWOULDBLOCK} || $!{EAGAIN};
@@ -93,7 +159,8 @@ if (@ARGV && ($auto || $ARGV[0] eq '-h' || $ARGV[0] eq '--parallel-heavy')) {
             $stage, $mode, $elapsed, $budget;
           $next = $elapsed + 30;
         }
-        select undef, undef, undef, 0.1;
+        my $delay = @files ? 0.1 : 0.5;
+        select undef, undef, undef, ($budget - $elapsed < $delay ? $budget - $elapsed : $delay);
       }
     };
     # Readers without a slot must not delay exclusive waiters. Older wrappers use only the primary lock.
@@ -108,6 +175,7 @@ if (@ARGV && ($auto || $ARGV[0] eq '-h' || $ARGV[0] eq '--parallel-heavy')) {
       $mode = 'exclusive';
       $acquire->('primary', LOCK_EX, $l);
     }
+    $acquire->('pressure') if $local;
     close $gate if $gate;
     if ($mode eq 'parallel') {
       $ENV{CPIPE_HEAVY_PARALLEL_HELD} = 1;
@@ -128,7 +196,15 @@ my $group = getpgrp();
 my $owner = $ENV{CPIPE_HEAVY_GROUP_OWNER} // '';
 my $in_group = $owner =~ /^([1-9][0-9]*):([1-9][0-9]*)$/ && $2 == $group;
 my $owner_pid = $in_group ? $1 : 0;
-my $t = shift; my $p = fork // die "fork: $!";
+my $t = shift;
+my $scratch;
+if ($ENV{CPIPE_SCRATCH_VAR} || $ENV{CPIPE_DISPOSABLE_SCRATCH}
+    || ($ARGV[0] =~ m{^(?:/usr/bin/|/bin/)?env$} && grep { /^CPIPE_(?:DISPOSABLE_SCRATCH|SCRATCH_VAR)=/ } @ARGV)) {
+  require FindBin;
+  $scratch = "$FindBin::Bin/scratch.py";
+  unshift @ARGV, 'python3', '-I', $scratch;
+}
+my $p = fork // die "fork: $!";
 if (!$p) {
   unless ($in_group) {
     setpgrp or die "setpgrp: $!";
@@ -175,9 +251,13 @@ if ($mode && $hang =~ /^\d+$/ && $hang > 0) {
       my $s = 0; $s = $s * 60 + $_ for split /:/, $time;
       ($parent{$pid}, $cpu{$pid}, $cmd{$pid}) = ($pp, $s, $c); $has{$pp} = 1;
     }
+    # With no configured root scratch.py execs the command in place. Only
+    # skip an extra level while the wrapper itself is still supervising it.
+    my $wrapped = $scratch && ($cmd{$p} // '') =~ m{^(?:/\S*/)?python3 -I \Q$scratch\E };
     my $now = time;
     for my $pid (keys %parent) {
       next if $pid == $p || $has{$pid};
+      next if $wrapped && $parent{$pid} == $p;
       my $up = $parent{$pid}; $up = $parent{$up} while $up > 1 && $up != $p && exists $parent{$up};
       next unless $up == $p;  # not started by this command
       my $was = $idle{$pid};

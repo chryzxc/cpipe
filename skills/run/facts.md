@@ -86,6 +86,10 @@ Long command output goes to a file beside the run log (`logs/<step>-<check>.txt`
 It invokes the existing time limit, saves all output and the exit status, prints the tail and returns that status.
 Never append a display pipeline that replaces it. Machine-readable runner results still decide by-name comparisons.
 
+On Linux hosts configured for [worktree admission](admission.md), all heavy flags serialize within the tree,
+not across trees. Keep shared resources separately leased. Use [private scratch](scratch.md) for disposable
+fixtures and keep proof outside it. The following slot limits apply to the default or explicitly named queue.
+
 Use `-h` for builds, suites, installs, shared resources and unknown costs. Only explicitly approved,
 measured, independent cheap checks may use `--parallel-heavy` (two slots) or `--auto-heavy` (same
 slots, with a resource check at admission). Set `CPIPE_HEAVY_MIN_AVAILABLE_MB` for auto to a positive
