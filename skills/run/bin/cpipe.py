@@ -1996,6 +1996,7 @@ def _resume_preflight(text):
         r"-m/--model, --provider differ from this session's launch: resume without them and use /model after resuming to switch\.\n"
         r"(?:\ncpipe_review_patch: (?P<patch>[0-9a-f]{64})\n)?"
         r"cpipe_profile: (?P<profile>[\w-]+)\ncpipe_resume: (?P<session>local-[0-9a-f]{64})\n"
+        r"(?:cpipe_delta: (?P<delta>[0-9a-f]{40}\.\.[0-9a-f]{40})\n)?"
         r"(?:cpipe_gap: (?P<gap>.+)\n)?cpipe_head: (?P<head>[0-9a-f]{40})\nexit 2", text)
 
 
@@ -2008,6 +2009,7 @@ def _same_preflight(run, role, log, tree):
     return (match['profile'] == os.environ.get('CPIPE_BRIEF_PROFILE')
             and match['session'] == os.environ.get('CPIPE_BRIEF_RESUME')
             and (match['gap'] or '') == gap
+            and (match['delta'] or '') == os.environ.get('CPIPE_REVIEW_DELTA', '')
             and match['head'] == _git_out(tree, 'rev-parse', 'HEAD')
             and (match['patch'] or '') == review_digest(tree, match['head'])
             and not cap(run, role, tree, gap))
@@ -2087,8 +2089,32 @@ def _run_worktree(run_dir):
     return Path(gitdir.strip()).parent if gitdir and gitdir.strip() else None
 
 
-def _review_receipts(run_dir, tree, role):
+def _delta_scope(tree, role, previous, span, target):
+    if (not tree or not re.fullmatch(r"[0-9a-f]{40}\.\.[0-9a-f]{40}", span)
+            or span != f"{previous}..{target}" or previous == target
+            or _git_out(tree, "merge-base", previous, target) != previous):
+        return ""
+    digest = review_digest(tree, previous, target)
+    if not digest:
+        return ""
+    return (f"Review every changed path and hunk in git diff --binary --full-index --no-textconv "
+            f"--no-ext-diff --ignore-submodules=none {span} -- (no path filters). "
+            "Only after reviewing the entire delta, end your reply with this exact line:\n"
+            f"cpipe_covered: {role} {span} {digest}")
+
+
+def delta_prompt(run, tree, role, span, target):
+    receipts = list(_review_receipts(run, tree, role, explicit=True))
+    previous = _reviewed_head(run, tree, role, receipts=receipts)
+    scope = _delta_scope(tree, role, previous, span, target)
+    if not scope or target != _git_out(tree, "rev-parse", "HEAD"):
+        raise SystemExit("expected the last reviewed commit..HEAD as full hashes with a nonempty descendant diff")
+    return "\n" + scope
+
+
+def _review_receipts(run_dir, tree, role, *, explicit=False):
     """Yield (revision, coverage gap, outcome) in launch order, including unfinished attempts."""
+    previous = None
     for t, _, kind, n in _launch_files(run_dir):
         if kind != role:
             continue
@@ -2098,18 +2124,24 @@ def _review_receipts(run_dir, tree, role):
             head, _, gap = pending.partition("\n")
             yield head or None, _fold(gap).casefold(), "running"
             continue
-        text = _read(logs / f"{role}-{n}.txt") or ""
-        if re.search(r"^cpipe_(?:profile|resume):", text, re.M):
+        log = logs / f"{role}-{n}.txt"
+        query = logs / f"query-{role}-{n}.md"
+        text = _read(log) or ""
+        footer = None
+        if re.search(r"^cpipe_(?:profile|resume|delta):", text, re.M):
             # Only step.sh's contiguous footer owns the revision and scope, not quoted transcript lines.
             footer = re.search(r"^cpipe_profile: \S+\ncpipe_resume: \S+\n"
-                               r"(?:cpipe_gap: (.+)\n)?cpipe_head: ([0-9a-f]{7,40})\nexit [0-9]+\Z", text, re.M)
-            head = footer[2] if footer else None
-            gap = _fold(footer[1]).casefold() if footer and footer[1] else ""
+                               r"(?:cpipe_delta: (?P<span>\S+)\n|cpipe_gap: (?P<gap>.*\S.*)\n)?"
+                               r"cpipe_head: (?P<head>[0-9a-f]{7,40})\nexit [0-9]+\Z", text, re.M)
+            head = footer["head"] if footer else None
+            gap = _fold(footer["gap"]).casefold() if footer and footer["gap"] else ""
         else:
             heads = re.findall(r"^cpipe_head: (.*)$", text, re.M)
             gaps = re.findall(r"^cpipe_gap: (.*)$", text, re.M)
             head = heads[-1] if heads and re.fullmatch(r"[0-9a-f]{7,40}", heads[-1]) else None
             gap = _fold(gaps[-1]).casefold() if gaps else ""
+            if gaps and not gap:
+                head = None
         outcome = "incomplete"
         if re.search(r"(?im)\bprovider[ _-]+(?:refus|deni)|\brefused by (?:the )?provider\b|"
                      r"^\s*(?:refus(?:al|ed)\b|approval (?:required|denied)|permission denied)", text):
@@ -2126,6 +2158,24 @@ def _review_receipts(run_dir, tree, role):
                 outcome = "done"
         elif head and text == f"APPROVE\ncpipe_head: {head}":
             outcome = "done"  # compact legacy approval, never a partial step.sh footer
+        if outcome == "done" and not gap:
+            prompt = _read(query) or ""
+            span = footer and footer["span"]
+            if span or "\ncpipe_covered:" in prompt:
+                scope = _delta_scope(tree, role, previous, span or "", head)
+                answer = text[:footer.start()].rstrip() if footer else ""
+                if (not scope or not prompt.endswith("\n" + scope)
+                        or not re.search(r"(?m)^" + re.escape(scope.splitlines()[-1]) + r"\n+session_id: \S+\Z", answer)):
+                    outcome = "unconfirmed"
+            if query.is_symlink() or log.is_symlink():
+                outcome = "incomplete"
+            if outcome == "done":
+                # Legacy approvals remain readable but cannot anchor an exact delta chain.
+                trusted = (footer and prompt and re.search(
+                    r"(?m)^session_id: \S+\n+(?:cpipe_review_patch: [0-9a-f]{64}\n)?\Z", text[:footer.start()]))
+                previous = head if trusted else None
+                if explicit:
+                    head = previous
         yield head, gap, outcome
 
 
@@ -2668,6 +2718,8 @@ def cap(run_dir, role, tree=None, gap=""):
             scope = _fold(gap).casefold()
             attempts = [status for revision, label, status in receipts
                         if (not revision or head.startswith(revision)) and label == scope]
+            if attempts == ["unconfirmed"] and os.environ.get("CPIPE_REVIEW_DELTA"):
+                return ""  # one explicit coverage correction, never a silent full-round fallback
             if attempts in (["timeout"], ["resume-preflight"]):
                 return ""  # one recovery of this role, revision and scope, even at the cap
             if attempts and (gap or attempts[-1] != "done" or count[role] < ROUND_CAPS[role] + extra[role]):

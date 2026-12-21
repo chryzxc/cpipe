@@ -115,11 +115,18 @@ you can locally, then list it as **consider** with what is left for the user to 
 
 When both the review and QA are back, the **act** findings and the QA failures are fixed in one round (with a
 build profile, one builder follow-up), then `steps/verify.md`, then the delta review alongside a QA re-run of the
-failed items. The delta review resumes the first reviewer's session (`roles.md`, Follow-ups) with the diff since
-the first review (`git diff <the first review's tree id>`, never the whole diff again) and the earlier findings
-to confirm as resolved. When the base was merged in since, that diff holds the base's changes too: limit it to
-this change's files (`git diff <tree id> -- $(git diff --name-only origin/<base>...HEAD)`) and say the base was
-merged in, so the reviewer reviews no other pull request's work. Nothing to act on means no delta review.
+failed items. Resume the reviewer (`roles.md`, Follow-ups) with the earlier findings to confirm as resolved.
+
+**Exact committed delta.** Commit the fix first. For each role separately, take the full commit ID from its
+last completed revision review (not a gap) and the full current HEAD. Prefix the normal `sh .../step.sh`
+launch with `CPIPE_REVIEW_DELTA='<previous>..<target>'`, leaving `CPIPE_REVIEW_GAP` unset. Brief the entire
+range, not a path list. Mention any base merge; never claim whole-delta coverage for a filtered review.
+The launcher checks ancestry and appends the exact diff command and role-specific confirmation line. The
+reviewer returns that line last only after checking every change. The gate recomputes the patch digest and
+checks the archived query, reply, successful session footer and prior revision. A launch alone proves nothing.
+If confirmation is missing, reconcile the reply and use one explicit correction for missing coverage; never
+retry a refusal. Without a verifiable baseline or after a history rewrite, use a normal full revision review
+without either variable. Later edits still need review.
 
 Brief every **act** finding as a fix at its cause (`steps/build.md`, Root cause), never as "fix it if it fits the
 scope" or "investigate": the builder is not the one who decides it is out of scope. A builder that answers it cannot
@@ -167,8 +174,10 @@ to pass while code changed after the last review (`UNREVIEWED`). Each round's lo
 commit it looked at. Edits that only touch docs are exempt. Launch each required delta review automatically,
 including after a fix to a previous delta. Never ask for a round grant or revert the fix to avoid review.
 Resume from a stale round-permission checkpoint by checking the current diff and launching the missing review.
-Do not repeat covered work. If a required check on the same HEAD was missed (including a needed full
-security review after a narrow delta), describe the missing scope in the brief and prefix the normal
+Do not repeat covered work. A gap is supplemental only: it never advances the reviewed commit, even if its
+label names a range or its reply describes an uncommitted fix. For `UNREVIEWED` after a gap, use the exact
+committed delta above, or a normal revision review if the role has no baseline. Never edit old receipts.
+If a supplemental check on the same HEAD was missed, describe the missing scope in the brief and prefix the normal
 `sh .../step.sh` launch with `CPIPE_REVIEW_GAP='specific missing coverage'` (one line, max 240 characters).
 Use a stable description per gap; reconcile prior results instead of rewording it to retry. This only runs
 the independent review, never approves its result, external actions, tool approvals or refused work. Ask only if the implementation needs a decision the evidence cannot settle.

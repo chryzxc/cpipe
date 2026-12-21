@@ -104,7 +104,8 @@ candidate=$(mktemp "$r/logs/.query-$role-$n.XXXXXX") || exit 2
 trap 'rm -f "$candidate" "$candidate.why"' 0
 CPIPE_BRIEF_PROFILE="$profile" CPIPE_BRIEF_RESUME="$resume" python3 "$(dirname "$0")/cpipe.py" brief "$r" "$w" "$role" "$n" ${again} >"$candidate" 2>"$candidate.why" ||
   refuse 2 "brief refused: $(cat "$candidate.why")"
-gap=${CPIPE_REVIEW_GAP:-}; unset CPIPE_REVIEW_GAP
+gap=${CPIPE_REVIEW_GAP:-} delta=${CPIPE_REVIEW_DELTA:-}; unset CPIPE_REVIEW_GAP CPIPE_REVIEW_DELTA
+[ -z "$delta" ] || { [ -n "$pending" ] && [ -z "$gap" ]; } || refuse 2 'delta requires review or security without a gap'
 head=$(git -C "$w" rev-parse HEAD 2>/dev/null)
 snapshot() {
   python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from cpipe import review_digest; print(review_digest(*sys.argv[2:]))' "$(dirname "$0")" "$w" "$head"
@@ -113,7 +114,11 @@ digest=
 if [ -n "$pending" ]; then
   python3 "$(dirname "$0")/review_convergence.py" "$r" "$w" "$role" "$gap" "$candidate" >>"$candidate" 2>"$candidate.why" ||
     refuse 2 "review guidance: $(cat "$candidate.why")"
-  if [ -n "$head" ] && [ -z "$gap" ]; then
+  if [ -n "$delta" ]; then
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from cpipe import delta_prompt; print(delta_prompt(*sys.argv[2:]))' \
+      "$(dirname "$0")" "$r" "$w" "$role" "$delta" "$head" >>"$candidate" 2>"$candidate.why" ||
+      refuse 2 "review delta: $(cat "$candidate.why")"
+  elif [ -n "$head" ] && [ -z "$gap" ]; then
     digest=$(snapshot) || exit 2
     if [ -n "$digest" ]; then
       printf '\nInclude the full tracked worktree patch against %s in this review.\ncpipe_review_patch: %s\n' "$head" "$digest" >>"$candidate" || exit 2
@@ -134,6 +139,7 @@ if [ -n "$digest" ] && [ "$digest" = "$(snapshot)" ]; then
 fi
 printf 'cpipe_profile: %s\n' "$profile" >>"$log"
 printf 'cpipe_resume: %s\n' "$resume" >>"$log"
+[ -n "$delta" ] && printf 'cpipe_delta: %s\n' "$delta" >>"$log"
 [ -n "$gap" ] && printf 'cpipe_gap: %s\n' "$gap" >>"$log"
 [ -n "$head" ] && printf 'cpipe_head: %s\n' "$head" >>"$log"
 echo "exit $status" >>"$log" || exit 2
