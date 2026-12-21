@@ -6,6 +6,32 @@ import pytest
 from test_facts import facts, closed, put
 
 
+def test_published_falls_back_to_rest_for_unsupported_base_field():
+    url = 'https://github.com/example/project/pull/9'
+    def run(args, **kwargs):
+        if args[:3] == ['gh', 'pr', 'view']:
+            if 'baseRefOid' in args[-1]:
+                return SimpleNamespace(returncode=1, stdout='', stderr='Unknown JSON field: "baseRefOid"')
+            return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({'url': url, 'headRefOid': '1' * 40, 'body': 'QA'}))
+        assert args == ['gh', 'api', 'repos/example/project/pulls/9']
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps({
+            'html_url': url, 'head': {'sha': '1' * 40}, 'base': {'sha': '2' * 40}, 'body': 'QA'}))
+    result = facts._published(url, 'url,headRefOid,baseRefOid,body', run)
+    assert result == {'url': url, 'headRefOid': '1' * 40, 'baseRefOid': '2' * 40, 'body': 'QA'}
+
+
+def test_published_rejects_inconsistent_rest_head():
+    url = 'https://github.com/example/project/pull/9'
+    def run(args, **kwargs):
+        if args[:3] == ['gh', 'pr', 'view']:
+            if 'baseRefOid' in args[-1]:
+                return SimpleNamespace(returncode=1, stderr='Unknown JSON field: "baseRefOid"')
+            return SimpleNamespace(returncode=0, stdout=json.dumps({'url': url, 'headRefOid': '1' * 40}))
+        return SimpleNamespace(returncode=0, stdout=json.dumps({'html_url': url, 'head': {'sha': '3' * 40}, 'base': {'sha': '2' * 40}}))
+    with pytest.raises(ValueError, match='changed during read'):
+        facts._published(url, 'url,headRefOid,baseRefOid', run)
+
+
 def test_published_pr_proof_follows_real_body_images_head_and_qa(tmp_path, monkeypatch):
     closed(tmp_path)
     for tree in ("base", "head"):
