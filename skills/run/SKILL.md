@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.4.0
+version: 5.4.1
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -92,7 +92,7 @@ size privately from `route`. **The route is decided by `cpipe.py route`, never t
 dir>` (bounded), `route <run dir> --inspect`, or `route <run dir> --signal <name>=<what you observed>` for each
 judged big signal (`route --help` lists them; an unknown or bare one is refused). It writes the `Route:` line to
 `now.md`, logs the decision in `run.md` and prints the next read. Independently of size, pass `--signal "impact=<observed risk>"` for changes to stored values,
-destructive operations or access decisions, including refactors. Diff detection supplements this judgment.
+destructive operations or access decisions, including refactors. Every measured source edit automatically requires impact proof, even without that signal.
 Use a linked worktree with the run at `$(git rev-parse --absolute-git-dir)/cpipe`. For impact, compare identical
 inputs on old and new code, including omitted, null and valid falsy fields for updates. Record storage outcomes,
 not just status codes. Close both automatic items with full final HEAD and evidence after independent review.

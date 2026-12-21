@@ -1862,7 +1862,34 @@ def test_route_decides_from_one_policy_and_logs_the_decision(tmp_path):
     assert facts.cap(run, "plan").startswith("CONTEXT:")
 
 
-def test_write_impact_survives_reroute_and_requires_independent_proof(tmp_path):
+def test_source_edit_needs_the_configured_review_even_without_a_risk_signal(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "cpipe.yaml").write_text("roles:\n  review: sentry\n")
+    repo = _repo(tmp_path, {"server/filter.js": 1})
+    (tmp_path / "gitdir").write_text(str(repo / ".git"))
+    run = tmp_path / "run"
+    logs = run / "logs"
+    logs.mkdir(parents=True)
+    facts.route(run)
+    assert "route --diff" in facts.gate(run)
+    assert "impact" in facts.route(run, diff=(repo, "HEAD~1"))
+    head = facts._git_out(repo, "rev-parse", "HEAD")
+    for item in facts._items(run):
+        facts.track(run, "set", [item["id"], "done", "proof " + head])
+    (run / "brief-review-1.md").write_text("Review filter")
+    query = facts.brief(run, repo, "review", 1)
+    assert "cpipe_regression: clear" in query
+    for n, (profile, result) in enumerate([("builder", "cpipe_regression: clear"),
+                                           ("sentry", "REQUEST_CHANGES"), ("sentry", "cpipe_regression: clear"),
+                                           ("sentry", "cpipe_regression: findings")], 1):
+        (logs / f"query-review-{n}.md").write_text(query)
+        (logs / f"review-{n}.txt").write_text(
+            f"{result}\nsession_id: independent\ncpipe_profile: {profile}\ncpipe_resume: none\ncpipe_head: {head}\nexit 0")
+        assert ("independent review receipt" in facts.gate(run)) == (n != 3)
+
+
+def test_write_impact_survives_reroute_and_requires_independent_proof(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     repo = _repo(tmp_path, {"server/routes/save.js": 1})
     run = tmp_path / "run"
     run.mkdir()
@@ -1882,7 +1909,7 @@ def test_write_impact_survives_reroute_and_requires_independent_proof(tmp_path):
     (run / "logs/review-1.txt").write_text(f"APPROVE\ncpipe_head: {head}")
     assert "independent review receipt" in facts.gate(run)  # legacy text is not a session
     (run / "logs/review-1.txt").write_text(
-        f"APPROVE\nsession_id: review-session\ncpipe_profile: reviewer\ncpipe_resume: none\ncpipe_head: {head}\nexit 0")
+        f"cpipe_regression: clear\nsession_id: review-session\ncpipe_profile: reviewer\ncpipe_resume: none\ncpipe_head: {head}\nexit 0")
     assert "independent review receipt" not in facts.gate(run)
     assert "UNREVIEWED" in facts.gate(run)  # local edits still need coverage
     assert len(facts._items(run)) == 2

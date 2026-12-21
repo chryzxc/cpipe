@@ -1221,8 +1221,15 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         for check in (_PRESERVE, _IMPACT_REVIEW):
             if not head or not any(i["text"] == check and i["status"] == "done" and head in i["evidence"] for i in items):
                 fix.append(f"impact: record proof with full final HEAD: {check}")
-        if not head or not _reviewed_head(run_dir, tree, receipts=list(_review_receipts(run_dir, tree, "review", explicit=True))):
-            fix.append("impact: independent review receipt required in a linked worktree (steps/review.md)")
+        rounds = [row for row in _review_receipts(run_dir, tree, "review", explicit=True, regression=True) if not row[1]]
+        if not head or not rounds or rounds[-1] != (head, "", "done"):
+            fix.append("impact: independent review receipt required from the configured reviewer on final HEAD "
+                       "with cpipe_regression: clear (steps/review.md)")
+    elif _route(run_dir) == "bounded":
+        tree = _run_worktree(run_dir)
+        base = _read(Path(run_dir) / "route-base")
+        if not tree or not base or "impact" in _measured(tree, base):
+            fix.append("run route --diff on the actual worktree and target before closing a bounded edit")
     if not inspection and (left := unreviewed(run_dir, role="review")):
         fix.append(f"UNREVIEWED: code changed after the last review ({left[0][:9]}..HEAD: {', '.join(left[1][:8])}"
                    f"{' …' if len(left[1]) > 8 else ''}); launch a delta review of exactly that diff before reporting, "
@@ -2102,6 +2109,11 @@ def brief(run_dir, worktree, role, round_, resume=False, bare=False):
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     guidance = [line] if (line := _context_line(run_dir, worktree)) else []
+    if role == "review" and any(i["text"] == _IMPACT_REVIEW for i in _items(run_dir)):
+        guidance.append("Independently compare base and final behavior for a real caller and an edge case the "
+                        "builder might have missed. Cite the preservation check and result. End with a separate "
+                        "line cpipe_regression: clear only if verified with no unresolved regressions or missing "
+                        "proof; otherwise cpipe_regression: findings. Put it before any cpipe_covered line.")
     mode = _execution_mode(run_dir)
     boards = re.findall(r'^Board:[ \t]+([a-zA-Z0-9_-]+)[ \t]*$', mode, re.M)
     cards = re.findall(r'^Tracking card:[ \t]+(t[_-][a-zA-Z0-9_-]+)[ \t]*$', mode, re.M)
@@ -2153,7 +2165,7 @@ def delta_prompt(run, tree, role, span, target):
     return "\n" + scope
 
 
-def _review_receipts(run_dir, tree, role, *, explicit=False):
+def _review_receipts(run_dir, tree, role, *, explicit=False, regression=False):
     """Yield (revision, coverage gap, outcome) in launch order, including unfinished attempts."""
     previous = None
     for t, _, kind, n in _launch_files(run_dir):
@@ -2171,7 +2183,7 @@ def _review_receipts(run_dir, tree, role, *, explicit=False):
         footer = None
         if re.search(r"^cpipe_(?:profile|resume|delta):", text, re.M):
             # Only step.sh's contiguous footer owns the revision and scope, not quoted transcript lines.
-            footer = re.search(r"^cpipe_profile: \S+\ncpipe_resume: \S+\n"
+            footer = re.search(r"^cpipe_profile: (?P<profile>\S+)\ncpipe_resume: \S+\n"
                                r"(?:cpipe_delta: (?P<span>\S+)\n|cpipe_gap: (?P<gap>.*\S.*)\n)?"
                                r"cpipe_head: (?P<head>[0-9a-f]{7,40})\nexit [0-9]+\Z", text, re.M)
             head = footer["head"] if footer else None
@@ -2217,6 +2229,16 @@ def _review_receipts(run_dir, tree, role, *, explicit=False):
                 previous = head if trusted else None
                 if explicit:
                     head = previous
+                if regression and trusted:
+                    own = Path(os.environ.get("HERMES_HOME") or hermes_root()) / "cpipe.yaml"
+                    config = _read(own if own.exists() else hermes_root() / "cpipe.yaml")
+                    reviewer = dict(re.findall(r"(?m)^[ \t]+(\w+):[ \t]*([\w.-]+)", config)).get("review")
+                    if reviewer and footer["profile"] != reviewer:
+                        previous = None  # a different profile cannot anchor a later delta
+                    reply = text[:trusted.start()].rstrip()
+                    if not previous or not re.search(
+                            r"(?m)^cpipe_regression: clear(?:\n+cpipe_covered: [^\n]+)?\Z", reply):
+                        outcome = "unconfirmed"
         yield head, gap, outcome
 
 
@@ -2454,10 +2476,9 @@ ROUTE_SIGNALS = {  # size signals; impact adds proof independently below
     "user-asked": ("judged", "the user explicitly requires independent review, a specialist or full delivery; quote only that requirement, not mode flags"),
 }
 BIG_SIGNALS = tuple(ROUTE_SIGNALS)
-ROUTE_SIGNALS["impact"] = ("judged+measured", "changed persistence, destructive or access semantics; focused proof, not size")
+ROUTE_SIGNALS["impact"] = ("judged+measured", "source changes or observed behavior risk; focused proof, not size")
 _IMPACT_REVIEW = "Resolve independent review of the affected behavior on the final revision"
 _PRESERVE = "Compare old and new behavior with the same inputs; verify intended change and preserved cases"
-_WRITE = r"(find(ById|One)And(Update|Replace|Delete)|update(One|Many)|delete(One|Many)|replaceOne|bulkWrite)[[:space:]]*\(|\$(set|unset)[[:space:]]*:"
 
 NOT_SIGNALS = ("security", "auth", "permission", "data", "sensitive", "merge", "ready", "roster")  # never on their own
 LARGE_FILES, LARGE_LINES = 8, 300
@@ -2488,10 +2509,7 @@ def _measured(worktree, base):
     if len(layers) >= 3 or {"client", "server"} <= set(layers):
         found["cross-layer"] = "touches " + ", ".join(layers)
     if source:
-        writes = subprocess.run(["git", "-C", str(worktree), "diff", "--merge-base", base,
-                                 "--name-only", "-G", _WRITE, "--"], capture_output=True, text=True, check=True)
-        if paths := [p for p in writes.stdout.splitlines() if not _NOT_SOURCE.search(p)]:
-            found["impact"] = "changed write in " + paths[0]
+        found["impact"] = "source change in " + source[0][2]
     return found
 
 
@@ -2526,7 +2544,9 @@ def route(run_dir, inspect=False, given=(), diff=None):
                              "under '## Instructions' in now.md; a rule or an inference is not the user asking")
         signals[name] = evidence
     if diff:
-        for name, evidence in _measured(*diff).items():
+        measured = _measured(*diff)
+        (run / "route-base").write_text(_git_out(diff[0], "rev-parse", "--verify", diff[1]))
+        for name, evidence in measured.items():
             signals.setdefault(name, "measured: " + evidence)
     if "impact" in signals:
         track(run, "add", ["verify", _PRESERVE])

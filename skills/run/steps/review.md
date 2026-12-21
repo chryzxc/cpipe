@@ -5,6 +5,10 @@ pass, while the related tests and the build run; QA (`steps/qa.md`) joins once t
 approves its own work: the review runs in a context that did not write the code. A run has one full review, then a
 delta review of every later code change (section 3).
 
+For impact, commit before review. The configured review profile must independently verify preservation on
+final HEAD. A missing or `findings` regression result is not clearance: resolve it and obtain a fresh result.
+Run `route <run dir> --diff <worktree> <base>` before review so the launcher includes the regression check.
+
 ## 1. Brief the reviewer
 
 The reviewer is the `review` profile from the roles file (`roles.md` in `cpipe:run`). When the change touches
