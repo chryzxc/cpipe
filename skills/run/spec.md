@@ -100,7 +100,7 @@ it settles with their words as its `from:`, mark the question `answered: <their 
 
 **Nothing left but answers.** When `gate` says `ASK`, every other item is done and the run waits on the user.
 Ask with the clarify tool, never as plain text: a clarify call is what notifies the user (Herm shows it as a
-question to answer), a `❓` line in the chat does not. Do not echo the questions. Use one form, up to five questions per call
+question to answer), a `❓` line in the chat does not. Preserve the detailed result, evidence and decision context in chat; watcher notices may only append, never replace it. Do not duplicate the form. Use one form, up to five questions per call
 (batch any remaining questions separately): the question in plain words with its R or C id, its recommended answer as the first choice, at
 most four choices, none for an open question. A submitted answer is the user's answer (The answer, above):
 close it, finish what it changes, run `gate` again and go on in the same turn. A skipped question stays open.

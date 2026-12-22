@@ -144,13 +144,13 @@ def test_real_approval_or_armed_wait_do_not_restart_the_loop(run, monkeypatch):
     plugin.register(chat)
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'NEEDS-USER: approval to publish')
     request = '⚠️ Approval required to publish.'
-    assert request not in chat.turn('ask', request)
+    assert request in chat.turn('ask', request)
     assert 'clarify tool' in chat.queued.pop()
     chat.hooks['pre_llm_call'](session_id='owner', turn_id='form', user_message='[cpipe watcher]')
     chat.hooks['post_tool_call'](session_id='owner', tool_name='clarify', result={'outcome': 'cancelled'})
     chat.hooks['transform_llm_output'](session_id='owner', turn_id='form', response_text='Decision pending.')
     assert chat.turn('wake', 'Decision pending.') == 'Decision pending.'
-    assert chat.turn('repeat', 'May I run extra QA?') == plugin.PROMPT_PENDING
+    assert chat.turn('repeat', 'May I run extra QA?') == 'May I run extra QA?'
     assert not chat.queued
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: run QA')
     path, _ = run
@@ -161,14 +161,34 @@ def test_real_approval_or_armed_wait_do_not_restart_the_loop(run, monkeypatch):
     assert not chat.queued
 
 
-def test_questions_are_not_echoed_or_accepted_as_a_form(run, monkeypatch):
+def test_questions_are_preserved_but_not_accepted_as_a_form(run, monkeypatch):
     chat = Chat()
     plugin.register(chat)
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'ASK: permission: extra QA | permission: separate PR')
     reply = '❓ Extra QA?\n❓ Separate PR?'
-    assert '❓' not in chat.turn('questions', reply)
+    assert chat.turn('questions', reply).startswith(reply)
     assert 'clarify tool' in chat.queued.pop()
     assert chat.hooks['pre_verify'](session_id='owner', final_response=reply)['action'] == 'continue'
+
+
+def test_watcher_preserves_details_and_does_not_loop_on_the_same_decision(run, monkeypatch):
+    chat = Chat()
+    plugin.register(chat)
+    gate = ['ASK: permission: mark PR ready']
+    monkeypatch.setattr(plugin, '_gate', lambda *_: gate[0])
+    detail = '14 checks passed.\n⚠️ One build failed on base too.\n❓ Mark ready?'
+    assert chat.turn('initial', detail).startswith(detail)
+    wake = chat.queued.pop()
+    assert chat.turn('retry', detail, wake).startswith(detail)
+    assert chat.turn('plain', detail, '[cpipe watcher] retry').startswith(detail)
+    assert not chat.queued
+    gate[0] = 'ASK: permission: merge PR'
+    assert chat.turn('changed', detail, wake).startswith(detail)
+    assert 'clarify tool' in chat.queued.pop()
+    gate[0] = 'FIX: verify build'
+    assert chat.turn('fix', detail).startswith(detail)
+    chat.accept = False
+    assert chat.turn('failed', detail).startswith(detail)
 
 
 def test_refused_wake_is_visible_and_does_not_spend_recovery_budget(run):

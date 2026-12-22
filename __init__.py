@@ -188,9 +188,10 @@ def register(ctx):
             notice = _watch(ctx, session_id=session_id, turn_id=turn_id, user_message=current[1],
                             assistant_response=response_text)
             reply = _text(response_text)
-            if notice == PROMPT_PENDING or (notice and ("❓" in reply or reply.strip() == "[SILENT]")):
+            # Watcher notices are append-only. Punctuation never makes a reply disposable.
+            if not reply.strip() or reply.strip() == "[SILENT]":
                 return notice
-            return f"{reply}\n\n{notice}" if reply and notice else notice
+            return f"{reply}\n\n{notice}" if notice else None
 
         def verify(session_id="", **kw):
             said = turns.get(session_id, (None, ""))[1]
@@ -743,7 +744,7 @@ ASKS = {
     "paused": "The turn limit paused it: go on from its Next line.",
     "wait": IDLE_WAIT,
     "ask": "Ask them with the clarify tool now so the user is notified. Batch up to five independent decisions "
-           "in one form with separate choices. Never echo questions in chat, infer consent, or replace Hermes "
+           "in one form with separate choices. Keep the result and decision context in chat. Never infer consent or replace Hermes "
            "command approval. Apply only submitted answers; leave unanswered items pending without re-prompting.",
     "user": "Only the user's own items are left: end the turn on their ⚠️ lines, or finish what you still can.",
     "report": "Every item is done: write the report now (steps/report.md).",
@@ -784,9 +785,6 @@ def _held(run):
         return json.loads((Path(run) / "hold.json").read_text()).get("words") or "held"
     except (OSError, ValueError, TypeError, AttributeError):
         return None
-
-
-PROMPT_PENDING = "Decision pending in Hermes."
 
 
 def _decision(verdict):
@@ -839,7 +837,9 @@ def _progress(run, verdict, seen):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         track_hash = prior_track or hashlib.sha1(b"").hexdigest()
     gate = verdict.split(":", 1)[0]
-    if verdict.startswith(("FIX: START ", "FIX: RESUME ")):
+    if _decision(verdict):
+        gate = verdict  # Different questions can have the same ASK prefix.
+    elif verdict.startswith(("FIX: START ", "FIX: RESUME ")):
         # Only the dispatch list matters, not its order or any trailing blocker text.
         actions = sorted(verdict[5:].partition(" (")[0].split(", "))
         lanes = [brief.parent for brief in run.glob("*/brief.md")] if run else []
@@ -995,7 +995,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                     return
         if _decision(verdict):
             if _asked(session_id, verdict):
-                return PROMPT_PENDING if any(mark in response for mark in ("❓", "?", "⚠")) else None
+                return
             ids = []
         ask = "wait" if ids else _nudge(response, verdict, asked=False)
         if not ask:
@@ -1009,6 +1009,10 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             return
         seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
         n, stamp = _progress(run, verdict, seen)
+        automatic = _text(user_message).lstrip().startswith(("[cpipe watcher]", THEIR_WORD.partition("{said}")[0]))
+        if ask == "ask" and n > 1 and automatic:
+            # One automatic attempt per unchanged decision. Never infer an answer.
+            return f"No decision recorded. Still open: {_short(verdict, 500)}"
         # The limit caps synthetic wakes, not the model's ability to act on a new user turn.
         if n > GIVE_UP:
             if _text(user_message).lstrip().startswith('[cpipe watcher]'):
@@ -1027,7 +1031,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if n == GIVE_UP:
             logger.warning("cpipe watcher exhausted %d nudges for unchanged gate in %s", n, seen)
         if ask == "ask":
-            return PROMPT_PENDING
+            return f"Requesting a decision: {_short(verdict, 500)}"
         return "cpipe is continuing with the remaining work; this is not the final report."
     except Exception:
         logger.warning("cpipe completion watcher failed", exc_info=True)
