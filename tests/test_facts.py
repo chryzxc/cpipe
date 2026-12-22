@@ -2340,6 +2340,89 @@ def test_related_tests_are_found_by_what_they_import_not_by_name(tmp_path):
     assert facts.related_tests(repo, "target") == {"server/routes/__tests__/save.test.js": "server/routes/save.js"}
 
 
+
+
+def test_orchestrator_honors_closed_report_not_stale_inputs(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    tree = _repo(tmp_path, {'a': 1})
+    lane = tmp_path / '1'
+    run = lane / 'run-data'
+    run.mkdir(parents=True)
+    (lane / 'run').write_text(str(run))
+    (lane / 'gitdir').write_text(str(tree / '.git'))
+    (run / 'chats').write_text('worker')
+    report = lane_report(run)
+    report.write_text(report.read_text() + facts._head(tree))
+    monkeypatch.setattr(facts, 'gate', lambda *a: 'FIX: parity: new rule')
+    assert not facts._lane_report(lane, '')
+    with sqlite3.connect(tmp_path / 'state.db') as db:
+        db.execute('create table messages(session_id,role,tool_name,timestamp,content)')
+        receipt = f'PASS: post {report} word for word as the final reply; the run is closed for this chat'
+        db.execute("insert into messages values('worker','tool','terminal',?,?)",
+                   (time.time(), json.dumps({'output': receipt, 'exit_code': 0})))
+    assert facts._lane_report(lane, '') == report.read_text().strip()
+    assert facts.check_report(run, close=False).startswith('FIX:')
+    (run / 'track.json').write_text('[]')
+    assert not facts._lane_report(lane, '')
+
+
+def test_orchestrator_freezes_completed_evidence_not_future_permissions(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    tree = _repo(tmp_path, {'a': 1})
+    lane = tmp_path / '1'
+    run = lane / 'run-data'
+    run.mkdir(parents=True)
+    (lane / 'run').write_text(str(run))
+    (lane / 'gitdir').write_text(str(tree / '.git'))
+    report = lane_report(run)
+    assert facts.check_report(run, sid='worker').startswith('PASS:')
+    monkeypatch.setattr(facts, 'gate', lambda *a: 'FIX: new verification requirement')
+    assert not facts._lane_report(lane, '')  # same policy: live blocker wins
+    monkeypatch.setattr(facts, '_policy_id', lambda: 'later')
+    assert facts._lane_report(lane, '') == report.read_text().strip()
+    assert facts.check_report(run, close=False).startswith('FIX:')
+    report.write_text(report.read_text() + 'changed')
+    assert not facts._lane_report(lane, '')
+
+
+def test_orchestrator_ignores_rewritten_logs_until_input_changes(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    lane = tmp_path / 'batch/1'
+    run = lane / 'data'
+    (run / 'logs').mkdir(parents=True)
+    (lane / 'brief.md').write_text('# task')
+    (lane / 'run').write_text(str(run))
+    (lane / 'started').write_text('1')
+    (run / 'logs/retry.txt').write_text('retry')
+    assert 'RESUME 1' in facts.lanes(lane.parent)
+    (lane / 'started').write_text('1')
+    (run / 'logs/retry.txt').write_text('retry again')
+    assert 'RESUME 1' not in facts.lanes(lane.parent, record=False)
+    with monkeypatch.context() as changed:
+        changed.setattr(facts, 'gate', lambda *a: 'FIX: dependency now available')
+        assert 'RESUME 1' in facts.lanes(lane.parent, record=False)
+    (lane / 'inbox.md').write_text('changed scope')
+    assert 'RESUME 1' in facts.lanes(lane.parent, record=False)
+
+
+def test_orchestrator_isolates_only_confirmed_unrelated_files(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    tree = _repo(tmp_path, {'feature': 1})
+    run = tmp_path / 'run'
+    run.mkdir()
+    (tmp_path / 'gitdir').write_text(str(tree / '.git'))
+    (run / 'route-base').write_text('HEAD~1')
+    (tree / 'README.md').write_text('private')
+    isolated = Path(facts.verify_tree(run, 'README.md'))
+    assert facts._head(isolated) == facts._head(tree)
+    assert (isolated / 'README.md').read_text() == 'x\n'
+    assert (tree / 'README.md').read_text() == 'private'
+    assert facts.verify_tree(run, 'README.md') == str(isolated)
+    (tree / 'feature').write_text('unfinished')
+    with pytest.raises(SystemExit):
+        facts.verify_tree(run, 'README.md', 'feature')
+
+
 def test_targeted_parity_ignores_unrelated_filters():
     assert not facts._parity_cases({'select.js': ['microscope.filter(x => x === 1)']})
 

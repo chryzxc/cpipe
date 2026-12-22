@@ -1514,6 +1514,8 @@ def check_report(run_dir, *, sid=None, close=True, draft=False):
     # The run ends with its report: close it for this chat, so a later message is the user's own work.
     closed = "; the run is closed for this chat" if close and (sid or os.environ.get("HERMES_SESSION_ID")) else ""
     if closed:
+        if text.startswith('✅ Done') and (stamp := _delivery_stamp(path.parent)):
+            _write_json_atomic(path.parent / 'closed-report.json', {'policy': _policy_id(), 'stamp': stamp})
         active(run_dir, done=True, session_id=sid)
     return f"PASS: post {path} word for word as the final reply{closed}"
 
@@ -2706,6 +2708,54 @@ def _parity_cases(changes):
     return cases
 
 
+def verify_tree(run_dir, *unrelated):
+    """Select a test checkout, never rebind the run or weaken publication checks."""
+    import tempfile
+    run = Path(run_dir)
+    tree = _run_worktree(run)
+    if not tree or not tree.is_dir():
+        raise SystemExit('verify-tree: missing worktree')
+    if (run / 'hold.json').exists():
+        raise SystemExit('verify-tree: run is held')
+
+    def git(root, *args):
+        return subprocess.check_output(['git', '-C', str(root), *args], text=True).rstrip('\n')
+
+    def dirty(root):
+        return git(root, 'status', '--porcelain', '-z', '--no-renames', '-uall').split('\0')[:-1]
+
+    head = _head(tree)
+    entries = dirty(tree)
+    if not entries:
+        return str(tree)
+    base = _read(run / 'route-base')
+    fork = base and _git_out(tree, 'merge-base', base, head)
+    paths = {entry[3:] for entry in entries}
+    if not fork or paths != set(unrelated) or any(e[:2] not in (' M', '??') for e in entries):
+        raise SystemExit('verify-tree: need a valid base and exact unrelated unstaged paths')
+    changed = git(tree, 'diff', '--no-renames', '--name-only', '-z', fork, head).split('\0')
+    if paths.intersection(changed):
+        raise SystemExit('verify-tree: dirty delivery path; resolve before verification')
+    marker = run / 'verify-tree.json'
+    saved = json.loads(_read(marker) or '{}')
+    if not isinstance(saved, dict) or (saved and not isinstance(saved.get('tree'), str)):
+        raise SystemExit('verify-tree: malformed checkout marker')
+    if saved.get('head') == head and Path(saved['tree']).is_dir():
+        dest = Path(saved['tree'])
+    else:
+        scratch = hermes_root() / 'cache/scratch'
+        scratch.mkdir(parents=True, exist_ok=True)
+        dest = Path(tempfile.mkdtemp(prefix='cpipe-verify-', dir=scratch))
+        git(tree, 'worktree', 'add', '-q', '--detach', str(dest), head)
+    common = ('rev-parse', '--path-format=absolute', '--git-common-dir')
+    if (dest.is_symlink() or git(dest, *common) != git(tree, *common) or _head(dest) != head
+            or git(dest, 'rev-parse', '--abbrev-ref', 'HEAD') != 'HEAD' or dirty(dest)
+            or _head(tree) != head or dirty(tree) != entries):
+        raise SystemExit('verify-tree: checkout changed; preserve it and reconcile')
+    _write_json_atomic(marker, {'tree': str(dest), 'head': head})
+    return str(dest)
+
+
 def _parity_stamp(tree, base, cases):
     fork = _git_out(tree, 'merge-base', base, 'HEAD')
     if not fork or subprocess.run(['git', '-C', str(tree), 'diff', '--quiet', 'HEAD', '--']).returncode:
@@ -3267,6 +3317,65 @@ def _read(path):
         return ""
 
 
+def _policy_id():
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def _delivery_stamp(run):
+    """Receipt for dispatch only. Bind the final report, checklist and evidence to the commit."""
+    tree = _run_worktree(run)
+    head = tree and _git_out(tree, 'rev-parse', 'HEAD')
+    if not head or subprocess.run(['git', '-C', str(tree), 'diff', '--quiet', 'HEAD', '--']).returncode:
+        return None
+    digest = hashlib.sha256()
+    for path in sorted(run.rglob('*')):
+        if path.is_symlink():
+            return None
+        if path == run / 'closed-report.json' or not path.is_file():
+            continue
+        digest.update(str(path.relative_to(run)).encode() + b'\0')
+        with path.open('rb') as stream:
+            content = hashlib.sha256()
+            for block in iter(lambda: stream.read(65536), b''):
+                content.update(block)
+            digest.update(content.digest())
+    return {'head': head, 'digest': digest.hexdigest()}
+
+
+def _closed_delivery(lane, run, text):
+    """Historical dispatch only. Never confer ready/merge permission from a past close."""
+    if not text.startswith('✅ Done') or not run.is_absolute():
+        return False
+    tree = _run_worktree(run)
+    head = tree and _git_out(tree, 'rev-parse', 'HEAD')
+    if not head or head not in text or not (run / 'track.json').is_file() or subprocess.run(
+            ['git', '-C', str(tree), 'diff', '--quiet', 'HEAD', '--']).returncode:
+        return False
+    # Older workers recorded the absolute close receipt in Hermes, not in the run.
+    expected = f'PASS: post {run / "report.md"} word for word as the final reply; the run is closed for this chat'
+    db = hermes_root() / 'state.db'
+    if not db.is_file():
+        return False
+    paths = [run / 'report.md', run / 'track.json', lane / 'brief.md', lane / 'inbox.md']
+    paths += [p for p in run.rglob('*') if p.is_file()]
+    if any(p.is_symlink() for p in paths):
+        return False
+    latest = max(p.stat().st_mtime for p in paths if p.exists())
+    conn = sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True, timeout=1)
+    try:
+        for worker in _read(run / 'chats').split():
+            rows = conn.execute("SELECT content FROM messages WHERE session_id=? AND role='tool' "
+                                "AND tool_name='terminal' AND timestamp>=? AND instr(content,?)>0",
+                                (worker, latest, expected))
+            for (raw,) in rows:
+                result = json.loads(raw)
+                if isinstance(result, dict) and result.get('exit_code') == 0 and result.get('output') == expected:
+                    return True
+    finally:
+        conn.close()
+    return False
+
+
 def _lane_report(lane, sid):
     """A report is final only if it covers the current instructions and passes the lane's own gate."""
     if not (run := _read(lane / "run")):
@@ -3276,7 +3385,19 @@ def _lane_report(lane, sid):
         text = _read(path)
         if not text or (_read(inbox) and inbox.stat().st_mtime_ns > path.stat().st_mtime_ns):
             return ""
-        return text if check_report(run, sid=sid, close=False).startswith("PASS:") else ""
+        verdict = check_report(run, sid=sid, close=False)
+        if verdict.startswith("PASS:"):
+            return text
+        receipt = path.parent / 'closed-report.json'
+        if receipt.exists() and verdict.startswith('FIX: not ready to report, the loop has work: FIX:'):
+            saved = _load(receipt)
+            if not isinstance(saved, dict) or not saved.get('policy') or saved['policy'] == _policy_id():
+                return ''
+            stamp = _delivery_stamp(path.parent)
+            return text if stamp and stamp == saved.get('stamp') else ''
+        if verdict.startswith('FIX: not ready to report, the loop has work: FIX: parity:') and ' | ' not in verdict.splitlines()[0]:
+            return text if _closed_delivery(lane, Path(run), text) else ''
+        return ''
     except (OSError, SystemExit, KeyError, ValueError, sqlite3.Error):
         return ""
 
@@ -3333,6 +3454,41 @@ def _lane_evidence(lane):
                 return None  # cannot tell: never stall a lane on a guess
             files += [tree / entry[3:] for entry in out.split("\0") if len(entry) > 3]
     return files
+
+
+def _recovery_key(lane, blocker):
+    """A new attempt or touched log isn't a changed decision. Keep only the digest."""
+    target = _read(lane / 'run')
+    if not target:
+        return ''
+    run = Path(target)
+    tree = _run_worktree(run)
+    data = [target, blocker, *(_read(lane / f) for f in ('inbox.md', 'brief.md', 'waits-on', 'writes'))]
+    if tree:
+        try:
+            data.append(_head(tree))
+            status = subprocess.check_output(['git', '-C', str(tree), 'status', '--porcelain', '-z',
+                                              '--no-renames'], timeout=5, text=True)
+            data.append(status)
+            for entry in status.split('\0'):
+                if entry and (path := tree / entry[3:]).is_file():
+                    data.append(path.stat().st_mtime_ns)
+        except (OSError, subprocess.SubprocessError):
+            return ''
+    try:
+        items = json.loads(_read(run / 'track.json') or '[]')
+        data.append([{k: v for k, v in item.items() if k != 'evidence_at'} for item in items])
+        data.extend(_read(run / f) for f in ('plan.md', 'spec.md', 'route-base', 'parity.json', 'report.md'))
+        for path in sorted((run / 'results').glob('*.json')):
+            result = _load(path)
+            if isinstance(result, dict) and result.get('kind') in ('static', 'tests'):
+                result = {k: result.get(k) for k in ('passed', 'failed', 'errors', 'skipped', 'exit_code', 'incomplete')}
+            data.append((path.name, result))
+        for role in ('review', 'security'):
+            data.append(sorted(set(_review_receipts(run, tree, role)), key=repr))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ''
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def _progressed(lane, since):
@@ -3403,13 +3559,13 @@ def _lane_session(lane, since, live_only=False):
     return ended
 
 
-def _asking(lane, sid):
-    """The lane's open questions when its gate says ASK: it waits for the user, never resumed around them."""
+def _lane_verdict(lane, sid):
+    """Reuse the gate for both user decisions and material blocker changes."""
     try:
         verdict = gate((lane / "run").read_text().strip(), sid)
     except (OSError, SystemExit, KeyError, ValueError):
         return ""
-    return verdict[5:] if verdict.startswith("ASK: ") else ""
+    return verdict
 
 
 def _delegation_key(name):
@@ -3835,8 +3991,9 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
         elif _read(lane / "board-request.md"):
             state = "legacy handoff · reconcile any existing receipt, no new card"
             todo.append(f"RESUME {lane.name}")
-        elif (ask := _asking(lane, sid)) and (
+        elif (blocker := _lane_verdict(lane, sid)).startswith("ASK: ") and (
                 not (lane / "inbox.md").exists() or (lane / "inbox.md").stat().st_mtime < (ended or started)):
+            ask = blocker[5:]
             state = "❓ waiting on your answer, here · " + ask
             stalled.append(f"lane {lane.name} (#{label}): {ask}")
         else:
@@ -3849,13 +4006,18 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
             fresh = _progressed(lane, started or 0) or (
                 inbox.exists() and inbox.stat().st_mtime > (ended or started or 0))
             stalls = 0 if fresh else int(_read(lane / "stalls") or 0)
+            key = _recovery_key(lane, blocker)
+            previous_key = _read(lane / 'recovery-key')
+            if key and previous_key:
+                stalls = STALL_AT if key == previous_key else 0
+                fresh = key != previous_key
             if stalls >= STALL_AT:
                 # History can explain a stall, never establish ownership or validate a report.
                 why = _last_reply(sid or _read(lane / "last-session")) or "no reply"
                 state = f"⛔ stalled · {stalls + 1} runs, no new evidence · {why}"
                 stalled.append(f"lane {lane.name} (#{label}): {why}")
             else:
-                pending_stalls[lane.name] = 0 if fresh else stalls + 1
+                pending_stalls[lane.name] = (0 if fresh else stalls + 1, key)
                 wait = int(ended + 2 * QUICK - now) if ended and ran is not None and ran < QUICK else 0
                 todo.append(f"RESUME {lane.name}" + (f" after {wait}" if wait > 0 else ""))
         kind = state.split()[0]
@@ -3908,7 +4070,9 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
             if lane.is_symlink():
                 raise OSError(f"cannot dispatch through a lane symlink: {lane}")
             if name in pending_stalls:
-                stalls = pending_stalls[name]
+                stalls, key = pending_stalls[name]
+                if key:
+                    changes[lane / 'recovery-key'] = key + '\n'
                 changes[lane / "stalls"] = f"{stalls}\n" if stalls else None
             changes[lane / "started"] = f"{now}\n"
             if name in previous_sessions:
@@ -4049,6 +4213,7 @@ ARGS = {
                 "results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>] [--shard I/N]"
                 " | results <out.json> --begin [--shard I/N]"),
     "reparse-jest": (4, None, {}, "reparse-jest <result.json> <root> <raw.json> <check.log> [<raw.json> <check.log> ...]"),
+    "verify-tree": (1, None, None, "verify-tree <run dir> [confirmed-unrelated-path ...]"),
     "parity": (3, 3, {}, "parity <run dir> <clean base tree> <executable probe>"),
     "compare": (2, 2, {}, "compare <run dir> <check>"),
     "supersede": (3, 3, {}, "supersede <run dir> <red check> <corrected check>"),
@@ -4083,7 +4248,7 @@ ARGS = {
               "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only | --dispatch <lane> ...] [--compact]"),
 }
 # Commands whose first argument is a run or batch directory that must already exist.
-NEEDS_DIR = {"parity", "supersede", "compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
+NEEDS_DIR = {"verify-tree", "parity", "supersede", "compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
              "route", "note", "plan-check", "cost", "lanes"}
 
 
@@ -4188,6 +4353,8 @@ def main(argv):
         except ValueError as exc:
             raise SystemExit(str(exc)) from None
         print(f'{args[1]}: superseded by {args[2]}')
+    elif cmd == "verify-tree":
+        print(verify_tree(*args))
     elif cmd == "parity":
         print(parity(*args))
     elif cmd == "compare":

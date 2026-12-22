@@ -5,6 +5,14 @@ profile, because its states are what the report trusts.
 
 ## Run the checks
 
+If unrelated changes interfere with verification, first confirm their paths are outside the task and
+no hold or refusal forbids isolation. Run `python3 cpipe.py verify-tree <run dir> <exact unrelated paths...>`
+using the installed script. Use the returned checkout for committed-HEAD checks only, with its own
+dependencies. Keep receipts in the original run, record the SHA, and recheck both heads after testing.
+Never copy local edits or use isolation to clear review, parity or publication blockers. If changes
+are ambiguous or in scope, reconcile them first. After verification remove only the clean detached
+checkout you created with `git worktree remove` (never force), not the original worktree.
+
 For an interrupted or resource-heavy suite, check free space on both the scratch and log volumes and identify any live owner before recovery. Preserve the old logs, raw reports and marker separately as history. Do not delete unrelated scratch data. If the runner supports disjoint test partitions, record the complete test inventory and partition plan first. Use the original primary result path, separately on each tree. For each sequential part `I/N`, from 1 through N, run `results <out.json> --begin --shard I/N` in the test directory before the check, then `results <out.json> junit <fresh.xml> --log <fresh.log> --shard I/N` there (or use `jest`). Keep unique raw files and logs per attempt. A partial result is incomplete: after interruption, verify the same plan and source and resume at the first uncollected part with a fresh begin. Starting at 1 replaces progress. Never backdate a begin, omit a hanging test, or turn an isolated rerun into a primary. Reconcile the complete inventory against the aggregate before claiming coverage; shard counts alone cannot prove it. Recheck disk use between parts.
 
 Before launching each reporter command, mark its normalized destination with `results <out.json> --begin`, in the same command (`… --begin && sh check.sh …`), and collect it in that command too where it runs in the foreground. Pass `--log <check.sh log>` when collecting the result. Use a fresh raw reporter file for this attempt, not the normalized destination. Never overlap attempts writing the same check/side. A crash or missing report must not leave an older pass usable.

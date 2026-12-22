@@ -21,6 +21,14 @@ then on this chat registers the batch, not the run, and never touches that run's
 
 ## Lean dispatch
 
+Decide before spending a worker call. Use one read-only batch preview: leave reported lanes closed,
+wait for live owners and dependencies, and dispatch only eligible START/RESUME entries. A historical
+close is evidence of delivery, never permission to publish again. On a stall, compare the blocker
+with the available evidence. Resolve an authorized prerequisite locally or choose a genuinely different
+safe approach, then put only the changed fact or decision in the inbox. Do not rewrite an instruction
+just to trigger another attempt. If there is no safe alternative, surface the exact decision once.
+Holds, refusals, scope, independent review and publication checks still apply.
+
 Before preview, give each lane a `writes` file (one expected repo-relative file per line, no globs;
 unknown is not independent). For mixed repositories set `repo-key` on every lane to the same short
 identifier for all worktrees of one repo. `OVERLAP` compares declared files, not symbols. Check the
