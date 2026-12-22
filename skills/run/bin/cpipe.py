@@ -7,6 +7,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
 
   python3 cpipe.py results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>]
   python3 cpipe.py results <out.json> --begin [--shard I/N]
+  python3 cpipe.py reparse-jest <out.json> <root> <raw.json> <check.log> [<raw.json> <check.log> ...]
   python3 cpipe.py track <run dir> bind <id> <check> <test-id> | miss <id> <attempt-id> <observation>
   python3 cpipe.py compare <run dir> <check>
   python3 cpipe.py supersede <run dir> <red check> <corrected check>
@@ -191,7 +192,27 @@ def _junit(files, root):
     return out
 
 
-def _jest(files, root):
+def _jest_generated_ids(detail, suite):
+    """Canonicalize ObjectIds made during this suite while retaining identity relationships.
+
+    Older IDs remain literal: a changed stored identifier can be the diagnostic.
+    Without valid Jest timing, retain every value instead of guessing.
+    """
+    start, end = suite.get('startTime'), suite.get('endTime')
+    if type(start) is not int or type(end) is not int or not 0 < start <= end:
+        return detail
+    ids = {}
+
+    def replace(match):
+        value = match.group()
+        if not start // 1000 <= int(value[:8], 16) <= end // 1000:
+            return value
+        return f'<object:{ids.setdefault(value, len(ids))}>'
+
+    return re.sub(r'(?<![a-fA-F0-9])[a-f0-9]{24}(?![a-fA-F0-9])', replace, detail)
+
+
+def _jest(files, root, *, generated_ids=True):
     out = {"passed": set(), "failed": set(), "skipped": set(), "errors": set()}
     for f in files:
         data = json.loads(Path(f).read_text())
@@ -206,7 +227,7 @@ def _jest(files, root):
                 status = t.get("status")
                 if status == 'failed':
                     message = '\n'.join(t.get('failureMessages') or [])
-                    _signature(out, name, message, root)
+                    _signature(out, name, _jest_generated_ids(message, suite) if generated_ids else message, root)
                     if re.search(r'Exceeded timeout of \d+ ms', message):
                         out.setdefault('timeouts', set()).add(name)
                 has_failure |= status == "failed"
@@ -361,6 +382,62 @@ def begin_results(out, *, before_run=False, root='.', shard=None, baseline_key=N
         path.write_text(json.dumps(marker))
 
 
+def _runner_exit(log):
+    with Path(log).open('rb') as stream:
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 64))
+        match = re.search(rb'(?:^|\n)exit (\d+)\n?\Z', stream.read())
+    if not match:
+        raise SystemExit('no completed runner exit status')
+    return int(match[1])
+
+
+def reparse_jest_shards(out, raw_logs, root):
+    """Recompute diagnostics from an existing complete sharded Jest attempt.
+
+    Preserve the original receipt and all outcomes; fail closed on stale inputs,
+    changed source, runner status, or an identity inventory mismatch.
+    """
+    path = Path(out)
+    record = _result_record(path)
+    if not record or record.get('kind') != 'tests' or not record.get('shards'):
+        raise SystemExit('need an existing complete sharded test result')
+    if record.get('source') != _source(root):
+        raise SystemExit('source changed; rerun the check')
+    if len(raw_logs) != len(record['shards']):
+        raise SystemExit('supply one reporter and runner log for each shard, in order')
+    states = ('passed', 'failed', 'skipped', 'errors')
+    combined = {state: set() for state in states}
+    diagnostics, original_diagnostics, exits = {}, {}, []
+    for (raw, log), attempt in zip(raw_logs, record['shards']):
+        if any(not Path(p).is_file() or Path(p).stat().st_mtime_ns < attempt for p in (raw, log)):
+            raise SystemExit('reporter or runner log predates its shard attempt')
+        status = _runner_exit(log)
+        data = _jest([raw], root)
+        failures = bool(data['failed'] or data['errors'])
+        if status != int(failures) or not (data['passed'] or failures):
+            raise SystemExit('inconclusive runner exit status')
+        seen = set().union(*combined.values())
+        if any(seen.intersection(data[state]) for state in states):
+            raise SystemExit('overlapping test identities across shards')
+        for state in states:
+            combined[state].update(data[state])
+        if data.get('diagnostics'):
+            diagnostics.update(data['diagnostics'])
+            original_diagnostics.update(_jest([raw], root, generated_ids=False).get('diagnostics', {}))
+        exits.append(status)
+    if max(exits) != record['exit_code'] or any(sorted(combined[s]) != record[s] for s in states):
+        raise SystemExit('shard outcomes or test identities differ from the original receipt')
+    current = {k: sorted(v) for k, v in diagnostics.items()}
+    original = {k: sorted(v) for k, v in original_diagnostics.items()}
+    if record.get('diagnostics') not in (original, current):
+        raise SystemExit('reporter diagnostics differ from the original receipt')
+    if record['source'] != _source(root):
+        raise SystemExit('source changed; rerun the check')
+    record['diagnostics'] = current
+    _write_json_atomic(path, record)
+    return record
+
+
 def results(out, fmt, files, root, log=None, *, shard=None):
     path = Path(out)
     if any(Path(f).resolve() == path.resolve() for f in files):
@@ -392,12 +469,7 @@ def results(out, fmt, files, root, log=None, *, shard=None):
     signatures = data.pop('diagnostics', {})
     status = None
     if log:
-        with Path(log).open('rb') as stream:
-            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 64))
-            match = re.search(rb'(?:^|\n)exit (\d+)\n?\Z', stream.read())
-        if not match:
-            raise SystemExit('no completed runner exit status')
-        status = int(match[1])
+        status = _runner_exit(log)
         failures = bool(data['failed'] or data['errors'])
         allowed = (1, 2) if fmt == 'tsc' else (1,)
         if (status == 0 and failures) or (status != 0 and (status not in allowed or not failures)):
@@ -3821,6 +3893,7 @@ ARGS = {
     "results": (1, None, {"--begin": False, "--baseline-key": True, "--reuse-from": True, "--log": True, "--root": True, "--shard": True},
                 "results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>] [--shard I/N]"
                 " | results <out.json> --begin [--shard I/N]"),
+    "reparse-jest": (4, None, {}, "reparse-jest <result.json> <root> <raw.json> <check.log> [<raw.json> <check.log> ...]"),
     "compare": (2, 2, {}, "compare <run dir> <check>"),
     "supersede": (3, 3, {}, "supersede <run dir> <red check> <corrected check>"),
     "track": (2, None, None, "track <run dir> add|bind|miss|set|open ..."),
@@ -3879,6 +3952,8 @@ def _usage_error(cmd, args):
         return f"needs at least {least} argument{'s' * (least != 1)}, got {len(positional)}"
     if most is not None and len(positional) > most:
         return f"takes at most {most} argument{'s' * (most != 1)}, got {len(positional)}: {' '.join(positional[most:])}"
+    if cmd == 'reparse-jest' and len(positional) % 2:
+        return 'supply raw reporter and runner log pairs'
     if cmd == "results" and "--begin" not in args and len(positional) < 2:
         return "needs a format after <out.json>, or --begin"
     if cmd == 'results' and ('--baseline-key' in args or '--reuse-from' in args):
@@ -3948,6 +4023,9 @@ def main(argv):
             return
         print(f"{args[0]}: {len(r['passed'])} passed, {len(r['failed'])} failed, {len(r['skipped'])} skipped, "
               f"{len(r['errors'])} errors")
+    elif cmd == 'reparse-jest':
+        r = reparse_jest_shards(args[0], list(zip(args[2::2], args[3::2])), args[1])
+        print(f"{args[0]}: reparsed {len(r['shards'])} shards; original outcomes and attempts retained")
     elif cmd == 'supersede':
         try:
             _supersession(*args)
