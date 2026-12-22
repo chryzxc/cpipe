@@ -60,8 +60,9 @@ reads the code again. So the code is explored once, each role keeps one session,
   builder's, apart from set up's checks and baseline (`steps/setup.md`).
 - **A thin chat.** With a build profile, read source or test files only to decide or check the route. Leave bug
   reproduction and inspecting findings to the role. Read the replies (the launcher prints each one without its
-  tool panes; `python3 <skill dir>/bin/cpipe.py reply <log>` prints it again, and the raw log is evidence you do
-  not read), the `<role>-reply.md` a reply names, `git status --short`, `git diff --stat`
+  tool panes; reuse that output. For a missing detail use `python3 <skill dir>/bin/cpipe.py reply <log> --match 'finding ID'`
+  for literal matches with adjacent lines, not the raw log. Omit `--match` for the full reply when needed.
+  Never infer clearance from an excerpt), the `<role>-reply.md` a reply names, `git status --short`, `git diff --stat`
   and `--name-only`, the output of the
   completion gate's searches, the result lines of the checks, and the sections of `plan.md` a check, a brief or
   the report needs: find them by heading (`grep -n '^\(#\|- \*\*\)' plan.md`) and read those line ranges, never

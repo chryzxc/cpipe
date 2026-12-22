@@ -30,7 +30,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py plan-check <run dir> [<worktree>]
   python3 cpipe.py note <run dir> [--step <text>] [--next <text>] [--wake <process ids>|""] [--log <line>]
   python3 cpipe.py preview <log>
-  python3 cpipe.py reply <role log>
+  python3 cpipe.py reply <role log> [--match TEXT]
   python3 cpipe.py compacted <profile> <role log>
   python3 cpipe.py lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only | --dispatch <lane> ...]
   python3 cpipe.py cost <run dir> <worktree> [--start [--reopen] | --final]
@@ -4130,7 +4130,7 @@ def port(source, base, repo=None, root="."):
 
 
 ROLE_LOG = re.compile(r'(?:build|plan|qa|review|security|explore|design)-\d+\.txt')
-PANE = re.compile(r'^\s*[\u2500-\u257f\u2504\u250a]|^\s*\u26a0|^\s*Run .hermes doctor.|^\u21bb Resumed session ')
+PANE = re.compile(r'^\s*[\u2500-\u257f\u2504\u250a]|^\s*\u26a0\ufe0f?\s*Config issues detected in config\.yaml:|^\s*Run .hermes doctor.|^\u21bb Resumed session ')
 
 
 def reply(path):
@@ -4238,7 +4238,7 @@ ARGS = {
     "context": (2, None, {"--base": True}, "context <run dir> <worktree> [--base <ref>] [<file or symbol>]..."),
     "route": (0, None, None, "route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]"),
     "note": (0, None, None, "note <run dir> [--step <text>] [--next <text>] [--wake <ids>|\"\"] [--log <line>]"),
-    "reply": (1, 1, {}, "reply <role log>"),
+    "reply": (1, 1, {"--match": True}, "reply <role log> [--match TEXT]"),
     "compacted": (2, 2, {}, "compacted <profile> <role log>"),
     "plan-check": (1, 2, {}, "plan-check <run dir> [<worktree>]"),
     "cost": (2, 2, {"--start": False, "--reopen": False, "--final": False},
@@ -4273,6 +4273,8 @@ def _usage_error(cmd, args):
         return f"needs at least {least} argument{'s' * (least != 1)}, got {len(positional)}"
     if most is not None and len(positional) > most:
         return f"takes at most {most} argument{'s' * (most != 1)}, got {len(positional)}: {' '.join(positional[most:])}"
+    if cmd == 'reply' and len(args) > 1 and (len(args) != 3 or args[1] != '--match' or not args[2].strip()):
+        return 'expected one nonempty --match TEXT after the log'
     if cmd == 'reparse-jest' and len(positional) % 2:
         return 'supply raw reporter and runner log pairs'
     if cmd == "results" and "--begin" not in args and len(positional) < 2:
@@ -4471,7 +4473,21 @@ def main(argv):
             opts[flag[2:]] = rest.pop(0)
         print(note(args[0], opts.get("step"), opts.get("next"), opts.get("wake"), opts.get("log")))
     elif cmd == "reply":
-        print(reply(args[0]), end="")
+        answer = reply(args[0])
+        if len(args) == 1:
+            print(answer, end="")
+        else:
+            lines = answer.splitlines()
+            hits = {i for i, line in enumerate(lines) if args[2] in line}
+            if not hits:
+                print('No matching reply line', file=sys.stderr)
+                return 1
+            excerpt = ''.join(f'{i + 1}: {line}\n' for i, line in enumerate(lines)
+                              if i in hits or i - 1 in hits or i + 1 in hits).encode()
+            if len(excerpt) > 4096:
+                notice = b'\n[truncated; narrow --match or read full reply]\n'
+                excerpt = excerpt[:4096 - len(notice)].decode('utf-8', 'ignore').encode() + notice
+            sys.stdout.buffer.write(excerpt)
     elif cmd == "compacted":
         if line := compacted(args[0], args[1]):
             print(line)
