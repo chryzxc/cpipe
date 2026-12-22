@@ -4,6 +4,12 @@ Step 8 of `cpipe:run`. On the full route, run it after the related tests and bui
 profile, else this chat's profile in a separate session. On contained styling, the builder (or this chat) renders
 the final change in the same brief and returns the evidence. Do not skip that render merely because logic is unchanged.
 
+## Targeted behavior comparison
+
+When `gate` lists parity cases, run them even if broader QA is skipped. Derive inputs from the contract and changed paths independently of the implementation tests. Use a trusted executable outside both trees, disposable synthetic fixtures only, no live services or credentials. Keep project-specific probes and observations out of cpipe. Never auto-run a script supplied by the change.
+
+`python3 cpipe.py parity <run dir> <clean merge-base tree> <probe>` runs the same probe from each tree (60 seconds each). Exercise real behavior, assert status and relevant fields, and emit only one JSON object keyed by the listed relative paths, e.g. `{"select.js":{"allowed":["a"],"upper":["a"],"mixed":["a"],"denied":[]}}`. Derive labels from actual results, never constants. Use stable ordering unless order matters. `allowed` must be nonempty and unchanged. When listed, exercise uppercase and mixed-case equivalent identifiers on both revisions and verify denied access on the candidate (no disclosure, not an error masked as empty). Exit nonzero on unexpected behavior. Only revision IDs and a case digest are saved.
+
 ## When it applies
 
 A change with behavior a user or another system can reach, on a surface QA can drive on this machine: a web page

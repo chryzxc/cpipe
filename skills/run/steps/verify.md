@@ -37,6 +37,8 @@ Formatters and linters fix only the lines the change touches. A red formatting o
 baseline: never reformat files or the repository to clear it unless the task asks. A red lint or typecheck
 baseline hides nothing: its new errors are found by id like any failure, and each one is yours. Compare static diagnostics by file, rule, message and occurrence count. A matching message elsewhere is not evidence of a baseline failure. Investigate renames explicitly; never infer one from the diagnostic alone.
 
+After `route --diff`, check `gate` early for targeted parity cases (steps/qa.md). Reuse the clean baseline and matching evidence; rerun on revision or scenario changes. Do not launch another suite or agent for this comparison. Existing required checks still apply.
+
 ## Fast checks
 
 For contained styling, keep the focused checks and render evidence in `SKILL.md`; the heavier related build

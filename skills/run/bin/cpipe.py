@@ -9,6 +9,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py results <out.json> --begin [--shard I/N]
   python3 cpipe.py reparse-jest <out.json> <root> <raw.json> <check.log> [<raw.json> <check.log> ...]
   python3 cpipe.py track <run dir> bind <id> <check> <test-id> | miss <id> <attempt-id> <observation>
+  python3 cpipe.py parity <run dir> <clean base tree> <executable probe>
   python3 cpipe.py compare <run dir> <check>
   python3 cpipe.py supersede <run dir> <red check> <corrected check>
   python3 cpipe.py track <run dir> add <step> <text> | set <id> <open|implemented|done|skip|user> [<evidence>, for user `<kind>: …`, a question `answer: R2: …`] [--after ready|merge] | open [<step>]
@@ -2672,7 +2673,7 @@ def related_tests(worktree, base):
     return dict(sorted(found.items()))
 
 
-def null_drift(worktree, base):
+def null_drift(worktree, base, *, risks=None):
     """{file: (loose checks removed, strict checks added)} where `== null`, which also matched the other of
     null/undefined, gave way to strict checks that let it through."""
     out = _git_out(worktree, "diff", "-U0", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--merge-base", base, "--",
@@ -2682,11 +2683,86 @@ def null_drift(worktree, base):
         if line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") and not _NOT_SOURCE.search(line[6:]) else None
         elif path and line[:1] in "+-" and not line.startswith("--- "):
+            if risks is not None and not line[1:].lstrip().startswith(('//', '*', '/*')):
+                risks.setdefault(path, []).append(line[1:])
             n = counts.setdefault(path, [0, 0, 0, 0])  # loose -, loose +, strict -, strict +
             side = line[0] == "+"
             n[side] += len(_LOOSE_NULL.findall(line))
             n[2 + side] += len(_STRICT_NULL.findall(line))
     return {f: (n[0] - n[1], n[3] - n[2]) for f, n in counts.items() if n[0] > n[1] and n[3] > n[2]}
+
+
+def _parity_cases(changes):
+    """Only changed selection logic involving scope or typed identifiers, not every filter."""
+    cases = {}
+    for path, lines in changes.items():
+        code = '\n'.join(lines)
+        scoped = re.search(r'\bscoped?|tenant|allowed\w*ids|permission|authorized', code, re.I)
+        typed = re.search(r'\bObjectId\b', code, re.I)
+        if not (scoped or typed) or not re.search(
+                r'\.(?:filter|includes|has|equals|some|find|map)\s*\(|[!=]==|\$(?:lookup|match|in|and)\b|\bjoin\b', code, re.I):
+            continue
+        cases[path] = ['allowed'] + (['upper', 'mixed'] if typed else []) + (['denied'] if scoped else [])
+    return cases
+
+
+def _parity_stamp(tree, base, cases):
+    fork = _git_out(tree, 'merge-base', base, 'HEAD')
+    if not fork or subprocess.run(['git', '-C', str(tree), 'diff', '--quiet', 'HEAD', '--']).returncode:
+        raise SystemExit('parity: need a clean tracked candidate and a valid merge base')
+    return {'base': fork, 'head': _head(tree), 'cases': hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest()}
+
+
+def parity(run_dir, baseline, probe):
+    """Explicit QA command only. Never run a probe from the watcher or retain its payload."""
+    run, probe = Path(run_dir), Path(probe).resolve()
+    receipt = run / 'parity.json'
+    receipt.unlink(missing_ok=True)
+    tree, base = _run_worktree(run), _read(run / 'route-base')
+    if not tree or not base:
+        raise SystemExit('parity: run route --diff first')
+    changes = {}
+    null_drift(tree, base, risks=changes)
+    cases = _parity_cases(changes)
+    if not cases:
+        return 'No targeted parity cases'
+    stamp = _parity_stamp(tree, base, cases)
+    if not probe.is_file() or any(Path(p).resolve() in probe.parents for p in (tree, baseline)):
+        raise SystemExit('parity: supply a trusted external probe')
+    original = probe.read_bytes()
+
+    def observe(root, expected):
+        def check():
+            if probe.read_bytes() != original or _git_out(root, 'rev-parse', 'HEAD') != expected or subprocess.run(
+                    ['git', '-C', str(root), 'diff', '--quiet', 'HEAD', '--']).returncode:
+                raise SystemExit('parity: wrong revision or dirty tracked files')
+        check()
+        try:
+            result = subprocess.run([str(probe)], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL, timeout=60, check=True)
+            data = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise SystemExit('parity: probe failed, timed out or returned invalid JSON') from None
+        check()
+        if not isinstance(data, dict):
+            raise SystemExit('parity: expected a JSON object')
+        return data
+    before = observe(baseline, stamp['base'])
+    after = observe(tree, stamp['head'])
+    for path, keys in cases.items():
+        old, new = before.get(path), after.get(path)
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            raise SystemExit(f'parity: missing scenarios for {path}')
+        for key in keys:
+            rows = old.get(key)
+            if key == 'denied':  # restrictions may intentionally remove previously visible results
+                if new.get(key) != []:
+                    raise SystemExit(f'parity: denied control failed for {path}')
+            elif (not isinstance(rows, list) or not rows or not all(isinstance(x, str) and x.strip() for x in rows)
+                  or rows != old['allowed'] or new.get(key) != rows):
+                raise SystemExit(f'parity: {key} missing, empty or changed for {path}')
+    _write_json_atomic(receipt, stamp)
+    return f'Parity passed: {len(cases)} source(s)'
 
 
 def _ran_files(d):
@@ -2720,11 +2796,21 @@ def _regression_issues(run_dir, items):
         if not any(test == f or test.endswith("/" + f[2:] if f.startswith("./") else "/" + f) for f in ran) and not excused(test):
             fix.append(f"related test not run: {test} imports {source}; run it on the base and the delivery "
                        f"(results), or track it as skip with n/a: why it cannot reach this change")
-    for path, (loose, strict) in null_drift(tree, base).items():
+    changes = {}
+    for path, (loose, strict) in null_drift(tree, base, risks=changes).items():
         if not excused(path, "null"):
             fix.append(f"null check: {path} drops {loose} loose == null/undefined check(s) for {strict} strict one(s), "
                        "so null now gets through where it was skipped; track add verify \"Null input keeps its old "
                        f"behavior: {path}\" and close it with a test that sends null")
+    if cases := _parity_cases(changes):
+        try:
+            stamp = _parity_stamp(tree, base, cases)
+            valid = json.loads(_read(Path(run_dir) / 'parity.json') or 'null') == stamp
+        except (ValueError, SystemExit):
+            valid = False
+        if not valid:
+            fix.append('parity: run the focused comparison (steps/qa.md): ' +
+                       '; '.join(f'{p}: {", ".join(keys)}' for p, keys in cases.items()))
     return fix
 
 
@@ -3963,6 +4049,7 @@ ARGS = {
                 "results <out.json> <junit|jest|tsc|eslint|lines> <file>... --log <check.sh log> [--root <dir>] [--shard I/N]"
                 " | results <out.json> --begin [--shard I/N]"),
     "reparse-jest": (4, None, {}, "reparse-jest <result.json> <root> <raw.json> <check.log> [<raw.json> <check.log> ...]"),
+    "parity": (3, 3, {}, "parity <run dir> <clean base tree> <executable probe>"),
     "compare": (2, 2, {}, "compare <run dir> <check>"),
     "supersede": (3, 3, {}, "supersede <run dir> <red check> <corrected check>"),
     "track": (2, None, None, "track <run dir> add|bind|miss|set|open ..."),
@@ -3996,7 +4083,7 @@ ARGS = {
               "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only | --dispatch <lane> ...] [--compact]"),
 }
 # Commands whose first argument is a run or batch directory that must already exist.
-NEEDS_DIR = {"supersede", "compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
+NEEDS_DIR = {"parity", "supersede", "compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
              "route", "note", "plan-check", "cost", "lanes"}
 
 
@@ -4101,6 +4188,8 @@ def main(argv):
         except ValueError as exc:
             raise SystemExit(str(exc)) from None
         print(f'{args[1]}: superseded by {args[2]}')
+    elif cmd == "parity":
+        print(parity(*args))
     elif cmd == "compare":
         try:
             comparison = compare(args[0], args[1])

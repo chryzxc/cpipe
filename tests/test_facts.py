@@ -2340,6 +2340,60 @@ def test_related_tests_are_found_by_what_they_import_not_by_name(tmp_path):
     assert facts.related_tests(repo, "target") == {"server/routes/__tests__/save.test.js": "server/routes/save.js"}
 
 
+def test_targeted_parity_ignores_unrelated_filters():
+    assert not facts._parity_cases({'select.js': ['microscope.filter(x => x === 1)']})
+
+
+def test_targeted_parity_blocks_silent_loss_and_expires_on_change(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    repo = _js_repo(tmp_path, 'const key = ObjectId(input)\n',
+                    'const hits = scopedIds.filter(id => String(id) === String(input))\n')
+    (tmp_path / 'gitdir').write_text(str(repo / '.git'))
+    run = tmp_path / 'run'
+    (run / 'logs').mkdir(parents=True)
+    facts.route(run, diff=(repo, 'target'))
+    for item in facts._items(run):
+        facts.track(run, 'set', [item['id'], 'done', 'proof ' + facts._head(repo)])
+    for flags in ({}, {'before_ready': True}, {'before_merge': True}):
+        assert 'parity:' in facts.gate(run, **flags)
+    base = tmp_path / 'base'
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-q', str(base), 'target'], check=True)
+    probe = tmp_path / 'probe'
+    probe.write_text("""#!/usr/bin/env python3
+import json, pathlib
+path = 'server/routes/save.js'
+rows = ['synthetic-result']
+lost = 'String(id)' in pathlib.Path(path).read_text()
+print(json.dumps({path: dict(allowed=rows, upper=[] if lost else rows, mixed=rows, denied=[])}))
+""")
+    probe.chmod(0o700)
+    with pytest.raises(SystemExit, match='upper'):
+        facts.parity(run, base, probe)
+    assert 'parity:' in facts.gate(run)
+    source = repo / 'server/routes/save.js'
+    source.write_text('const hits = scopedIds.filter(id => id.equals(ObjectId(input)))\n')
+    subprocess.run(['git', '-C', str(repo), 'commit', '-qam', 'normalize'], check=True)
+    facts.parity(run, base, probe)
+    assert 'synthetic-result' not in (run / 'parity.json').read_text()
+    assert 'parity:' not in facts.gate(run)
+    original = probe.read_text()
+    for bad, reason in [(original.replace('denied=[]', 'denied=rows'), 'denied'),
+                        (original.replace("['synthetic-result']", '[]'), 'allowed'),
+                        ('#!/bin/sh\necho synthetic-result >&2\nexit 1\n', 'probe failed')]:
+        probe.write_text(bad)
+        with pytest.raises(SystemExit, match=reason) as error:
+            facts.parity(run, base, probe)
+        assert 'synthetic-result' not in str(error.value)
+        assert not (run / 'parity.json').exists()
+    probe.write_text(original)
+    facts.parity(run, base, probe)
+    source.write_text(source.read_text() + '// changed\n')
+    assert 'parity:' in facts.gate(run)
+    with pytest.raises(SystemExit):
+        facts.parity(run, base, probe)
+    assert not (run / 'parity.json').exists()
+
+
 def test_null_drift_flags_loose_checks_replaced_by_strict_ones(tmp_path):
     repo = _js_repo(tmp_path, "if (body.A != undefined) go();\n", "if (body.A !== undefined) go();\n")
     assert facts.null_drift(repo, "target") == {"server/routes/save.js": (1, 1)}

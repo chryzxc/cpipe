@@ -9,6 +9,8 @@ For impact, commit before review. The configured review profile must independent
 final HEAD. A missing or `findings` regression result is not clearance: resolve it and obtain a fresh result.
 Run `route <run dir> --diff <worktree> <base>` before review so the launcher includes the regression check.
 
+Before clearing regression impact, independently check that changed selectors, joins and filters preserve authorized results across equivalent inputs and reject disallowed access. Inspect sibling paths and the probe assertions, not just status codes. The JS/TS diff heuristic is not exhaustive: require focused evidence for uncovered risks and resolve unexplained differences before approval.
+
 ## 1. Brief the reviewer
 
 The reviewer is the `review` profile from the roles file (`roles.md` in `cpipe:run`). When the change touches
