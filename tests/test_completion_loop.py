@@ -396,6 +396,34 @@ def test_users_finish_all_restarts_paused_recovery(run, monkeypatch):
         plugin._facts().active(str(path), resume='words he never said')
 
 
+@pytest.mark.parametrize('decision', [False, True])
+def test_checkpoint_blocker_only_wakes_for_independent_progress(run, decision, monkeypatch):
+    path, facts = run
+    chat = Chat()
+    plugin.register(chat)
+    monkeypatch.setattr(plugin, '_ASKED_FOR', {})
+    monkeypatch.setattr(plugin, '_ASKED', {})
+    if decision:
+        facts.note(path, step='Blocked on interface contract decision')
+        plugin._clarified('clarify', {'outcome': 'timed_out'}, 'owner')
+    else:
+        facts.note(path, step='blocked on provider-refused independent review')
+        logs = path / 'logs'
+        logs.mkdir(exist_ok=True)
+        (logs / 'query-review-1.md').write_text('Review')
+        log = logs / 'review-1.txt'
+        log.write_text('Approval required by host guard')
+        assert not plugin._provider_pause(path)
+        log.write_text('The provider denied a command.\nsession_id: example\nexit 0')
+    assert plugin._unfinished(session_id='owner', final_response='Blocked.') is None
+    chat.turn('first', 'Blocked.', '[cpipe watcher] Automatic continuation.')
+    assert len(chat.queued) == 1
+    msg = chat.queued.pop()
+    assert ('documented contracts' if decision else 'never retry it') in msg
+    chat.turn('again', 'Still blocked.', msg)
+    assert not chat.queued
+
+
 def test_a_guard_block_reported_as_a_refusal_does_not_stop_the_run(run):
     path, facts = run
     chat = Chat()

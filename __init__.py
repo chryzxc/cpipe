@@ -647,6 +647,27 @@ REFUSAL_LINE = re.compile(r'\s*(?:Paused|Blocked):[ \t]*(?:the )?(?:model )?prov
 REFUSAL_EVIDENCE = re.compile(r'^Refusal evidence:[ \t]*(\S.*?)[ \t]*$', re.M)
 
 
+def _blocked_step(checkpoint):
+    match = re.match(r'# Current checkpoint\n(?:(?:Next|Wake): [^\n]*\n)*Step: blocked on ([^\n]+)', checkpoint, re.I)
+    return match[1].strip().casefold() if match else ''
+
+
+def _decision_pending(run, sid):
+    if not run:
+        return False
+    try:
+        step = _blocked_step((run / 'now.md').read_text())
+    except OSError:
+        return False
+    if not step.endswith('decision'):
+        return False
+    key = f'{run}:{step}'
+    if _ASKED.get(sid) == 'answered':
+        _ASKED_FOR.pop(sid, None)
+        return False
+    return _asked(sid, key)
+
+
 def _refusal_claim(run):
     """(claimed, reason it is not accepted). A saved provider refusal stops the run's wakes, so it needs the
     role log that shows the provider's refusal; a claim without it, or whose log shows a host block, is rejected."""
@@ -656,6 +677,18 @@ def _refusal_claim(run):
         checkpoint = (run / 'now.md').read_text()
     except OSError:
         return False, ""
+    # note() writes Step, not the hand-written Current section. Require role evidence here too.
+    step = _blocked_step(checkpoint)
+    if step.startswith('provider-refused'):
+        facts = _facts()
+        for _, _, role, n in reversed(facts._launch_files(run)):
+            if role not in step.split():
+                continue
+            log = facts._read(run / 'logs' / f'{role}-{n}.txt') or ''
+            if not HOST_BLOCK.search(log) and re.search(
+                    r'\bprovider[ _-]+(?:refused|denied)\b|\brefused by (?:the )?provider\b', log, re.I):
+                return True, ''
+            break
     current = re.search(r'^## Current(?: step)?[ \t]*\n(.*?)(?=^#{1,2} |\Z)', checkpoint, re.I | re.M | re.S)
     if not current:
         return False, ""
@@ -712,7 +745,7 @@ def _unfinished(session_id="", final_response="", user_message="", **_):
         if not run or not run.is_dir():
             return None
         reply = _text(final_response).lstrip()
-        if _provider_pause(run) or _held(run):
+        if _provider_pause(run) or _held(run) or _decision_pending(run, session_id):
             return None
 
         verdict = _gate(run, session_id)
@@ -866,7 +899,7 @@ def _queue(ctx, session_id, text):
     return ctx.inject_message(text, role="user", session_key=key)
 
 
-def _independent_work(ctx, session_id, run):
+def _independent_work(ctx, session_id, run, *, decision=False):
     """Wake on new independent work or progress, not repeated recaps. Never change the gate."""
     import hashlib
     facts = _facts()
@@ -893,8 +926,11 @@ def _independent_work(ctx, session_id, run):
     if not (untracked - prior_untracked or (ids and (ids - seen or proved - settled))
             or current_checks - seen_checks or newly_cleared):
         return
-    note = ("[cpipe watcher] A provider-refused action remains blocked; never retry it, delegate it, or "
-            "use an alternative route for it. Review these remaining checklist IDs against the saved scope, "
+    reason = ("Resolve the unanswered decision from existing instructions, documented contracts and caller "
+              "evidence if unambiguous and authorized. Update the checkpoint and proceed if resolved. Otherwise "
+              "do not guess, infer consent or repeat the question. Respect all refusals. " if decision else
+              "A provider-refused action remains blocked; never retry it, delegate it, or use an alternative route for it. ")
+    note = (f"[cpipe watcher] {reason}Review these remaining checklist IDs against the saved scope, "
             "closed decisions and existing evidence: " + ', '.join(sorted(ids)) + ". Do not ask settled questions. "
             "For each mixed item separate the prerequisites from the final action without rewriting the user's "
             "instruction. Complete every independent, permitted item now and record its actual evidence. "
@@ -943,7 +979,8 @@ def _monitor(ctx, sid, run):
         try:
             owner = _facts()._session(sid)
             if (not owner or owner["id"] != sid or owner["ended"] is not None or
-                    _run_dir({"session_id": sid}) != run or not run.is_dir() or _held(run) or _provider_pause(run)):
+                    _run_dir({"session_id": sid}) != run or not run.is_dir() or _held(run) or _provider_pause(run)
+                    or _decision_pending(run, sid)):
                 return
             verdict = _gate(run, sid)
             if _monitors.get(sid) is not token:
@@ -984,6 +1021,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                 return
         if _provider_pause(run):
             return _independent_work(ctx, session_id, run)
+        if _decision_pending(run, session_id):
+            return _independent_work(ctx, session_id, run, decision=True)
         verdict = pending if pending is not None else (_gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent))
         if run and verdict.startswith("WAIT: lanes "):
             _monitor(ctx, session_id, run)

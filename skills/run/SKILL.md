@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.6.2
+version: 5.6.3
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -26,6 +26,12 @@ their settings. Use the project's own rules and checks. Load references only whe
 - Run required additional independent review and security rounds automatically, including stale cap holds.
   Never ask for a round grant. For uncovered checks on the same revision use `CPIPE_REVIEW_GAP` (steps/review.md).
   Keep all real approvals and refusals intact. Never repeat covered work or treat a launch as a pass.
+- On a blocker, separate dependent work from independent checks and fixes. Finish the latter immediately.
+  For a confirmed provider refusal record `Step: blocked on provider-refused <role>` and the role log in
+  the checkpoint. Never retry, rephrase or reroute the refused action. Keep its gate open.
+  For an unanswered material choice record `Step: blocked on <subject> decision`. Check prior instructions,
+  documented contracts and callers before asking once. Never infer approval from silence. Replace the Step
+  when resolved. Report the actual unresolved dependency and completed work once, not repeated recaps.
 - **Auto mode: continue without waiting for acknowledgments.** Before editing or starting workers, settle the approach, scope, acceptance, target,
   checks and publication authority. Resolve questions from evidence and safe defaults first. Batch genuinely
   consequential unresolved decisions in one Hermes clarify form up front. Plan internally; do not seek plan approval.
