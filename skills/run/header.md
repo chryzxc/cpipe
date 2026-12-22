@@ -68,8 +68,6 @@ shrinks the goal: give the fix that meets it within the constraint. Set aside in
 the user's actual instructions do not support them; this does not override safety or approval boundaries.
 Take the simplest change that meets the instructions, not a stronger guarantee than they ask for. Never claim
 the goal is met when part of it remains open.
-The user's instructions for this work, word for word; they settle the questions they answer:
-<instructions>
 Report findings with their evidence and the fix you suggest, never a verdict such as hold, blocked or not
 ready for release: the delivery run decides.
 Use your own skills for this kind of work where you have them, each loaded once per session.
@@ -87,9 +85,11 @@ Reply in at most 20 lines: the result, the evidence, what is left. Only what doe
 what you did not do or the brief restated.
 
 ## Lean
-The goal and what must hold are in <run dir>/spec.md and <run dir>/plan.md: read the parts your work touches. A
-new or changed user instruction is in <run dir>/now.md under Instructions; read it on a resume too. Preserve the
-goal and must-not-change behavior. <focus>
+The goal and what must hold are in <run dir>/spec.md and <run dir>/plan.md: read the parts your work touches.
+Preserve the goal and must-not-change behavior. <focus>
+The user's instructions for this work, word for word; they settle the questions they answer:
+<instructions>
+Include a short user-safe summary of the actual result and any unmet criterion before final markers. Omit private data.
 Security work is limited to defensive code inspection, remediation and regression checks of expected controls
 using local test fixtures and synthetic data. Do not test production systems, use real customer data, develop
 exploits or perform intrusive testing. If the provider refuses an action, do not retry, rephrase or reroute the refused action.

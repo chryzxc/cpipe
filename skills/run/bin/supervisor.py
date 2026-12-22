@@ -423,7 +423,10 @@ class Run:
         out.parent.mkdir(exist_ok=True)
         session = None if fresh else self.r.setdefault("sessions", {}).get(role)
         brief = self.dir / "briefs" / f"{role}-{n}.md"
-        atomic_write(brief, query or self.brief(role, out, resumed=bool(session), extra=extra or {}))
+        prompt = query or self.brief(role, out, resumed=bool(session), extra=extra or {})
+        atomic_write(brief, prompt + "\nLimit security checks to defensive inspection and isolated local tests "
+                     "with synthetic data. Never retry, rephrase or reroute refused actions. Report unverified "
+                     "criteria without private data in the required result format.\n")
         profile = self.r["profiles"].get(role) or self.r["profiles"]["plan"]  # runs started before the coordinator
         argv = ["perl", str(BIN / "limit.pl"), str(self.r.get("limits", {}).get(role, LIMITS[role])),
                 *self.r["hermes_cmd"], "-p", profile, "chat", "-Q", "--query-file", str(brief), "--in", self.wt]

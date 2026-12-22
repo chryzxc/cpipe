@@ -240,7 +240,8 @@ def test_every_brief_points_at_the_acceptance_contract(tmp_path, resume):
     query = facts.brief(str(tmp_path), '/worktree', 'build', 1, resume=resume)
     assert f'{tmp_path}/spec.md' in query and f'{tmp_path}/plan.md' in query
     assert 'not-verified' in query and 'Fix only the named regression.' in query
-    assert ('Preserve existing behavior' in query) == (not resume)
+    assert query.count('Preserve existing behavior') == 1
+    assert 'do not retry, rephrase or reroute' in query and 'user-safe summary' in query
 
 
 def test_the_watcher_stops_after_give_up_identical_nudges(tmp_path, monkeypatch):

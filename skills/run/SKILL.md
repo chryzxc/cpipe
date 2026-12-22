@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.6.1
+version: 5.6.2
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -26,14 +26,15 @@ their settings. Use the project's own rules and checks. Load references only whe
 - Run required additional independent review and security rounds automatically, including stale cap holds.
   Never ask for a round grant. For uncovered checks on the same revision use `CPIPE_REVIEW_GAP` (steps/review.md).
   Keep all real approvals and refusals intact. Never repeat covered work or treat a launch as a pass.
-- **Auto mode: final output only.** Before editing or starting workers, settle the approach, scope, acceptance, target,
+- **Auto mode: continue without waiting for acknowledgments.** Before editing or starting workers, settle the approach, scope, acceptance, target,
   checks and publication authority. Resolve questions from evidence and safe defaults first. Batch genuinely
   consequential unresolved decisions in one Hermes clarify form up front. Plan internally; do not seek plan approval.
   In every mode use `clarify` for workflow decisions, not text. Batch up to five independent questions
   with separate choices (recommended first), naming each action and target. Never repeat on wakes.
   Apply only submitted, answered items. For protected tools use Hermes native approval, never a chat substitute.
-  Then work through the result silently, overriding progress notices in references. Only a real external
-  blocker or mandatory approval interrupts delivery. Never infer authority from a request for silence.
+  Unless asked for silence, relay new worker results, findings and blockers in the conversation.
+  Summarize the actual evidence and next step once, not just a status label. Omit raw logs and private data.
+  Continue permitted work. Never infer authority from a request for silence.
 - The original task stays active until verified, genuinely blocked, or cancelled. Act through ordinary setup,
   checks, repairs and handoffs; don't ask for a plan approval or a message to continue. Ask only consequential,
   unresolved specification questions (`spec.md`), or for an action/approval only the user can provide.

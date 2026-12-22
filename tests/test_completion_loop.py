@@ -86,17 +86,17 @@ def test_codex_completion_loop_uses_open_proof_not_status_prose(run, monkeypatch
     plugin.register(chat)
     reply = '## Checks\n\n⚠️ Done except the actual fix and screenshots.'
     assert chat.turn('t1', reply, 'Fix saved values and verify the result on desktop and mobile.', post=True) == (
-        reply + '\n\ncpipe is continuing with the remaining work; this is not the final report.')
+        reply + '\n\ncpipe queued a follow-up; this is not the final report.')
     assert len(chat.queued) == 1
     wake = chat.queued.pop()
     assert 'Keep the saved value' in wake
     items = {item['text']: item['id'] for item in json.loads((path / 'track.json').read_text())}
     facts.track(path, 'set', [items['Keep the saved value'], 'done', 'base/head comparison'])
-    assert 'continuing' in chat.turn('t2', '✅ Done: I fixed the code.', wake)
+    assert 'queued a follow-up' in chat.turn('t2', '✅ Done: I fixed the code.', wake)
     wake = chat.queued.pop()
     assert 'Capture the requested screenshots' in wake
     facts.track(path, 'set', [items['Capture the requested screenshots'], 'done', 'desktop.png and mobile.png'])
-    assert 'continuing' in chat.turn('t3', '✅ Done: skipped writing the report.', wake)
+    assert 'queued a follow-up' in chat.turn('t3', '✅ Done: skipped writing the report.', wake)
     wake = chat.queued.pop()
     assert 'write the report' in wake
     report = re.sub(r'<[^<>\n]+>', 'written', facts.report(path))
@@ -123,7 +123,7 @@ def test_the_users_stop_is_read_by_the_model_not_a_word_list(run):
     (path / 'hold.json').unlink()
     assert chat.turn('slash', 'Stopping now.', '/cpipe-stop', post=True) == 'Stopping now.'
     assert not chat.queued
-    assert 'continuing' in chat.turn('finish', 'There is still work to do.', 'Finish everything. Do not stop on a partial fix.')
+    assert 'queued a follow-up' in chat.turn('finish', 'There is still work to do.', 'Finish everything. Do not stop on a partial fix.')
     assert len(chat.queued) == 1 and 'Finish everything' in chat.queued[-1]
     assert 'Finish everything' not in plugin._their_word(path, '[cpipe watcher] automatic recovery') + 'x'
 
@@ -135,7 +135,7 @@ def test_unrecorded_wait_reconciles_before_relaunch(run, monkeypatch):
     chat = Chat()
     plugin.register(chat)
     wait = '⏳ 8/11 QA · waiting on screenshots · resumes on its own'
-    assert 'continuing' in chat.turn('wait', wait)
+    assert 'queued a follow-up' in chat.turn('wait', wait)
     assert 'Wake:' in chat.queued[-1] and 'Do not duplicate' in chat.queued[-1]
 
 
@@ -202,7 +202,7 @@ def test_refused_wake_is_visible_and_does_not_spend_recovery_budget(run):
     assert not (path / 'watch.txt').exists()
     assert not chat.queued
     chat.accept = True
-    assert 'continuing' in chat.turn('accepted', 'Partial fix.')
+    assert 'queued a follow-up' in chat.turn('accepted', 'Partial fix.')
     assert len(chat.queued) == 1
 
 
@@ -231,7 +231,7 @@ def test_saved_provider_blocker_ends_wakes_without_completing_run(run):
     assert chat.turn('stop-loop', reply, 'Continue') == reply
     assert 'verify-1' in facts.gate(path) and not chat.queued
     (path / 'now.md').write_text('## Current\nRun the independent checks.\n## History\nBlocker: provider-refused\nRefusal evidence: refusal.txt\nPaused: provider refused an earlier action.\n')
-    assert 'continuing' in chat.turn('active', reply, 'Continue')
+    assert 'queued a follow-up' in chat.turn('active', reply, 'Continue')
 
 
 def test_new_independent_requirement_wakes_open_run_without_another_user_turn(run):
@@ -367,7 +367,7 @@ def test_exact_valid_report_ends_wakes_even_without_shell_session_id(run, monkey
     monkeypatch.delenv('HERMES_SESSION_ID')
     chat = Chat()
     plugin.register(chat)
-    assert 'continuing' in chat.turn('different','Done, looks good')
+    assert 'queued a follow-up' in chat.turn('different','Done, looks good')
     chat.queued.clear()
     assert chat.turn('deliver',report) == report
     assert not chat.queued and not plugin._run_dir({'session_id':'owner'})

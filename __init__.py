@@ -1032,7 +1032,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             logger.warning("cpipe watcher exhausted %d nudges for unchanged gate in %s", n, seen)
         if ask == "ask":
             return f"Requesting a decision: {_short(verdict, 500)}"
-        return "cpipe is continuing with the remaining work; this is not the final report."
+        return "cpipe queued a follow-up; this is not the final report."
     except Exception:
         logger.warning("cpipe completion watcher failed", exc_info=True)
 

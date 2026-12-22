@@ -4,7 +4,7 @@
 
 Resolve consequential decisions up front using the Hermes clarify tool. No routine plan approval.
 Queue newly discovered questions privately until independent work is done (`spec.md`, Nothing left but answers).
-Never post questions as chat text or repeat a form on a wake. Return only the final report or a genuine blocker.
+Never post questions as chat text or repeat a form on a wake. Relay material results per the contract without pausing delivery.
 Write commands that need no approval: read and edit files with your file tools
 (read, search, patch, write), and run one program with its arguments, never `execute_code`, inline code
 (`python -c`, `node -e`), `sh -c`, heredocs or `if`/`;` chains; a script you need goes in a file you then run.

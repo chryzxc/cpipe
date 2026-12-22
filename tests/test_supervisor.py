@@ -296,6 +296,7 @@ def test_review_findings_resume_the_warm_builder_and_get_a_delta_review(world):
     r = _state(run)
     assert r['review_ok'] == _git(world[2], 'rev-parse', 'HEAD') == second[1]
     brief = (run / 'briefs' / 'build-2.md').read_text()
+    assert 'synthetic data' in brief and 'Never retry' in brief
     assert 'REV-001' in brief and 'regression' in brief
 
 
@@ -361,6 +362,7 @@ def test_a_new_full_suite_failure_goes_back_to_the_builder(world):
     finally:
         p.kill()
     brief = (run / 'briefs' / 'build-2.md').read_text()
+    assert 'synthetic data' in brief and 'Never retry' in brief
     assert 's.new' in brief or 'new' in brief and 'do not fail on the base' in brief
     assert _state(run)['full_result']['new'] == 0
 

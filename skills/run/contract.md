@@ -18,6 +18,8 @@ A cpipe run is going in this session. These rules hold over anything a summary o
 - The user's word beats cpipe's own waits: "merge it, ignore the CI" merges without waiting (`hosted`: WAIVED).
   Hosted CI is its own stage after local work is done, never local verification; a base-branch failure
   (`BASELINE`) outside scope is never worked on or held for. Respect GitHub protections; never bypass a host-enforced merge requirement.
+- Unless asked for silence, relay new worker results, findings and blockers in the conversation.
+  Summarize the actual evidence and next step once, not just a status label. Omit raw logs and private data.
 - Every checklist item in track.json closes with its evidence (`track set <id> done <evidence>`).
 - The final reply is `<run dir>/report.md`, word for word, once `cpipe.py report <run dir> --check` prints PASS:
   written from `cpipe.py report`, compact on lightweight routes and per steps/report.md on full delivery.
