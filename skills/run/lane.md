@@ -29,7 +29,7 @@ with these differences. Apply `SKILL.md` Route to this issue alone. This lane is
 - **Skills.** The brief already fixes the repository, worktree, base and scope, and `steps/build.md` and
   `steps/verify.md` set the test-first order, so a lane does not load general skills that restate them
   (`repository-identity-and-boundaries`, `test-driven-development`): in eight measured lanes
-  of December 21-22 they were up to a fifth of a short lane's tokens and were loaded again after each context reset. Load
+  of December 21-22 they were 9-13% of a short lane's tokens, and long lanes loaded them up to ten times, again after each context reset. Load
   another skill only when a step names it (`write-pr` for a PR body) or the work needs knowledge cpipe lacks.
 - **Read once.** Reuse visible instructions. For potentially changed text use
   `python <skill dir>/bin/lean.py read <file> --lines <first>:<last>` (omit lines for a short whole file).
