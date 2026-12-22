@@ -53,7 +53,7 @@ with these differences. Apply `SKILL.md` Route to this issue alone. This lane is
   read the reason, fix the launch and start it again. Wait on a background check the same way: its `check.sh`
   log also ends with an `exit <code>` line, so pass that log to `wait.sh`. Your process tool's wait is cut at the
   terminal timeout (180 seconds by default) and every wake resends the whole chat, so a 20-minute suite costs
-  seven wakes there and three here; use it only for work that writes no such log. A wait that ends with a step
+  seven wakes there and four here; use it only for work that writes no such log. A wait that ends with a step
   still running, or that Hermes cut off, means wait again: the step is still working, so never start it again,
   hand its work to another role or go on without its result. It ends on its own at its time limit. No ⏳ wait
   lines and no progress tick: a turn ends only on the report or the pause message.
