@@ -325,7 +325,7 @@ def test_unchanged_gate_pause_gives_user_turn_context_without_restarting_wakes(r
 
     reply = '## Blockers\n\n1. Missing screenshots.\n2. Circular completion gate.'
     assert chat.turn('paused', reply, '[cpipe watcher] automatic recovery') == (
-        reply + '\n\ncpipe paused: repeated recovery turns did not change the gate. The run is still open.')
+        reply + f'\n\ncpipe paused after {plugin.GIVE_UP} recovery attempts. Still open: FIX: same gate')
     assert len(chat.queued) == plugin.GIVE_UP
     assert (path / 'watch.txt').read_text() == stamp
 

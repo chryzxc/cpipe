@@ -94,6 +94,19 @@ def test_wait_returns_once_every_step_log_has_its_exit_line(tmp_path):
     assert 'the reply' in out and 'exit 2 (no query' in out and out.rstrip().splitlines()[-1].startswith('Rounds')
 
 
+def test_wait_returns_on_a_background_checks_own_log(tmp_path):
+    """Dec 21-22 lanes polled long suites with the process tool, which a 180-second terminal timeout cuts."""
+    run = tmp_path / 'run'
+    (run / 'logs').mkdir(parents=True)
+    log = run / 'logs/verify-related.txt'
+    check = subprocess.Popen(['sh', str(ROOT / 'skills/run/bin/check.sh'), '30', str(log), 'sh', '-c',
+                              'sleep 2; echo 1 failing; exit 3'], stdout=subprocess.DEVNULL)
+    waited = subprocess.run(['sh', str(ROOT / 'skills/run/bin/wait.sh'), str(run), '60', str(log)],
+                            env=dict(os.environ, CPIPE_WAIT_GRACE='1'), text=True, capture_output=True, timeout=30)
+    assert check.wait(timeout=10) == 3
+    assert waited.returncode == 0 and '1 failing' in waited.stdout and 'exit 3' in waited.stdout
+
+
 def test_a_profile_on_the_chats_model_gets_its_speed_and_role_criteria(tmp_path):
     run = tmp_path / 'run'; run.mkdir()
     (run / 'now.md').write_text('## Instructions\n## Step\nBuild\n')

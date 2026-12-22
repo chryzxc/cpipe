@@ -1747,6 +1747,53 @@ def test_hosted_passes_green_and_skipped_checks(tmp_path):
     assert facts.hosted(tmp_path, 7, run=_fake_gh([], [], checks=ok)) == (0, 'PASS: every hosted check passed on aaaaaaaa')
 
 
+def _gh_runs(pr_checks, runs):
+    """gh for `hosted` on a green rollup: `runs` maps a run id to its jobs on the head."""
+    pr = dict(url='https://github.com/o/r/pull/7', headRefOid='a' * 40, baseRefName='main', mergeable='MERGEABLE',
+              mergeStateStatus='CLEAN', files=[], statusCheckRollup=pr_checks)
+    def run(cmd, **kw):
+        a = cmd[1:]
+        if a[:2] == ['pr', 'view']:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(pr), '')
+        if a[:2] == ['run', 'view'] and a[2] in runs:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(headSha='a' * 40, jobs=runs[a[2]])), '')
+        return subprocess.CompletedProcess(cmd, 1, '', 'not found')
+    return run
+
+
+def _check(name, conclusion, rid):
+    return dict(name=name, conclusion=conclusion, workflowName='Develop Checks',
+                detailsUrl=f'https://github.com/o/r/actions/runs/{rid}/job/1')
+
+
+def test_hosted_pass_names_test_steps_the_workflow_skipped(tmp_path):
+    # A workflow whose test steps say `if: false` reports success without running a test.
+    jobs = [dict(name='Security and Quality', conclusion='success', steps=[
+        dict(name='Install', conclusion='success'), dict(name='Run Server Tests', conclusion='skipped'),
+        dict(name='Run Client Tests', conclusion='skipped'), dict(name='Deploy preview', conclusion='skipped')])]
+    code, line = facts.hosted(tmp_path, 7, run=_gh_runs([_check('Security and Quality', 'SUCCESS', 5)], {'5': jobs}))
+    assert code == 0 and line.startswith('PASS: every hosted check passed on aaaaaaaa, but CI skipped these tests')
+    assert 'Security and Quality/Run Server Tests' in line and 'Run Client Tests' in line and 'Deploy' not in line
+    # A skipped job named for tests counts too; an unreadable run leaves the plain PASS.
+    code, line = facts.hosted(tmp_path, 7, run=_gh_runs([_check('verify', 'SUCCESS', 6),
+                                                          dict(name='e2e', conclusion='SKIPPED')], {}))
+    assert (code, line.endswith('these tests: e2e. Green CI is no evidence for them; name them in the report '
+                                'and rely on the local results.')) == (0, True)
+    ran = [dict(name='test', conclusion='success', steps=[dict(name='Run tests', conclusion='success')])]
+    assert facts.hosted(tmp_path, 7, run=_gh_runs([_check('test', 'SUCCESS', 8)], {'8': ran})) == (
+        0, 'PASS: every hosted check passed on aaaaaaaa')
+
+
+def test_hosted_ignores_a_cancelled_run_a_newer_run_of_the_same_check_replaced(tmp_path):
+    # Marking a draft ready re-triggers the workflow; the first run is cancelled and stays in the rollup.
+    checks = [_check('Security and Quality', 'CANCELLED', 50967544530), _check('label', 'SUCCESS', 50967544502),
+              _check('Security and Quality', 'SUCCESS', 50967663011)]
+    assert facts.hosted(tmp_path, 7, run=_gh_runs(checks, {})) == (0, 'PASS: every hosted check passed on aaaaaaaa')
+    # The newest run decides: a later cancellation is still open.
+    checks[0], checks[2] = checks[2], dict(checks[0], detailsUrl='https://github.com/o/r/actions/runs/50967700000/job/1')
+    assert facts._latest_checks(checks) == [checks[1], checks[2]]
+
+
 def test_publish_continues_without_overriding_required_checks():
     skill = Path(__file__).resolve().parents[1] / 'skills/run'
     text = (skill / 'steps/publish.md').read_text()
@@ -2271,3 +2318,50 @@ def test_throughput_compact_budget(tmp_path, monkeypatch):
     assert not (batch / "2" / "stalls").exists()
     assert (batch / "2" / "started").read_text() == "1"
     assert facts.lanes(batch, compact=True).endswith("WAIT")
+
+
+def _js_repo(tmp_path, source_before, source_after):
+    repo = _repo(tmp_path, {"pad.txt": 1})
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+    (repo / "server/routes").mkdir(parents=True)
+    (repo / "server/routes/__tests__").mkdir()
+    (repo / "server/routes/save.js").write_text(source_before)
+    (repo / "server/routes/__tests__/save.test.js").write_text("const save = require('../save');\n")
+    (repo / "server/routes/__tests__/other.test.js").write_text("const x = require('../other');\n")
+    git("add", "."); git("commit", "-qm", "existing")
+    git("branch", "target")
+    (repo / "server/routes/save.js").write_text(source_after)
+    git("commit", "-qam", "change")
+    return repo
+
+
+def test_related_tests_are_found_by_what_they_import_not_by_name(tmp_path):
+    repo = _js_repo(tmp_path, "a\n", "b\n")
+    assert facts.related_tests(repo, "target") == {"server/routes/__tests__/save.test.js": "server/routes/save.js"}
+
+
+def test_null_drift_flags_loose_checks_replaced_by_strict_ones(tmp_path):
+    repo = _js_repo(tmp_path, "if (body.A != undefined) go();\n", "if (body.A !== undefined) go();\n")
+    assert facts.null_drift(repo, "target") == {"server/routes/save.js": (1, 1)}
+    (tmp_path / "b").mkdir()
+    clean = _js_repo(tmp_path / "b", "if (x) go();\n", "if (y) go();\n")
+    assert facts.null_drift(clean, "target") == {}
+
+
+def test_gate_names_existing_tests_never_run_and_a_loosened_null_check(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    repo = _js_repo(tmp_path, "if (body.A != undefined) go();\n", "if (body.A !== undefined) go();\n")
+    (tmp_path / "gitdir").write_text(str(repo / ".git"))
+    run = tmp_path / "run"
+    (run / "logs").mkdir(parents=True)
+    facts.route(run, diff=(repo, "target"))
+    for item in facts._items(run):
+        facts.track(run, "set", [item["id"], "done", "proof " + facts._git_out(repo, "rev-parse", "HEAD")])
+    out = facts.gate(run)
+    assert "related test not run: server/routes/__tests__/save.test.js imports server/routes/save.js" in out
+    assert "other.test.js" not in out
+    assert "null check: server/routes/save.js" in out
+    facts.track(run, "add", ["verify", "Null input keeps its old behavior: server/routes/save.js"])
+    item = facts._items(run)[-1]
+    facts.track(run, "set", [item["id"], "done", "proof null body"])
+    assert "null check" not in facts.gate(run)

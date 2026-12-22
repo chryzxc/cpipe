@@ -51,7 +51,11 @@ Start with tests for the change. Run each local check where it proves something 
   every file the change touches since the base, through the runner's related mode (such as
   `vitest related <files>` or `jest --findRelatedTests <files>`); a runner without one runs the test files beside
   the changed files and the ones that import them. Build in the first verify, then only when source, configuration, dependencies or other build inputs changed. With no fix round,
-  the first verify's results stand for the last one.
+  the first verify's results stand for the last one. The gate checks this itself: with a `route --diff` base,
+  it names every existing test file that imports a changed file and has no result, so run each on the base and
+  the delivery with `results` (a fixture that cannot reach the change is tracked as `skip` with `n/a: why`).
+  It also flags a diff that swaps loose `== null`/`!= undefined` checks for strict ones (a `null` now passes
+  where it was skipped): add the verify item it names and close it with a test that sends `null`.
 - **Coverage.** Full delivery selects roles, not suite size. Record the affected callers and checks. Run all user, repository and supervisor requirements; for bounded impact add focused, related and preservation tests. Run the full suite when required or impact cannot be bounded, subject to permission. On resume reconcile existing evidence before expanding coverage. Never repeat identical matched base/head timeouts by splitting or retrying unchanged inputs; retain the failures and investigate changed diagnostics or incomplete runs. Report unavailable coverage honestly. Hosted CI is not local proof; it is the later CI stage (`steps/publish.md`).
 - **After the baseline.** The baseline (the build and the light checks on the base, `steps/setup.md` step 8) runs
   in its own worktree. The first verify's build starts only once `logs/baseline.done` exists, so two heavy jobs

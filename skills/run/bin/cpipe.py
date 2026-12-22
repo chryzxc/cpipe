@@ -951,6 +951,44 @@ def _hosted_run(rid, gh, repo, sha, workflow):
     return failed, cancelled, complete, data['event']
 
 
+def _check_run_id(check):
+    m = re.search(r'/actions/runs/(\d+)', check.get('detailsUrl') or '')
+    return int(m[1]) if m else None
+
+
+def _latest_checks(checks):
+    """A re-triggered workflow leaves its older (often cancelled) run in the rollup; only the newest run counts."""
+    def key(c):
+        return c.get('workflowName'), c.get('name') or c.get('context')
+    newest = {}
+    for c in checks:
+        if (rid := _check_run_id(c)) and c.get('workflowName'):
+            newest[key(c)] = max(newest.get(key(c), 0), rid)
+    return [c for c in checks
+            if not (rid := _check_run_id(c)) or not c.get('workflowName') or rid == newest[key(c)]]
+
+
+HOSTED_TEST_STEP = re.compile(r'\b(tests?|specs?|e2e|jest|vitest|pytest|mocha|playwright|cypress)\b', re.I)
+
+
+def _skipped_test_steps(checks, gh, sha):
+    """Test jobs or steps a green workflow skipped (an `if: false`): such CI passed without running those tests."""
+    names = {c.get('name') or c.get('context') or '' for c in checks if _ci_bucket(c) in ('skipping', 'skipped')}
+    found = {n for n in names if HOSTED_TEST_STEP.search(n)}
+    for rid in sorted({r for c in checks if (r := _check_run_id(c)) and _ci_bucket(c) in ('pass', 'success')}):
+        try:
+            data = json.loads(gh(['run', 'view', str(rid), '--json', 'jobs,headSha']))
+        except (ValueError, TypeError, subprocess.SubprocessError):
+            continue  # the note is advisory: an unreadable run never turns PASS into an error
+        if data.get('headSha') != sha:
+            continue
+        for job in data.get('jobs') or []:
+            for step in job.get('steps') or []:
+                if step.get('conclusion') == 'skipped' and HOSTED_TEST_STEP.search(step.get('name') or ''):
+                    found.add(f"{job.get('name')}/{step['name']}")
+    return sorted(found)
+
+
 def hosted(run_dir, pr, run=subprocess.run):
     """Only matched, out-of-scope identities on the current base are advisory."""
     repo = re.match(r'https://[^/]+/([^/]+/[^/]+)/pull/', str(pr))
@@ -969,7 +1007,7 @@ def hosted(run_dir, pr, run=subprocess.run):
     out.parent.mkdir(parents=True, exist_ok=True)
     seen = _load(out) if out.exists() else {}
     seen = seen if isinstance(seen, dict) and seen.get('head') == head else {'head': head, 'reruns': []}
-    checks = live['statusCheckRollup'] or []
+    checks = _latest_checks(live['statusCheckRollup'] or [])
     open_checks = [c.get('name') or c.get('context') or '?' for c in checks
                    if _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral')]
     if open_checks and (said := _ci_waived(run_dir)):
@@ -980,6 +1018,9 @@ def hosted(run_dir, pr, run=subprocess.run):
         return 3, f"WAIT: hosted checks still running on {head[:8]} ({live['url']})"
     bad = [c for c in checks if _ci_bucket(c) not in ('pass', 'success', 'skipping', 'skipped', 'neutral')]
     if not bad:
+        if skipped := _skipped_test_steps(checks, gh, head):
+            return 0, (f"PASS: every hosted check passed on {head[:8]}, but CI skipped these tests: {', '.join(skipped)}. "
+                       'Green CI is no evidence for them; name them in the report and rely on the local results.')
         return 0, f"PASS: every hosted check passed on {head[:8]}"
     if not repo or not (number := re.search(r'/pull/(\d+)', live['url'])):
         return 3, 'WAIT: cannot resolve PR repository'
@@ -1252,6 +1293,8 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
         if not head or not rounds or rounds[-1] != (head, "", "done"):
             fix.append("impact: independent review receipt required from the configured reviewer on final HEAD "
                        "with cpipe_regression: clear (steps/review.md)")
+        if not inspection:
+            fix += _regression_issues(run_dir, items)
     elif _route(run_dir) == "bounded":
         tree = _run_worktree(run_dir)
         base = _read(Path(run_dir) / "route-base")
@@ -2516,6 +2559,101 @@ _CONTRACT = re.compile(r"(^|/)(migrations?|schemas?|models?|proto|openapi|graphq
 _LAYERS = {"client": re.compile(r"^(client|frontend|web|ui|app|mobile)/", re.I),
            "server": re.compile(r"^(server|backend|api|services?)/", re.I),
            "data": re.compile(r"(^|/)(migrations?|schemas?|models?)/", re.I)}
+
+
+_JS_FILE = re.compile(r"\.[cm]?[jt]sx?$")
+_JS_TEST = re.compile(r"\.(test|spec)\.[cm]?[jt]sx?$", re.I)
+_RELATIVE_IMPORT = re.compile(r"""(?:\brequire\s*\(|\bfrom\s+|\bimport\s*\(?|\.(?:mock|doMock|requireActual)\s*\()"""
+                              r"""\s*['"](\.{1,2}/[^'"]+)['"]""")
+_LOOSE_NULL = re.compile(r"(?<![=!<>])[!=]=(?!=)\s*(?:null|undefined)\b|\b(?:null|undefined)\s*[!=]=(?!=)")
+_STRICT_NULL = re.compile(r"[!=]==\s*(?:null|undefined)\b|\b(?:null|undefined)\s*[!=]==")
+
+
+def _changed_source(worktree, base):
+    """JS/TS source files the delivery changed that existed on the merge base."""
+    out = _git_out(worktree, "diff", "--name-only", "--no-renames", "--diff-filter=MD", "--merge-base", base)
+    return [f for f in out.splitlines() if _JS_FILE.search(f) and not _NOT_SOURCE.search(f)]
+
+
+def related_tests(worktree, base):
+    """{test file: changed file} for existing JS/TS tests that import a changed file directly, read on the merge base."""
+    changed = _changed_source(worktree, base)
+    fork = _git_out(worktree, "merge-base", base, "HEAD")
+    if not changed or not fork:
+        return {}
+    stem = lambda p: re.sub(r"\.[cm]?[jt]sx?$", "", p)
+    targets = {stem(f): f for f in changed}
+    targets.update({stem(f)[:-len("/index")]: f for f in changed if stem(f).endswith("/index")})
+    grep = ["grep", "-I", "-n", "-F"]
+    for name in {Path(t).name for t in targets}:
+        grep += ["-e", name]
+    hits = _git_out(worktree, *grep, fork, "--", "*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs")
+    found = {}
+    for line in hits.splitlines():
+        parts = line.split(":", 3)  # <rev>:<path>:<line>:<text>
+        if len(parts) < 4 or not _JS_TEST.search(parts[1]) or "node_modules/" in parts[1]:
+            continue
+        for spec in _RELATIVE_IMPORT.findall(parts[3]):
+            module = stem(os.path.normpath(os.path.join(os.path.dirname(parts[1]), spec)))
+            if module in targets and (Path(worktree) / parts[1]).is_file():
+                found.setdefault(parts[1], targets[module])
+    return dict(sorted(found.items()))
+
+
+def null_drift(worktree, base):
+    """{file: (loose checks removed, strict checks added)} where `== null`, which also matched the other of
+    null/undefined, gave way to strict checks that let it through."""
+    out = _git_out(worktree, "diff", "-U0", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--merge-base", base, "--",
+                   "*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs")
+    counts, path = {}, None
+    for line in out.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") and not _NOT_SOURCE.search(line[6:]) else None
+        elif path and line[:1] in "+-" and not line.startswith("--- "):
+            n = counts.setdefault(path, [0, 0, 0, 0])  # loose -, loose +, strict -, strict +
+            side = line[0] == "+"
+            n[side] += len(_LOOSE_NULL.findall(line))
+            n[2 + side] += len(_STRICT_NULL.findall(line))
+    return {f: (n[0] - n[1], n[3] - n[2]) for f, n in counts.items() if n[0] > n[1] and n[3] > n[2]}
+
+
+def _ran_files(d):
+    """Test files with at least one test that ran in a delivery result, as the reporter named them."""
+    ran = set()
+    for p in d.glob("*.head.json"):
+        try:
+            row = _result_record(p, allow_raw=True)
+        except ValueError:
+            continue
+        for key in ("passed", "failed", "errors") if row else ():
+            ran |= {n.split("::", 1)[0] for n in row[key]}
+    return ran
+
+
+def _regression_issues(run_dir, items):
+    """Existing tests of the changed files must run, and a loosened null check must be proven."""
+    tree, base = _run_worktree(run_dir), _read(Path(run_dir) / "route-base")
+    if not tree:
+        return []
+    if not base:
+        edits = any(i["text"] == _IMPACT_REVIEW for i in items)
+        return ["run route --diff <worktree> <target> so the gate can find the existing tests of the changed "
+                "files"] if edits else []
+    excused = lambda f, *words: any(
+        f in i["text"] and all(w in i["text"].lower() for w in words) and i["status"] in ("done", "skip", "not-verified")
+        and i["evidence"] for i in items)
+    ran = _ran_files(Path(run_dir) / "results")
+    fix = []
+    for test, source in related_tests(tree, base).items():
+        if not any(test == f or test.endswith("/" + f[2:] if f.startswith("./") else "/" + f) for f in ran) and not excused(test):
+            fix.append(f"related test not run: {test} imports {source}; run it on the base and the delivery "
+                       f"(results), or track it as skip with n/a: why it cannot reach this change")
+    for path, (loose, strict) in null_drift(tree, base).items():
+        if not excused(path, "null"):
+            fix.append(f"null check: {path} drops {loose} loose == null/undefined check(s) for {strict} strict one(s), "
+                       "so null now gets through where it was skipped; track add verify \"Null input keeps its old "
+                       f"behavior: {path}\" and close it with a test that sends null")
+    return fix
 
 
 def _measured(worktree, base):

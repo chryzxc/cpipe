@@ -26,6 +26,11 @@ with these differences. Apply `SKILL.md` Route to this issue alone. This lane is
   job handles, blockers and next check in the checkpoint. Narrow to that criterion; on no progress change
   strategy per recovery.md. At normal worker exit return only that handoff or the required final report.
   Never stop for budget, clone a live owner, skip gates or start another review on unchanged evidence.
+- **Skills.** The brief already fixes the repository, worktree, base and scope, and `steps/build.md` and
+  `steps/verify.md` set the test-first order, so a lane does not load general skills that restate them
+  (`repository-identity-and-boundaries`, `test-driven-development`): in eight measured lanes
+  of December 21-22 they were up to a fifth of a short lane's tokens and were loaded again after each context reset. Load
+  another skill only when a step names it (`write-pr` for a PR body) or the work needs knowledge cpipe lacks.
 - **Read once.** Reuse visible instructions. For potentially changed text use
   `python <skill dir>/bin/lean.py read <file> --lines <first>:<last>` (omit lines for a short whole file).
   Pass `--seen <key>` from that slice on recheck only while its contents are still visible. `unchanged`
@@ -45,7 +50,10 @@ with these differences. Apply `SKILL.md` Route to this issue alone. This lane is
   step you wait on, with a terminal timeout of 420 seconds (Hermes cuts any one tool call off at about 7 minutes).
   It returns once they have all exited, with each log's end and the round counts, or after 390 seconds with
   `still running: <log>`, or at once with `not started: <log>: <reason>` (exit 4) when that step never began:
-  read the reason, fix the launch and start it again. Other long work you wait on with your process tool's wait. A wait that ends with a step
+  read the reason, fix the launch and start it again. Wait on a background check the same way: its `check.sh`
+  log also ends with an `exit <code>` line, so pass that log to `wait.sh`. Your process tool's wait is cut at the
+  terminal timeout (180 seconds by default) and every wake resends the whole chat, so a 20-minute suite costs
+  seven wakes there and three here; use it only for work that writes no such log. A wait that ends with a step
   still running, or that Hermes cut off, means wait again: the step is still working, so never start it again,
   hand its work to another role or go on without its result. It ends on its own at its time limit. No ⏳ wait
   lines and no progress tick: a turn ends only on the report or the pause message.

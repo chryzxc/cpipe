@@ -1,6 +1,6 @@
 . "$(dirname "$0")/preview.sh" || exit 2
 # sh wait.sh <run dir> <seconds> <log>...
-# Waits in the foreground until every role step started in the background (`step.sh`) has written its exit line to
+# Waits in the foreground until every role step (`step.sh`) or check (`check.sh`) started in the background has written its exit line to
 # its log, then prints each log's end and the run's round counts (`cpipe.py rounds`), as `step.sh` does. After
 # <seconds> it returns with `still running: <log>` instead, before Hermes' cap on one tool call cuts it off
 # (lane.md): a lane spends one call per <seconds>, where the process tool's wait is cut at the
