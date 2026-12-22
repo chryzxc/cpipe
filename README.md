@@ -243,6 +243,10 @@ The report that follows is shown in [The report](#the-report).
 
 ## How it works
 
+Parallel batches flag overlapping file edits and favor independent work. Reviewers group related
+findings across callers. Repeated defects or three consecutive rounds with findings require a new
+repair or diagnostic and focused evidence, not another identical review. Quality gates still apply.
+
 ```mermaid
 flowchart TD
     T(["/cpipe task"]) --> S1["1 · Set up<br/>worktree, dependencies, baseline"]

@@ -186,3 +186,18 @@ def test_slow_lane_tracks_evidence_not_session_heartbeat(tmp_path):
     assert 'LONG lane=3 elapsed=60m+' in snapshot and 'SLOW' not in snapshot
     (lane / 'started').write_text(str(now-2))
     assert 'SLOW' not in cli(tmp_path, 'batch', tmp_path)
+
+
+def test_overlap_prefers_independent_work_without_losing_capacity(tmp_path):
+    for n, path in enumerate(['shared.js', './shared.js', 'other.js'], 1):
+        lane = tmp_path / str(n)
+        lane.mkdir()
+        (lane / 'brief.md').write_text(f'# Issue #{n} task')
+        (lane / 'writes').write_text(path)
+    view = cli(tmp_path, 'batch', tmp_path, '--at-once', '2')
+    assert 'OVERLAP lanes=1,2' in view and 'START 3' in view and 'START 2' not in view
+    assert 'ALTERNATIVES 2' in view and not (tmp_path / '2/started').exists()
+    assert 'START 2' in cli(tmp_path, 'batch', tmp_path, '--record', '--dispatch', '2')
+    assert 'OVERLAP lanes=1,2' in cli(tmp_path, 'batch', tmp_path)
+    (tmp_path / '2/repo-key').write_text('different-repository')
+    assert 'OVERLAP' not in cli(tmp_path, 'batch', tmp_path)

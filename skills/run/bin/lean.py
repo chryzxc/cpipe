@@ -64,7 +64,7 @@ def meter(args):
 def worker(args):
     """Bundle the lane inputs, not the contents of any path named by those inputs."""
     parts = []
-    for name in ("brief.md", "inbox.md", "run"):
+    for name in ("brief.md", "inbox.md", "writes", "run"):
         try:
             text = (args.path / name).read_text(encoding="utf-8")
         except FileNotFoundError:

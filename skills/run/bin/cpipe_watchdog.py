@@ -32,7 +32,9 @@ def inspect(db, parent, now, snapshots):
         for lane, minutes in re.findall(r'^LONG lane=(\d+) elapsed=(\d+)m\+$', text, re.M):
             flags.append(f'long:{index}:{lane}:{minutes}')
         for lane, minutes in re.findall(r'^SLOW lane=(\d+) idle=(\d+)m\+$', text, re.M):
-            flags.append(f'slow:{index}:{lane}:{minutes}')
+            pressure = re.search(rf'^PRESSURE lane={lane} calls=\d+ tokens=\d+$', text, re.M)
+            kind = 'pressure-idle' if pressure else 'slow'
+            flags.append(f'{kind}:{index}:{lane}:{minutes}')
     return flags
 
 

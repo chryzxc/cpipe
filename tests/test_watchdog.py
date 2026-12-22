@@ -94,6 +94,10 @@ def test_child_completion_not_hidden_by_heartbeat_or_busy_sibling():
     assert w.inspect(db,'p',2300,['START 1']) == ['silent:20']
     assert w.inspect(db,'p',2300,['DONE']) == []
     assert w.inspect(db,'p',2300,['WAIT\nSLOW lane=2 idle=20m+']) == ['slow:0:2:20']
+    for calls in (50, 75):
+        pressure = f'PRESSURE lane=2 calls={calls} tokens=5000'
+        assert not w.inspect(db, 'p', 2300, [pressure])
+        assert w.inspect(db, 'p', 2300, [pressure + '\nSLOW lane=2 idle=10m+']) == ['pressure-idle:0:2:10']
     db.execute("update sessions set ended_at=2200 where id='p'")
     db.execute('alter table sessions add column end_reason')
     assert w.inspect(db,'p',2300,['START 1']) == []

@@ -145,6 +145,9 @@ printf 'cpipe_resume: %s\n' "$resume" >>"$log"
 echo "exit $status" >>"$log" || exit 2
 [ -z "$pending" ] || rm -f "$pending"
 preview "$log"
+if [ -n "$pending" ] && [ "$status" -eq 0 ]; then
+  python3 "$(dirname "$0")/review_convergence.py" --ids "$log"
+fi
 python3 "$(dirname "$0")/cpipe.py" compacted "$profile" "$log"
 python3 "$(dirname "$0")/cpipe.py" rounds "$r"
 diagnostic=$?

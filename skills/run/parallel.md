@@ -21,6 +21,21 @@ then on this chat registers the batch, not the run, and never touches that run's
 
 ## Lean dispatch
 
+Before preview, give each lane a `writes` file (one expected repo-relative file per line, no globs;
+unknown is not independent). For mixed repositories set `repo-key` on every lane to the same short
+identifier for all worktrees of one repo. `OVERLAP` compares declared files, not symbols. Check the
+shared contract once. Prefer disjoint starts. For intersecting edits choose one owner (respect live
+owners and prerequisites), name it in both briefs or inboxes, and let peers work on independent paths.
+If inseparable, use `waits-on` for numbered issues or hold the dependent start until the owner reports.
+Recheck the actual diff before integration; after a base change verify inherited behavior and each head.
+Never count a warning as a lock, a completed dependency, or permission to merge.
+
+`HISTORY` summarizes at least three checked deliveries on one route in this batch with complete usage
+windows (median minutes, uncached input plus output, calls). Compare similar scopes only. Use it to
+size future waves and investigate outliers, not to downgrade a route or skip a gate. At `pressure-idle`
+check the last real change once. If stuck, send only the failed hypothesis, evidence path and next
+focused diagnostic to the owner. Otherwise wait on its existing notification. Do not poll.
+
 On **every** completion wake (including a handoff or process result), reconcile the group once, then
 refill before returning a wait or asking a question. Match live delegates (even unregistered ones) by goal
 and exact lane path against saved sessions and run chats. Count them against capacity. Finish active work

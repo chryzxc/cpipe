@@ -42,6 +42,11 @@ Known gaps: <the plan's Known gaps, word for word: out of scope; mention one onl
 
 ## 2. Sort the findings
 
+Record one row per finding in the run log: role, round, HEAD, launcher ID in log order, cause,
+disposition, owner and evidence pointer. Link reworded items to their prior ID. Group the same cause
+across callers and roles into one repair with a regression check per path, never one shared verdict.
+For a suspected inherited issue compare the exact base and head. Route confirmed inherited work to its
+owner with evidence; keep any required safety or acceptance check open until independently satisfied.
 Give each finding a disposition from its text and record it in the run log. With a build profile you do not
 read the code for this: every **act** finding goes to the builder, which checks it against the code before
 fixing it; one it shows is not real (file and line, a test or a command's output) becomes **dismissed** with that
@@ -165,8 +170,10 @@ If the same problem survives two completed reviews of that role and scope, stop 
 the failed attempts, isolate the cause with a different diagnostic or fix, and add one factual line to the next
 brief: `Changed approach: different repair or diagnostic | focused check and result`. Include existing `Retry:`
 fields when required. For an already settled item, cite the distinguishing evidence instead of changing code.
-The launcher checks matching finding lines and rejects missing or repeated approaches before spending a round.
-Apply the same rule manually to older free-form replies and moved lines. A new hash, rewording or invented gap
+The launcher matches finding lines across line-number drift and shared `Cause: short-kebab-key` lines.
+After three consecutive rounds with findings, even different ones, reconcile scope, ownership and
+remaining acceptance evidence before another pass. The same changed-approach line is required. This is
+not a round cap or approval. Apply the rule manually to free-form replies and reworded findings. A new hash, rewording or invented gap
 is not a different approach. If stuck use `recovery.md`; never retry a refusal or waive the delta.
 
 **Every change is reviewed.** No code reaches a report, a ready PR or a merge that a reviewer has not seen. A

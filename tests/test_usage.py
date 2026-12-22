@@ -337,3 +337,21 @@ def test_malformed_capture_fields_are_partial(usage, field, value):
     assert 'partial' in facts.cost(run, tree, start=True).lower()
     assert path.read_bytes() == previous
     db.close()
+
+
+def test_batch_history_uses_distinct_complete_windows_only(tmp_path, monkeypatch):
+    lanes = []
+    for i in range(5):
+        lane = tmp_path / str(i)
+        lane.mkdir()
+        (lane / 'run').write_text(str(tmp_path / f'run{i if i < 4 else 0}'))
+        (lane / 'route').write_text('full')
+        lanes.append(lane)
+    def receipt(run):
+        minutes = [10, 20, 50, 1][int(str(run)[-1])]
+        coverage = 'partial' if minutes == 1 else 'measured deltas'
+        return (f'Usage since capture: 2026-01-01T00:00:00Z to 2026-01-01T00:{minutes:02}:00Z (window)\n'
+                f'| **Total** | | | | 100 | 200 | 0 | 50 | 5 |\nCoverage: {coverage}')
+    monkeypatch.setattr(facts, '_report_usage', receipt)
+    assert not facts.batch_history(lanes[:2])
+    assert facts.batch_history(lanes) == ['HISTORY route=full n=3 median=20m uncached+output=150 calls=5']

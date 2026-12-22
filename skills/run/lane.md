@@ -4,6 +4,9 @@ The brief names a lane folder: this sub-agent delivers that one issue through th
 with these differences. Apply `SKILL.md` Route to this issue alone. This lane is the in-chat owner for
 `lightweight.md`; use `delivery.md` only for a full verdict. `parallel.md` is the dispatcher's file: a lane never loads it.
 
+- **Shared edits.** Save the selected route (`full` or `lightweight`) in `<lane dir>/route`. Keep
+  `writes` current. Before adding a path compare sibling declarations in the same repository. On overlap
+  notify the dispatcher, honor the agreed owner and continue independent work. Do not race a shared edit.
 - **Board tracking.** Keep the parent's `Board:` and `Tracking card:` in `## Execution mode` so every specialist
   brief inherits the same binding. Only the parent writes the board. If `lanes` reports a legacy handoff, the
   parent checks for a previously created card and reconciles it as described in `kanban.md`, without creating

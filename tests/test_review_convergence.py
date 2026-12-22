@@ -73,3 +73,26 @@ def test_refusal_still_blocks_changed_approach_and_gap(launch):
     result = start(2, brief='Changed approach: guard shared helper | test callers', gap='other path')
     assert result.returncode == 3 and 'prior refusal' in result.stderr
     assert not (run / 'logs/query-review-2.md').exists()
+
+
+@pytest.mark.parametrize('second', ['app.js:30 missing guard', 'other.js:2 fails for uppercase IDs\nCause: id-case'])
+def test_same_root_moves_between_lines_or_callers(launch, second):
+    tree, run, start = launch
+    first = start(1, 'Finding: app.js:1 missing guard\nCause: id-case')
+    assert not first.returncode and 'Finding IDs:' in first.stdout
+    _commit(tree, 'app.js', 'delta')
+    assert not start(2, 'Finding: ' + second).returncode
+    _commit(tree, 'app.js', 'delta again')
+    assert 'Changed approach:' in start(3).stderr
+
+
+def test_reconcile_chained_findings_before_fourth_pass(launch):
+    tree, run, start = launch
+    for n in range(1, 4):
+        _commit(tree, 'app.js', str(n))
+        assert not start(n, f'Finding: app.js:1 failure {n}').returncode
+    _commit(tree, 'app.js', 'fix')
+    assert 'reconcile' in start(4).stderr
+    assert not start(4, brief='Changed approach: isolate shared policy | both callers passed').returncode
+    query = (run / 'logs/query-review-4.md').read_text()
+    assert 'Finding IDs:' in query and 'failure 3' not in query

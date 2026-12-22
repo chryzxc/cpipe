@@ -3518,6 +3518,67 @@ def _taken_evidence(lane, run, now):
     return latest
 
 
+def batch_history(completed):
+    """Local hints from checked reports; never turn missing counters into zeros."""
+    from datetime import datetime
+    from statistics import median
+    samples, seen = {}, set()
+    for lane in completed:
+        route = _read(lane / 'route')
+        run = _read(lane / 'run')
+        if route not in ('full', 'lightweight') or not run or run in seen:
+            continue
+        seen.add(run)
+        text = _report_usage(run) or ''
+        window = re.match(r'Usage since capture: (\S+) to (\S+) ', text)
+        totals = re.search(r'(?m)^\| \*\*Total\*\* \| \| \| \| (\d+) \| \d+ \| \d+ \| (\d+) \| (\d+) \|$', text)
+        if not window or not totals or '\nCoverage: measured deltas' not in text:
+            continue
+        try:
+            start, end = (datetime.strptime(t, '%Y-%m-%dT%H:%M:%SZ') for t in window.groups())
+            fresh, output, calls = map(int, totals.groups())
+        except ValueError:
+            continue
+        if end > start:
+            samples.setdefault(route, []).append(((end-start).total_seconds()/60, fresh+output, calls))
+    lines = []
+    for route, rows in samples.items():
+        if len(rows) >= 3:
+            mins, tokens, calls = map(median, zip(*rows))
+            lines.append(f'HISTORY route={route} n={len(rows)} median={mins:g}m uncached+output={tokens} calls={calls}')
+    return lines
+
+
+def spread_writes(batch, todo, active, rows):
+    """Keep the first ranked writer; offer independent alternatives before overlapping work."""
+    owners, independent, shared = {}, [], []
+    for name in active + [action.split()[1] for action in todo]:
+        repo = _read(batch / name / 'repo-key')
+        for line in _read(batch / name / 'writes').splitlines():
+            path = Path(line.strip())
+            if path.parts and not path.is_absolute() and '..' not in path.parts:
+                owners.setdefault((repo, path), set()).add(name)
+    conflicts = {}
+    for group in owners.values():
+        if len(group) > 1:
+            key = tuple(sorted(group))
+            conflicts[key] = conflicts.get(key, 0) + 1
+    if not conflicts:
+        return todo
+    for group, count in conflicts.items():
+        rows.append(f'OVERLAP lanes={",".join(group)} files={count}')
+    selected = set(active)
+    for action in todo:
+        name = action.split()[1]
+        if any(name in group and selected.intersection(group) for group in conflicts):
+            shared.append(action)
+        else:
+            independent.append(action)
+            selected.add(name)
+    # A cooling retry must never displace ready work.
+    return sorted(independent + shared, key=lambda action: ' after ' in action)
+
+
 def delivery_rank(lane):
     """A scheduling hint only. Only the report gate establishes delivery."""
     run = _read(lane / 'run')
@@ -3587,6 +3648,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
             labels[lane] = m[1]
     requested_report = ""
     registrations, recovered = {}, {}
+    active, completed = [], []
     for lane, issue in titles.items():
         label = labels.get(lane, issue.split(" ", 1)[0])
         sid = registrations[lane] = _read(lane / "session")
@@ -3635,6 +3697,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
         ended = s["ended"] if s else None
         waits = [n for n in re.findall(r"\d+", _read(lane / "waits-on") or "") if n in issues and issues[n] != lane.name]
         if text := _lane_report(lane, sid):
+            completed.append(lane)
             state = "reported · " + text.splitlines()[0]
             # A valid report satisfies dependencies, but the child may still be exiting.
             if s and s["running"] and not s["chat"]:
@@ -3642,6 +3705,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
             if lane.name == report_of:
                 requested_report = text
         elif unknown_owner or (s and s["chat"]):
+            active.append(lane.name)
             ownership = 'unverified owner' if unknown_owner else 'taken over in its chat'
             state = f'{ownership} · {_now_step(lane)}'
             target = _read(lane / 'run')
@@ -3666,6 +3730,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
                 state += f' · owner={sid} ({status}) · recent evidence {source}'
             running += 1
         elif s and s["running"]:  # with its time and rounds, so a progress answer has the figures (parallel.md)
+            active.append(lane.name)
             workers[lane.name] = sid
             elapsed = max(0, int(now - s["started"]) // 60)
             state = "running" if compact and lane.name != report_of else (
@@ -3678,6 +3743,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
             state = "queued"
             queued.append(lane.name)
         elif not s and now - started < STARTING:
+            active.append(lane.name)
             state = "starting"
             running += 1
         elif _read(lane / "board-request.md"):
@@ -3723,6 +3789,9 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
         return (" after " in action, name not in needed, delivery_rank(batch / name))
 
     todo.sort(key=priority)
+    if compact:
+        todo = spread_writes(batch, todo, active, rows)
+        rows.extend(batch_history(completed))
     slots = max(0, at_once - running)
     deferred = len(todo) > slots
     if dispatch is not None:
