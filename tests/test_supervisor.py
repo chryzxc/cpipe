@@ -23,6 +23,10 @@ FAKE_HERMES = r'''#!/usr/bin/env python3
 import json, os, re, subprocess, sys, time
 from pathlib import Path
 args = sys.argv[1:]
+if args[:1] == ['kanban']:
+    assert args == ['kanban', '--board', 'sample', 'show', 't_demo', '--json']
+    print((Path(os.environ['FAKE_DIR']) / 'tracker.json').read_text())
+    sys.exit(0)
 brief = Path(args[args.index('--query-file') + 1]).read_text()
 scen = Path(os.environ['FAKE_DIR'])
 m = re.search(r'(/\S+/out/(build|review|security|plan|coordinate)-(\d+)\.json)', brief)
@@ -219,6 +223,38 @@ def _finish(world, run, timeout=60):
         assert p.wait(10) == 0
     finally:
         p.kill()
+
+
+def test_tracked_delivery_uses_normal_gates_and_one_binding(world):
+    fake = world[1]
+    (fake / 'tracker.json').write_text(json.dumps({'task': {'id': 't_demo', 'status': 'blocked'}, 'runs': []}))
+    run = _start(world, {}, '--tracker', 'sample', 't_demo')
+    _finish(world, run)
+    r = _state(run)
+    assert r['review_ok'] == r['quick_ok'] == r['full_ok'] == _git(world[2], 'rev-parse', 'HEAD')
+    assert all('sample/t_demo' in f.read_text() for f in (run / 'briefs').glob('*.md'))
+    assert 'sample/t_demo' not in r['task']
+    report, = _lines(fake / 'notify.jsonl')
+    assert 'kanban.md' in report['text'] and 'sample/t_demo' in report['text']
+
+
+def test_tracked_delivery_stops_on_claim_change(world):
+    fake = world[1]
+    tracker = fake / 'tracker.json'
+    def claim(n):
+        tracker.write_text(json.dumps({'task': {'id': 't_demo', 'status': 'running'},
+                                       'runs': [{'id': n, 'ended_at': None}]}))
+    claim(7)
+    run = _start(world, {}, '--tracker', 'sample', 't_demo', '--claim', '7', str(int(time.time()) + 86400))
+    claim(8)
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'needs_input', 10)
+        assert not (fake / 'calls.jsonl').exists()
+        assert 'tracking' in _state(run)['question']
+    finally:
+        p.terminate()
+        p.wait(10)
 
 
 def test_a_run_builds_reviews_checks_and_reports_without_publishing(world):

@@ -25,10 +25,16 @@ Do only the steps below in this turn; do not load delivery.md or the step files.
 ```sh
 python3 <skill dir>/bin/supervisor.py start <run dir> --worktree <worktree> --base <remote>/<base> \
   --branch <branch> --repo <owner/name> --task <run dir>/task.md [--title "<short title>"] \
+  [--tracker <board> <card> [--claim <run-id> <unix-expiry-seconds>]] \
   [--build <profile>] [--review <profile>] [--security <profile>] [--plan <profile>] \
   [--push each|end|none] [--draft-pr] [--ready-when-done] [--merge-when-done] [--merge-method squash|merge|rebase] [--pr <n>]
 ```
 
+- In Kanban mode, bind the single tracker per `kanban.md` before starting. Always pass `--tracker`;
+  for an adopted card also pass `--claim` with the saved active run ID and lease deadline. Do not
+  put tracking metadata in task.md or public text. Verify the binding in run.json on startup and resume.
+  On normal wakes reconcile phase events once on that same card; only the owning chat updates it.
+  Keep it open until the final report, gates and requested publication (including merge) are verified.
 - Profiles come from `~/.hermes/cpipe.yaml` `roles:` (build, review, security, plan); the defaults are forge,
   sentry, cypher, archon. A role the file removes still needs a profile here: use the chat's own profile.
 - Publishing comes only from what Christian said for this task (or his standing instruction in memory), never

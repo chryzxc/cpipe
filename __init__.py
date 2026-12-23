@@ -1187,9 +1187,7 @@ def _learnings():
                      "have seen (`/cpipe-feedback <what you found>`).")
 
 
-RULES_PINNED = ("The user's own rules for cpipe runs: their standing instructions, held like now.md's. Where two "
-                "differ, the project's win over the profile's, the profile's over everywhere's, and this task's "
-                "instructions over all of them (SKILL.md, Contract).")
+RULES_PINNED = "User rules (SKILL.md, Contract). Highest priority first: task, project, profile, everywhere."
 
 
 def _run_git(run):
@@ -1377,22 +1375,24 @@ def _start(ctx, raw):
         first, _, rest = brief.partition(" ")
         resume = first.lower().rstrip(".!") in ("continue", "resume", "--continue", "--restart")
         sid = get_session_env("HERMES_SESSION_ID") or ""
-        # Auto routing unless a mode needs the in-chat engine: the spec dialogue, lanes, a Kanban card, an inherited
-        # model, a classic continue/restart, or --classic
-        auto = not resume and not flags & {"--spec", "--parallel", "--kanban", "--inherit", "--classic"} \
+        # Tracking and spec agreement are overlays, not engine choices.
+        auto = not resume and not flags & {"--parallel", "--inherit", "--classic"} \
             and first.lower() != "feedback"
         text = (CONTINUE.format(skill=SKILL, root=_root(), version=_version(), verdict=_verdict(sid)) if resume
                 else AUTO_START.format(skill=SKILL, root=_root())
                 if auto else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
+        if auto and "--spec" in flags:
+            text = text.replace(ROUTE_FIRST, "Work out the spec with me first (spec.md); nothing is designed, "
+                                "planned or built until I agree. Then " + ROUTE_FIRST)
         if not resume and kanban:
-            text += ("Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
+            text = text.rstrip() + (" Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
                      "run, including parallel lanes. Do not create role cards; full deliveries and focused impact reviews use direct profile sessions "
-                     "under that card. Only the coordinator updates the card.\n\n")
+                     "under that card. Pass --tracker to supervised starts. Only the coordinator updates the card.\n\n")
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
-            if auto:
+            if auto and not kanban and "--spec" not in flags:
                 return ""  # The injected task reports its result, not a start receipt.
-            if not resume and first.lower() != "feedback" and "--parallel" not in flags and sid:
+            if not auto and not resume and first.lower() != "feedback" and "--parallel" not in flags and sid:
                 _register_pending(sid)
             if first.lower() == "feedback":
                 return FEEDBACK

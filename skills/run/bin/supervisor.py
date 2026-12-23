@@ -182,6 +182,10 @@ def run_id(run_dir):
 
 # ---------------------------------------------------------------- the run
 
+class TrackingError(Exception):
+    pass
+
+
 class Run:
     def __init__(self, run_dir):
         self.dir = Path(run_dir).resolve()
@@ -213,10 +217,32 @@ class Run:
     def head(self):
         return self.git("rev-parse", "HEAD")
 
+    def check_tracker(self, seconds=0):
+        t = self.r.get("tracker")
+        if not t:
+            return ""
+        try:
+            result = sh([*self.r["hermes_cmd"], "kanban", "--board", t["board"], "show", t["card"], "--json"], timeout=20)
+            data = json.loads(result.stdout)
+            task = data["task"]
+            active = [str(x["id"]) for x in data["runs"] if x["ended_at"] is None]
+            if t["run"] is None:
+                valid = task["status"] == "blocked" and not task.get("assignee") and not active
+            else:
+                valid = task["status"] == "running" and active == [t["run"]] and now() + seconds < t["until"]
+            if valid and task["id"] == t["card"]:
+                return f"{t['board']}/{t['card']}"
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError):
+            pass
+        raise TrackingError("Cannot verify tracking card ownership or lease; check the original card before resuming.")
+
     def notify(self, kind, title, text):
         # One current question or final report per run. Freeze its payload across restarts.
         key = f"{run_id(self.dir)}-{time.time_ns()}"
         path = self.dir / "logs" / f"notify-{key}.txt"
+        if t := self.r.get("tracker"):
+            text = (f"Owning chat: reconcile {t['board']}/{t['card']} via kanban.md; verify ownership, gates and "
+                    "requested publication before completion; keep open on questions, stops or incomplete reports.\n" + text)
         atomic_write(path, text)
         self.r["notification"] = {"id": key, "kind": kind, "title": title, "path": str(path),
                                   "status": "pending", "attempts": 0, "next_retry": now()}
@@ -417,6 +443,7 @@ class Run:
     # -- workers
     def launch(self, role, fresh=False, query=None, extra=None):
         """One role session; the build role keeps one warm session and is resumed with feedback."""
+        tracker = self.check_tracker(self.r.get("limits", {}).get(role, LIMITS[role]))
         n = self.r.setdefault("rounds", {}).get(role, 0) + 1
         self.r["rounds"][role] = n
         out = self.dir / "out" / f"{role}-{n}.json"
@@ -424,6 +451,8 @@ class Run:
         session = None if fresh else self.r.setdefault("sessions", {}).get(role)
         brief = self.dir / "briefs" / f"{role}-{n}.md"
         prompt = query or self.brief(role, out, resumed=bool(session), extra=extra or {})
+        if tracker:
+            prompt += f"\nPrivate tracking: {tracker}. Never update the board, create cards or publish tracking metadata."
         atomic_write(brief, prompt + "\nLimit security checks to defensive inspection and isolated local tests "
                      "with synthetic data. Never retry, rephrase or reroute refused actions. Report unverified "
                      "criteria without private data in the required result format.\n")
@@ -489,6 +518,8 @@ class Run:
 
     def order(self, verb, arg):
         r = self.r
+        if r.get("tracking_hold") and verb not in ("resume", "pause", "stop"):
+            return "Check tracking ownership and resume first."
         if verb == "note":
             r.setdefault("feedback", []).append(f"Christian: {arg}")
             if r["state"] == "closed":
@@ -511,6 +542,8 @@ class Run:
             r["paused_from"], r["state"] = r["state"], "paused"
             return "paused: no new worker or push starts; running ones finish"
         if verb == "resume":
+            self.check_tracker()
+            r.pop("tracking_hold", None)
             r["state"] = "needs_input" if r.get("question") else "active"
             return self.answered("resumed")
         if verb == "push":
@@ -577,6 +610,8 @@ class Run:
 
     # ------------------------------------------------------------ git, push, PR
     def gh(self, *args, check=True):
+        if args[:2] != ("pr", "view"):
+            self.check_tracker()
         return sh([*self.r["gh_cmd"], *args, "--repo", self.r["repo"]], cwd=self.wt, check=check)
 
     def push(self, force_order=False):
@@ -586,6 +621,7 @@ class Run:
         h = self.head()
         if h == r.get("pushed") or h == r["base_sha"]:
             return "nothing new to push"
+        self.check_tracker()
         p = sh(["git", "-C", self.wt, "push", r["remote"], f"{h}:refs/heads/{r['branch']}"], check=False)
         if p.returncode:
             msg = (p.stderr or p.stdout).strip()[-600:]
@@ -630,7 +666,7 @@ class Run:
         r["pr_seen"] = raw
         title, body, why = self.pr_text()
         if why:
-            if order:  # his order: publish what exists
+            if order and not r.get("tracker"):  # never publish a raw tracked task
                 body = self.dir / "out" / "pr.md"
                 if not body.is_file():
                     atomic_write(body, self.task())
@@ -656,6 +692,7 @@ class Run:
         elif r["pr"].get("digest") != digest:
             # The REST endpoint, not `gh pr edit`: that one also queries classic Projects, which GitHub retired,
             # and fails on every repository that still has them, so the title and body never changed.
+            self.check_tracker()
             sh([*r["gh_cmd"], "api", "-X", "PATCH", f"repos/{r['repo']}/pulls/{r['pr']['number']}",
                 "-f", f"title={title}", "-F", f"body=@{body}"], cwd=self.wt)
             r["pr"]["digest"] = digest
@@ -1094,6 +1131,8 @@ class Run:
 
     def step(self):
         r = self.r
+        if r.get("tracking_hold"):
+            return
         self.reap()
         if r["state"] in ("paused", "closed"):
             return
@@ -1335,6 +1374,12 @@ def loop(run_dir):
             if run.r["state"] != "closed":
                 run.step()
             run.save()
+        except TrackingError as exc:
+            run.r["tracking_hold"] = True
+            for name in list(run.r["procs"]):
+                run.kill(name)
+            run.ask(str(exc))
+            run.save()
         except Exception as exc:  # a failing tick is logged and retried; launchd restarts a crashed process
             run.event("tick_error", err=f"{type(exc).__name__}: {exc}"[:800])
             errs = run.r["tick_errors"] = run.r.get("tick_errors", 0) + 1
@@ -1503,6 +1548,8 @@ def start(argv):
     ap.add_argument("--branch", required=True)
     ap.add_argument("--repo", required=True, help="GitHub owner/name")
     ap.add_argument("--task", required=True, help="task.md written in the chat")
+    ap.add_argument("--tracker", nargs=2, metavar=("BOARD", "CARD"))
+    ap.add_argument("--claim", nargs=2, metavar=("RUN_ID", "EXPIRY"))
     ap.add_argument("--title")
     ap.add_argument("--remote", default="origin")
     for role, default in (("build", "forge"), ("review", "sentry"), ("security", "cypher"), ("plan", "archon")):
@@ -1518,6 +1565,10 @@ def start(argv):
     ap.add_argument("--pr", type=int, help="adopt an open PR for this branch")
     ap.add_argument("--no-detach", action="store_true", help="tests: write the run, start nothing")
     a = ap.parse_args(argv)
+    if a.claim and (not a.tracker or not a.claim[1].isdigit()):
+        ap.error("--claim requires --tracker and a Unix expiry in seconds")
+    if a.tracker and not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", x) for x in a.tracker):
+        ap.error("invalid tracker board or card")
     d = Path(a.run_dir).resolve()
     if (d / "run.json").exists():
         raise SystemExit(f"cpipe: {d} already has a run; use status/ctl")
@@ -1550,6 +1601,9 @@ def start(argv):
          "hermes_cmd": _command("CPIPE_HERMES_CMD", "hermes"), "env": launch_env(),
          "gh_cmd": _command("CPIPE_GH_CMD", "gh"), "repo_checks": str(repo_cache),
          "times": {"start": now()}, "procs": {}, "rounds": {}, "feedback": []}
+    if a.tracker:
+        r["tracker"] = {"board": a.tracker[0], "card": a.tracker[1], "run": a.claim[0] if a.claim else None,
+                        "until": int(a.claim[1]) if a.claim else None}
     if a.no_detach:
         r["no_detach"] = True  # tests run the loop themselves; ctl must not start a service for this run
     if a.pr:

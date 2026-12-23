@@ -6,8 +6,8 @@ Part of `roles.md` in `cpipe:run`, loaded in board mode.
 
 `/cpipe-kanban` is the only Kanban command. A run has exactly one tracking card, shared by all steps,
 rework and issues in the request. `/cpipe-kanban --parallel` uses the same card for all lanes. Before any
-specialist or lane starts, bind the tracker. Run each applicable specialist with the direct profile launcher
-in `roles.md`: a separate agent session for that step, using its configured profile, budget and completion
+specialist or lane starts, bind the tracker. Keep normal auto routing: Kanban adds tracking, not an engine. Use
+`supervised.md` for auto full delivery and the `roles.md` launcher for in-chat specialists: a separate agent session for that step, using its configured profile, budget and completion
 notification. These sessions are not dispatcher jobs or child cards. Pass the same board and card ID to each;
 only the coordinator updates the card, including results from specialists, QA and independent review.
 

@@ -592,6 +592,15 @@ def test_each_mode_is_its_own_command():
     assert "one tracking card" in banner and "not applied" not in banner
     assert "direct profile sessions" in ctx.text
     assert ctx.text.endswith("--kanban --budget small deliver card t-abcd1234 on board sample")
+    assert "Auto mode:" in ctx.text and "supervised.md" in ctx.text
+    for command, flags in (("cpipe", "--kanban"), ("cpipe-spec", ""), ("cpipe-kanban", "--spec")):
+        ctx.commands[command]((flags + " fix it").strip())
+        assert "Auto mode:" in ctx.text and cpipe.ROUTE_FIRST in ctx.text and "supervised.md" in ctx.text
+        assert ("until I agree" in ctx.text) == (command == "cpipe-spec" or flags == "--spec")
+        assert ctx.text.count("\n\n") == 1  # no tracking instructions left in the worker task
+    for flag in ("--parallel", "--inherit", "--classic"):
+        ctx.commands["cpipe-kanban"](flag + " fix it")
+        assert "In-chat mode:" in ctx.text and cpipe.ROUTE_FIRST in ctx.text
     previous = ctx.text
     retired = ctx.commands["cpipe-kanban"]("--role-cards deliver two issues")
     assert "one tracking card" in retired and "no longer supported" in retired

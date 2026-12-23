@@ -787,7 +787,7 @@ so the next run uses each profile's own model again.
 ### On the kanban board
 
 `/cpipe-kanban <task>` is the only Kanban command. Pass an existing card ID (and board if needed) to reuse it,
-or cpipe creates one tracker. The configured specialists run in separate profile sessions under that card;
+or cpipe creates one tracker. Tracking uses normal auto routing, including supervised full delivery. The configured specialists run in separate profile sessions under that card;
 the coordinator posts phase changes and verified results there. Each role, review and retry shares the same
 tracker. `/cpipe-kanban --parallel <issues>` also uses that one tracker across all lanes. The coordinator
 resumes the exact card and closes it only when the requested delivery is verified. It does not take over a

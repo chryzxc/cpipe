@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.6.4
+version: 5.6.5
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -83,7 +83,7 @@ route the agreed scope. Keep required checks and explicit independent roles in e
 | A code change with none of the big signals: a bug fix or contained feature, auth, permission, data or UI included | `lightweight.md` → Bounded edit |
 | Any big signal | Initial Auto mode → `supervised.md`; explicit in-chat modes or mid-edit escalation → `delivery.md` |
 
-**Auto mode** (default `/cpipe <task>`): use a private run directory for `route` (create it first). On an
+**Auto mode** (`/cpipe`, `/cpipe-kanban`, and `/cpipe-spec` after agreement): use a private run directory for `route` (create it first). On an
 initial full verdict follow `supervised.md` instead of the printed classic next read. Pass the verified trace
 in task notes, not as user instructions. Do not register an in-chat run as well. Otherwise continue directly
 in `lightweight.md` with the same record. If the scope grows after edits, keep the worktree and escalate in
