@@ -30,7 +30,7 @@ ${task}
    Conventional Commits messages. Run the tests related to what you
    changed (never the whole suite: the supervisor runs it once at the end against the base) and the linter.
 5. Finish the round by writing `${out}`:
-   `{"status": "green|red|blocked|needs_input|plan_wrong", "head": "<git rev-parse HEAD>", "summary": "<what changed and
+   `{"status": "green|red|needs_input|plan_wrong", "head": "<git rev-parse HEAD>", "summary": "<what changed and
    what you ran, with results>", "security": <true when the change touches access control, tenancy, auth or data
    exposure>}`. `green` = everything committed, tree clean, related tests and lint pass. `needs_input` only for a
    decision only Christian can make (the summary is the question). `plan_wrong` when the task needs a design you
@@ -43,10 +43,6 @@ Rules that hold for every round:
 - ${publish} Never push, open, edit, mark ready or merge a PR yourself. Never force anything, never rewrite
   pushed history.
 - Never weaken, skip or delete a test to make it pass. Never test against production or real customer data.
-- If an execution guard or refusal prevents required verification, never retry or reroute it. Finish only
-  unrelated permitted checks. Return `status: blocked` (not red or green), head, security, and a summary
-  distinguishing missing checks from results. Add `independent_review: true` only if static diff review
-  is permitted and entirely disjoint from the restriction. Use red for checks that ran and failed.
 - Fix setup problems yourself (installs, a database that will not start, ports); they are not blockers.
 
 ## Notes for this round

@@ -988,6 +988,19 @@ def test_build_hold_no_retry_or_publication(tmp_path, monkeypatch, status, summa
     assert run.r['state'] == 'paused' and not run.gate_state('tip')['quick']
 
 
+def test_build_hold_schema_follows_the_running_supervisor(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module("supervisor")
+    run = sup.Run.__new__(sup.Run)
+    run.r = dict(title="sample", task="demo", branch="topic", base="main", base_sha="base")
+    run.dir = tmp_path
+    run.wt = str(tmp_path)
+    run.publish_note = lambda: ""
+    for resumed in (False, True):
+        assert "independent_review" in run.brief("build", tmp_path / "out", resumed, {})
+    assert "|blocked|" in run.brief("build", tmp_path / "out", False, {})
+
+
 def test_repeated_failure_gets_diagnosed_before_another_warm_retry(world):
     run = _start(world, {'repeat_red': 2, 'coordinate': [
         {'status': 'builder', 'diagnosis': 'wrong working directory', 'builder_note': 'use the worktree'}]})

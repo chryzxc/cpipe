@@ -507,7 +507,18 @@ class Run:
                       reason=extra.get("reason", ""), run=str(self.dir), bin=str(BIN),
                       history=extra.get("history", "None."))
         name = f"{role}-resume.md" if resumed and (BRIEFS / f"{role}-resume.md").exists() else f"{role}.md"
-        return Template((BRIEFS / name).read_text()).safe_substitute(fields)
+        template = (BRIEFS / name).read_text()
+        # Long-lived supervisors read templates from disk after plugin updates. Advertise
+        # new statuses only from a supervisor that can actually consume them.
+        if role == "build":
+            template = template.replace("green|red|needs_input|plan_wrong", "|".join(ROLES[role]))
+            template += """
+- If an execution guard or refusal prevents required verification, never retry or reroute it. Finish only
+  unrelated permitted checks. Return `status: blocked` (not red or green), head, security, and a summary
+  distinguishing missing checks from results. Add `independent_review: true` only if static diff review
+  is permitted and entirely disjoint from the restriction. Use red for checks that ran and failed.
+"""
+        return Template(template).safe_substitute(fields)
 
     def result(self, rec):
         role = rec["role"]
