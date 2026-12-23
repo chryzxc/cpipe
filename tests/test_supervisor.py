@@ -61,6 +61,10 @@ if role == 'build':
         checks.write_text(json.dumps({'quick': ['test -f server/app.js'], 'full': {
             'cmd': plan.get('full_cmd', 'sh ./suite.sh'), 'cwd': '.', 'report': 'report.xml', 'format': 'junit', 'timeout': 60},
             **plan.get('checks_extra', {})}))
+    touch = plan.get('touch', {}).get(str(n))
+    if touch:
+        Path(wt, touch).parent.mkdir(parents=True, exist_ok=True)
+        Path(wt, touch).write_text('round %d\n' % n)
     if plan.get('change_lock') and n == 1:  # the change edits a lockfile, so the base cannot borrow its deps
         Path(wt, 'deps.lock').write_text('head\n')
     Path(os.environ['CPIPE_RUN'], 'out', 'pr-title.txt').write_text('fix: the thing\n')
@@ -70,8 +74,10 @@ if role == 'build':
         f.write('round %d\n' % n)
     git('add', '-A')
     git('commit', '-q', '-m', 'fix: round %d' % n)
-    out.write_text(json.dumps({'status': 'green', 'head': git('rev-parse', 'HEAD'), 'summary': 'round %d' % n,
-                               'security': False}))
+    red = n in plan.get('red_commits', [])
+    out.write_text(json.dumps({'status': 'red' if red else 'green', 'head': git('rev-parse', 'HEAD'),
+                               'summary': plan.get('red_summary', 'round %d' % n) if red else 'round %d' % n,
+                               'security': plan.get('security_flag', False)}))
 else:
     verdicts = plan.get(role, ['approve'])
     v = verdicts[min(n, len(verdicts)) - 1]
@@ -1186,3 +1192,97 @@ def test_native_question_is_bound_to_one_answer(world, monkeypatch):
     current.ask('Protected operation', protected=True)
     wake = Path(current.r['notification']['path']).read_text()
     assert 'native approval' in wake and 'clarify' not in wake and 'cpipe_decision' not in wake
+
+
+def _calls(world, role):
+    return [c for c in _lines(world[1] / 'calls.jsonl') if c['role'] == role]
+
+
+def test_a_long_run_moves_to_a_new_builder_session_with_a_handoff(world):
+    run = _start(world, {'review': ['changes', 'approve', 'changes', 'approve', 'approve']})
+    r = _state(run)
+    r['feedback'] = ['Christian: keep the old route working']
+    (run / 'run.json').write_text(json.dumps(r))
+    _finish(world, run, 90)
+    for note, builds in (('rename the flag', 4), ('fix the label', 5)):  # each note reopens the finished run
+        _ctl(world, run, 'note', note)
+        p = _loop(world, run)
+        try:
+            assert _wait(lambda: len(_calls(world, 'build')) == builds and _state(run)['state'] == 'closed', 90)
+        finally:
+            p.kill()
+    assert [c['resume'] for c in _calls(world, 'build')] == [False, True, True, False, True]
+    brief = (run / 'briefs/build-4.md').read_text()
+    assert 'Handoff' in brief and 'keep the old route working' in brief and 'build-3 (green): round 3' in brief
+    assert brief.count('rename the flag') == 1 and 'Fix the thing' in brief
+    assert 'Handoff' not in (run / 'briefs/build-5.md').read_text()
+    assert _state(run)['review_ok'] == _git(world[2], 'rev-parse', 'HEAD')
+
+
+@pytest.mark.parametrize('touch,passes', [({}, 2), ({'2': 'server/routes/a.js'}, 3)])
+def test_security_repeats_only_for_relevant_fixes_and_always_passes_the_final_head(world, touch, passes):
+    run = _start(world, {'security_flag': True, 'review': ['changes', 'changes', 'approve'], 'touch': touch})
+    _finish(world, run, 90)
+    assert len(_calls(world, 'review')) == 3 and len(_calls(world, 'security')) == passes
+    r, head = _state(run), _git(world[2], 'rev-parse', 'HEAD')
+    last = (run / 'briefs' / f'security-{passes}.md').read_text()
+    assert r['security_ok'] == head
+    assert f"{r['base_sha']}..{head}" in last  # the final pass reads the whole change
+
+
+def test_open_security_findings_are_verified_on_the_next_head(monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    run = sup.Run.__new__(sup.Run)
+    run.r = {'security_seen': 'a', 'security_open': True}
+    run.checks = lambda: {}
+    run.changed = lambda h, since=None: ['docs/x.md']
+    assert run.security_due('b', False)
+    run.r['security_open'] = False
+    assert not run.security_due('b', False) and run.security_due('b', True)
+
+    def gone(h, since=None):
+        raise RuntimeError('unknown revision')
+    run.changed = gone
+    assert run.security_due('b', False)
+
+
+def test_a_red_round_with_new_commits_continues_without_a_diagnosis(world):
+    run = _start(world, {'red_commits': [1, 2]})
+    _finish(world, run)
+    assert not _coord_calls(world) and len(_calls(world, 'build')) == 3
+    assert 'added commits but ended red' in (run / 'briefs/build-2.md').read_text()
+
+
+@pytest.mark.parametrize('scenario,builds', [
+    ({'red_commits': [1, 2, 3]}, 3),  # the cap
+    ({'red_commits': [1, 2], 'red_summary': 'same failure'}, 2),  # commits, but the same report
+])
+def test_red_progress_is_bounded(world, scenario, builds):
+    stop = {'status': 'blocked', 'diagnosis': 'going in circles', 'evidence': 'round results'}
+    run = _start(world, {**scenario, 'coordinate': [stop]})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'paused', 40)
+        assert len(_calls(world, 'build')) == builds and len(_coord_calls(world)) == 1
+    finally:
+        p.kill()
+
+
+@pytest.mark.parametrize('name', ['quick', 'review', 'security', 'full'])
+def test_a_check_that_exited_after_the_reap_is_not_started_again(monkeypatch, name):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    run = sup.Run.__new__(sup.Run)
+    run.r = {'state': 'running', 'rounds': {'build': 1}, 'green': 'h', 'base_sha': 'b', 'security_needed': True,
+             'baseline': {'state': 'done'}, 'procs': {name: {'pid': None, 'log': 'x'}}}
+    started = []
+    run.reap = lambda: None  # the process exits right after this tick's reap
+    run.head = lambda: 'h'
+    run.checks = lambda: {'full': {'cmd': 'true'}}
+    run.gate_state = lambda h: {g: g != name for g in ('quick', 'review', 'security', 'full')}
+    run.launch = lambda role, **kw: started.append(role)
+    run.start_quick = lambda h: started.append('quick')
+    run.start_full = lambda h: started.append('full')
+    run.step()
+    assert not started and name in run.r['procs']

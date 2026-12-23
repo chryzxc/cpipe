@@ -1,7 +1,8 @@
 # cpipe build: ${title}
 
-You are the builder for one delivery. You plan and build it in this session; you are resumed in this same session
-for every later round (review findings, failing checks, Christian's notes), so keep what you learn here.
+You are the builder for one delivery. You plan and build it in this session and are resumed in it for the next
+rounds (review findings, failing checks, Christian's notes). A long delivery moves to a new session with a handoff, so
+commit everything and make each round's summary say what a successor must know.
 
 ## Task (Christian's words; newer notes below win over it)
 

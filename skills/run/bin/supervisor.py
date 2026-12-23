@@ -53,6 +53,8 @@ REVIEW_CAP = 3
 DEFAULT_SECURITY = r"(^|/)(routes?|middlewares?|models?|auth\w*|polic\w*|permissions?|controllers?|quer\w*|acl)(/|\.|$)"
 LIMITS = {"build": 2700, "review": 1200, "security": 1200, "plan": 1200, "coordinate": 1800}
 TURNS = {"build": 150, "review": 60, "security": 60, "plan": 60, "coordinate": 100}
+BUILD_SESSION_ROUNDS = 3  # rounds one builder session serves; a longer one re-sends its whole history on every call
+RED_PROGRESS_CAP = 2  # red rounds in a row that added commits and go straight back to the builder, undiagnosed
 COORD_CAP = 3  # coordinator decisions in a row that move nothing forward before Christian is asked
 
 
@@ -126,6 +128,10 @@ def session_of(log):
     except OSError:
         return None
     return ids[-1] if ids else None
+
+
+# Builder feedback that stays in force for the whole run, not just the round it arrived in.
+DIRECTIONS = ("Christian: ", "Product decision: ", "Archon's plan ")
 
 
 # The first words of the prompts cpipe's own /cpipe command puts ahead of Christian's task (__init__.py START,
@@ -436,6 +442,8 @@ class Run:
             r[f"{name}_misses"] = 0
             if name == "review":
                 r["review_cycles"] = 0
+            if name == "security":
+                r.pop("security_seen", None)
             names = []
         else:
             return
@@ -471,6 +479,10 @@ class Run:
         rec = self.r.get("procs", {}).get(name)
         return bool(rec) and alive(rec)
 
+    def pending(self, name):
+        """Running, or exited after this tick's reap(): its result is still unread, so it must not start again."""
+        return name in self.r.get("procs", {})
+
     def kill(self, name):
         rec = self.r.get("procs", {}).get(name)
         if rec and alive(rec):
@@ -484,15 +496,27 @@ class Run:
 
     # -- workers
     def launch(self, role, fresh=False, query=None, extra=None):
-        """One role session; the build role keeps one warm session and is resumed with feedback."""
+        """One role session; the build role is resumed with feedback, for BUILD_SESSION_ROUNDS rounds per session."""
         tracker = self.check_tracker(self.r.get("limits", {}).get(role, LIMITS[role]))
         n = self.r.setdefault("rounds", {}).get(role, 0) + 1
         self.r["rounds"][role] = n
         out = self.dir / "out" / f"{role}-{n}.json"
         out.parent.mkdir(exist_ok=True)
         session = None if fresh else self.r.setdefault("sessions", {}).get(role)
+        meta, handoff = {}, ""
+        if role == "build":
+            # a run from an older supervisor has no counter: every earlier round was in its one session
+            served = self.r.get("session_rounds", n - 1)
+            if session and served >= BUILD_SESSION_ROUNDS:
+                session = None
+                self.r["sessions"].pop(role)
+                handoff = self.handoff()
+                self.event("build_session_renewed", rounds=served)
+            self.r["session_rounds"] = served + 1 if session else 1
+            self.keep_directions()
+            meta["from_head"] = self.head()
         brief = self.dir / "briefs" / f"{role}-{n}.md"
-        prompt = query or self.brief(role, out, resumed=bool(session), extra=extra or {})
+        prompt = (query or self.brief(role, out, resumed=bool(session), extra=extra or {})) + handoff
         if self.r.get("build_hold"):
             prompt += ("\nIndependent static review only. Do not execute project code or checks, modify files "
                        "other than your result, or investigate the blocked action. Report any gaps.")
@@ -508,8 +532,33 @@ class Run:
             argv += ["--resume", session]
         argv += ["--max-turns", str(TURNS[role])]
         self.spawn(role, argv, self.dir / "logs" / f"{role}-{n}.txt", self.wt, out=str(out), round=n,
-                   session=session, role=role, **({"range": extra["range"]} if extra and "range" in extra else {}))
+                   session=session, role=role, **meta, **({"range": extra["range"]} if extra and "range" in extra else {}))
         self.mark(f"first_{role}")
+
+    def keep_directions(self):
+        """Christian's notes and answers and the plan outlive the session that first read them."""
+        kept = self.r.setdefault("directions", [])
+        kept += [f for f in self.r.get("feedback", []) if f.startswith(DIRECTIONS) and f not in kept]
+
+    def handoff(self):
+        """What a new builder session needs from the earlier ones; the code itself is in the commits."""
+        r = self.r
+        rounds = []
+        for f in sorted((self.dir / "out").glob("build-*.json"), key=lambda f: int(f.stem.split("-")[1]))[-BUILD_SESSION_ROUNDS:]:
+            try:
+                res = json.loads(f.read_text())
+                rounds.append(f"- {f.stem} ({res.get('status')}): {str(res.get('summary', ''))[:1500]}")
+            except (OSError, ValueError, AttributeError):
+                rounds.append(f"- {f.stem}: no usable result")
+        # what this round's notes already carry is not said twice
+        directions = [d for d in r.get("directions", []) if d not in r.get("feedback", [])]
+        return ("\n## Handoff: this delivery is already under way\n\n"
+                "A new session continues earlier builder rounds; nothing is lost and nothing starts over. The work so far "
+                f"is committed: read `git log --oneline {r['base_sha']}..HEAD` and `git diff --stat {r['base_sha']}..HEAD`, "
+                "then only the files this round needs. Keep the existing PR text and checks file and update them if the "
+                "change grew. Do not redo finished work or reopen settled decisions.\n\n"
+                "Directions given earlier, still in force (a later one wins):\n\n" + ("\n\n".join(directions) or "None.")
+                + "\n\nLatest rounds:\n" + ("\n".join(rounds) or "None.") + "\n")
 
     def task(self):
         """The task as the run started with it. run.json keeps it: task.md sits in the run dir, where a role can
@@ -848,8 +897,8 @@ class Run:
         except (OSError, ValueError):
             return None
 
-    def changed(self, h):
-        out = self.git("diff", "--name-only", f"{self.r['base_sha']}...{h}")
+    def changed(self, h, since=None):
+        out = self.git("diff", "--name-only", f"{since or self.r['base_sha']}...{h}")
         return [x for x in out.splitlines() if x]
 
     def start_quick(self, h):
@@ -975,6 +1024,18 @@ class Run:
         pattern = (self.checks() or {}).get("security_paths") or DEFAULT_SECURITY
         return any(re.search(pattern, f) for f in self.changed(h))
 
+    def security_due(self, h, review_ok):
+        """Whether h gets its security review now. The gate always needs an approval of the final head; a fix that
+        touches nothing security-relevant waits for the code reviewer's approval, so only the last one is read."""
+        seen = self.r.get("security_seen")
+        if review_ok or not seen or self.r.get("security_open"):
+            return True
+        pattern = (self.checks() or {}).get("security_paths") or DEFAULT_SECURITY
+        try:
+            return any(re.search(pattern, f) for f in self.changed(h, seen))
+        except RuntimeError:
+            return True  # the reviewed head is gone (rewritten history): nothing to compare with
+
     def gate_state(self, h):
         r, sk = self.r, set(self.r.get("skipped", []))
         g = {"quick": "quick" in sk or r.get("quick_ok") == h,
@@ -1043,8 +1104,10 @@ class Run:
         if sid:
             r.setdefault("sessions", {})["build"] = sid
         res, why = self.result(rec)
+        reported = res is not None
         if res is None:
             res = {"status": "red", "summary": f"No usable result (exit {code}): {why}"}
+        last = r.get("build_result", {}).get("summary")
         r["build_result"] = {**res, "round": rec["round"]}
         st = res["status"]
         if st == "blocked" or res.get("restricted") is True:
@@ -1063,6 +1126,7 @@ class Run:
                 return self.diagnose_build(rec, sid, "; ".join(problems))
             r["green"] = h
             r.pop("build_actions", None)
+            r["red_progress"] = 0
             self.progress("build")
             if (self.dir / "checks.json").is_file():  # the next run on this repo starts with them
                 Path(r["repo_checks"]).parent.mkdir(parents=True, exist_ok=True)
@@ -1070,6 +1134,9 @@ class Run:
             r["security_needed"] = r.get("security_needed") or self.security_triggered(h, res)
             self.mark("first_green")
         elif st == "red":
+            if reported and self.red_progressed(rec, res, last):
+                return
+            r["red_progress"] = 0
             self.diagnose_build(rec, sid, res.get("summary"))
         elif st == "needs_input":
             self.stuck("build", "The builder stopped for a decision: " + (res.get("summary") or "(no summary)")
@@ -1077,6 +1144,21 @@ class Run:
                        "it is his decision.")
         elif st == "plan_wrong":
             self.launch("plan", fresh=True, extra={"reason": res.get("summary", "")})
+
+    def red_progressed(self, rec, res, last):
+        """A red round that committed work and reports something new is a builder still moving: it goes on with its
+        own report. A lost result, no commit, the same report again, or RED_PROGRESS_CAP such rounds in a row do not
+        count, and the coordinator reads the evidence."""
+        r, summary = self.r, str(res.get("summary") or "").strip()
+        if (not summary or summary == str(last or "").strip() or r.get("red_progress", 0) >= RED_PROGRESS_CAP
+                or not rec.get("from_head") or self.head() == rec["from_head"]):
+            return False
+        r["red_progress"] = r.get("red_progress", 0) + 1
+        r["green"] = None
+        r.setdefault("feedback", []).append(f"Supervisor: round {rec['round']} added commits but ended red. Continue "
+                                            f"from them and resolve what it reported:\n{summary}")
+        self.event("red_with_progress", round=rec["round"], streak=r["red_progress"])
+        return True
 
     def diagnose_build(self, rec, sid, reason):
         self.r["green"] = None
@@ -1103,6 +1185,8 @@ class Run:
                 self.stuck(role, f"The {role} reviewer failed twice ({why or res.get('summary')}); see {rec['log']}.")
             return
         r[f"{role}_misses"] = 0
+        if role == "security":
+            r["security_seen"], r["security_open"] = h, res["status"] != "approve"
         if res["status"] == "approve":
             r[f"{role}_ok"] = h
             self.progress(role)
@@ -1239,7 +1323,7 @@ class Run:
         if r.get("pushed") and (r.get("draft_pr") or r.get("pr")):
             self.ensure_pr()
         if self.checks() and (self.checks() or {}).get("full") and "full" not in r.get("skipped", []) \
-                and not r.get("baseline") and not self.running("baseline"):
+                and not r.get("baseline") and not self.pending("baseline"):
             self.start_baseline()
         if r["state"] == "needs_input":
             return
@@ -1248,7 +1332,7 @@ class Run:
         if any(n in r.get("procs", {}) for n in ("build", "plan", "coordinate")):
             return
         h = self.head()
-        if r.get("feedback") and not self.running("quick"):
+        if r.get("feedback") and not self.pending("quick"):
             fb = r["feedback"]
             self.kill("full")  # the builder is about to change the tree under it; the next head gets a new run
             self.launch("build", extra={})
@@ -1269,10 +1353,10 @@ class Run:
             return  # push refused; ask() already raised it
         gates = self.gate_state(h)
         if not gates["quick"]:
-            if not self.running("quick"):
+            if not self.pending("quick"):
                 self.start_quick(h)
             return
-        if not gates["review"] and not self.running("review"):
+        if not gates["review"] and not self.pending("review"):
             if r.get("review_cycles", 0) >= REVIEW_CAP:
                 r["review_cycles"] = 0
                 self.stuck("review", f"{REVIEW_CAP} review cycles on this task and the reviewer still has findings:\n"
@@ -1282,11 +1366,11 @@ class Run:
             self.launch("review", fresh=True, extra={"range": f"{start}..{h}", "head": h,
                                                      "prior": r.get("review_findings") or "None."})
             r["procs"]["review"]["head"] = h
-        if not gates.get("security", True) and not self.running("security"):
+        if not gates.get("security", True) and not self.pending("security") and self.security_due(h, gates["review"]):
             self.launch("security", fresh=True, extra={"range": f"{r['base_sha']}..{h}", "head": h,
                                                        "prior": r.get("security_findings") or "None."})
             r["procs"]["security"]["head"] = h
-        if not gates["full"] and not self.running("full"):
+        if not gates["full"] and not self.pending("full"):
             # A failed base run is no pass: the head still runs, and only a clean head passes without one
             if (r.get("baseline") or {}).get("state") in ("done", "cached", "failed"):
                 self.start_full(h)

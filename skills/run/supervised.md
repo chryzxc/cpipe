@@ -1,7 +1,7 @@
 # cpipe: supervised run (initial full route)
 
 The chat sets the run up and hands it to a supervisor that runs outside the gateway. The supervisor pushes and
-opens a PR only as Christian's instruction for this run says, resumes one warm builder session for every round, starts the
+opens a PR only as Christian's instruction for this run says, resumes one warm builder session for up to three rounds before a handoff to a new one, starts the
 independent reviewers, runs the full test suite once against a cached base result, and writes to this chat (a
 notification and a wake) when it needs Christian or when it is done. A gateway restart does not stop it.
 
@@ -86,7 +86,8 @@ End the turn silently after verifying startup. The supervisor owns the final not
 - **Status:** `supervisor.py status <run dir>`; logs are in `<run dir>/logs/`.
 - A supervisor that is not alive is restarted by any `ctl` call, or `supervisor.py detach <run dir>`.
 
-On the first red, missing or inconsistent build result, the coordinator compares saved tool outcomes,
+A red round that added commits and reports something new goes straight back to the builder, at most twice in a row.
+On any other red, missing or inconsistent build result, the coordinator compares saved tool outcomes,
 worker observations, run state and previous corrections before another attempt. It must cite evidence
 and provide a new permitted correction to resume the builder automatically. It cannot waive checks or
 rerun the project during diagnosis. Real user choices and approvals go to their respective channels.

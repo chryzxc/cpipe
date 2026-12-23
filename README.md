@@ -63,9 +63,9 @@ missing, it works around the obstacle, records what it could not verify, and kee
   reproduce, edit, verify and report. Required checks still apply. Larger tasks go to a supervisor that runs
   outside the gateway (launchd on macOS, systemd on Linux). It drives build, review, security and the full suite
   to the end, survives gateway restarts and reboots, and writes back to the chat only when it needs you or is done.
-- **A coordinator for stuck runs.** The supervisor records elapsed time and asks for diagnosis on a repeated
-  build failure, a timeout without a result or a failed round using half its time allowance, before another
-  blind retry. Corrections go back to the same builder session when available. When the fixed rules run out (a check that keeps vanishing, no green after three
+- **A coordinator for stuck runs.** The supervisor records elapsed time and asks for diagnosis on a failed
+  build round before another blind retry, unless the round added commits and reports something new (at most twice in
+  a row). Corrections go back to the builder. When the fixed rules run out (a check that keeps vanishing, no green after three
   rounds, a suite cut off before it compares, head and base that cannot be compared, the review cap, repeated CI
   failures), a coordinator agent reads the whole run, reproduces what it needs and decides: fix the check setup
   and rerun, give the builder the real cause, show the failures are the base's, re-plan, or ask you one question
@@ -568,9 +568,13 @@ For an initial full route, the chat prepares the worktree and writes your task v
 then starts `bin/supervisor.py`, which a service manager keeps alive (launchd, systemd, or `setsid` where neither
 exists). From there the supervisor runs the delivery on its own:
 
-- **One warm builder.** Every round resumes the same builder session, so it keeps what it learned.
+- **One builder, bounded sessions.** Rounds resume the same builder session, so it keeps what it learned. After three
+  rounds a new session takes over with a handoff (your notes and answers, the plan, the latest round summaries and the
+  commits), because a long session re-sends its whole history on every call.
 - **Independent gates.** A quick check, the reviewer and, when the change warrants it, the security reviewer run
-  against the same frozen head.
+  against the same frozen head. After its first pass, the security reviewer reads a new head right away only when it
+  had open findings or the fix touches a security-relevant path; otherwise it waits until the code reviewer approves.
+  The final head always needs its approval.
 - **The full suite once, compared with the base.** The base result is computed in its own tree (with its own
   install when the change edits a lockfile) and cached by base commit; only a complete result is cached. A
   failure the base already has is never the change's. A suite with no comparable result (cut off by its time
