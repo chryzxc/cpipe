@@ -53,7 +53,9 @@ Write `${out}` with exactly one decision, then stop:
  "rerun": ["<checks to run again from scratch: baseline, full, quick, review, security>"],
  "builder_note": "<for builder: the exact cause and fix to make, specific enough that it cannot be misread>",
  "base_failures": [{"name": "<failing test as the comparison names it>", "evidence": "<how you showed it fails the same way on the base>"}],
- "question": "<for ask: the one decision Christian has to make, with the options>"}
+ "input_kind": "decision | protected | blocker",
+ "question": "<for ask: one self-contained question without options>",
+ "choices": ["<recommended first>", "<alternative>"]}
 ```
 
 - `rerun`: the result was not a real verdict (the check was cut off, hung on the runner, or used setup you have
@@ -63,4 +65,6 @@ Write `${out}` with exactly one decision, then stop:
   its evidence; only names you reproduced on the base belong here. They are reported to Christian as base failures.
 - `replan`: the approach itself is wrong; the diagnosis says why, and a planner takes it from there.
 - `ask`: only for a decision that is Christian's (scope, approval, a trade-off the task does not settle) or a cpipe
-  defect you found. Ask once, precisely, with what you already established.
+  defect you found. Use decision for product choices (omit choices for free text). Use protected for a
+  protected operation: name the operation for native Hermes approval, never ask for consent by form or text.
+  Use blocker for non-decisions. Preserve refusals; never retry or reroute them.

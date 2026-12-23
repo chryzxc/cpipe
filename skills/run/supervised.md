@@ -75,9 +75,12 @@ End the turn silently after verifying startup. The supervisor owns the final not
   row that move nothing forward, the run asks Christian.
 - Report a gate as the status prints it: `skipped` is not `ok`, and a full suite with no base comparison is not a
   pass of the comparison.
-- **A "cpipe needs you" wake:** verify the run still needs this decision. Use Hermes clarify once, never
-  paste the question or re-ask on wakes. Relay only submitted answers with `ctl ... note "<his words>"`
-  (or the verb he chose). This never replaces native command approval.
+- **Decision wake:** call `cpipe_decision` with the exact decision ID. It opens the owning chat’s
+  Hermes clarify form and returns the submitted answer to the same supervisor. Never send a second note.
+  A timeout, dismissal or skipped question leaves the run paused. Do not repeat the question in prose or
+  reopen it on another wake. If the bridge is unavailable, use native `clarify` in the owning chat and
+  relay only an answered submission via `ctl ... note`. Protected operations use their own native approval,
+  never a clarification. Preserve refusals.
 - **A "cpipe done" notification** is the final report: relay it as is (PR, head, gates, full-suite comparison,
   timeline). Do not re-run checks.
 - **Status:** `supervisor.py status <run dir>`; logs are in `<run dir>/logs/`.

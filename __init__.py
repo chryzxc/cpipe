@@ -39,7 +39,7 @@ START = ("Load the skill cpipe:run with skill_view (without skill_view, read {sk
 AUTO_START = ("Load the skill cpipe:run with skill_view (without skill_view, read {skill} with your file tool). "
               "Auto mode: " + ROUTE_FIRST + "Inspect and bounded work stay in this chat; for an initial full verdict "
               "follow supervised.md instead of delivery.md. The Hermes root: {root}. " + SCOPE + "\n\n")
-# --spec: the spec is worked out with the user first, so omit the unattended wording until agreement.
+# Historical launch text for provenance checks only. New runs compose modes in _run_prompt.
 SPEC_START = START.replace(
     "Run it to the report without stopping: ask me only spec questions (cpipe:run, spec.md), keep working while "
     "they are open, and wait on them only when nothing else is left.",
@@ -150,7 +150,68 @@ STEPS = ("general", "plan", "design", "build", "qa", "review")
 FLOW_STEPS = ("setup", "explore", "design", "decide", "plan", "build", "verify", "qa", "review", "clean", "report")
 
 
+DECISION_SCHEMA = {
+    "name": "cpipe_decision",
+    "description": "Open this chat's pending cpipe product decision with Hermes clarify. Not command approval. "
+                   "Use the decision ID from the wake. No answer arguments.",
+    "parameters": {"type": "object", "properties": {"decision": {"type": "string"}},
+                   "required": ["decision"], "additionalProperties": False},
+}
+
+
+def _bound_decision(token, sid, key):
+    if not sid or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{12}-[0-9]+", token) or os.environ.get("CPIPE_STEP"):
+        return None
+    try:
+        reg = json.loads((_root() / "cpipe" / "runs5" / (token.split("-")[0] + ".json")).read_text())
+        if reg.get("session_id") != sid or (reg.get("session_key") and reg["session_key"] != key):
+            return None
+        run = json.loads((Path(reg["run_dir"]) / "run.json").read_text())
+        notice = run.get("notification") or {}
+        if (run.get("state") == "needs_input" and not run.get("tracking_hold") and notice.get("kind") == "ask"
+                and notice.get("id") == token and run.get("form")):
+            return reg, run["form"]
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _decision_tool(args, **_):
+    from gateway.session_context import get_session_env
+    token = args.get("decision") or ""
+    sid, key = get_session_env("HERMES_SESSION_ID"), get_session_env("HERMES_SESSION_KEY")
+    bound = _bound_decision(token, sid, key)
+    if not bound:
+        return json.dumps({"error": "No matching open decision in this session."})
+    reg, form = bound
+    try:
+        from tools.clarify_tool import clarify_tool
+        from tools.mcp.elicitation import current_form_asker
+        callback = current_form_asker()
+    except ImportError:
+        callback = None
+    if callback is None:
+        return json.dumps({"error": "Native form unavailable. Keep paused; use Hermes clarify in the owning chat."})
+    # Repeated delivery of the same wake must not reopen a dismissed form.
+    marker = Path(reg["run_dir"]) / (token + ".asked")
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        return json.dumps({"paused": True, "outcome": "already presented; do not repeat"})
+    result = json.loads(clarify_tool([form], callback=callback))
+    rows = result.get("responses") or []
+    if result.get("outcome") != "submitted" or len(rows) != 1 or rows[0].get("status") != "answered":
+        return json.dumps({"paused": True, "outcome": result.get("outcome", "undelivered")})
+    answer = rows[0].get("user_response")
+    if (not isinstance(answer, str) or not answer.strip() or rows[0].get("question") != form["question"].strip()
+            or _bound_decision(token, sid, key) != bound):
+        return json.dumps({"error": "Stale or invalid decision. Nothing submitted."})
+    receipt = _v5_ctl(reg, "answer", json.dumps({"id": token, "text": answer}))
+    return json.dumps({"receipt": receipt, "outcome": "submitted", "do_not_relay_again": True})
+
+
 def register(ctx):
+    if hasattr(ctx, "register_tool"):
+        ctx.register_tool(name="cpipe_decision", toolset="cpipe", schema=DECISION_SCHEMA, handler=_decision_tool)
     ctx.register_skill("run", SKILL)
     if hasattr(ctx, "register_command") and hasattr(ctx, "inject_message"):
         ctx.register_command("cpipe", lambda raw="": _start(ctx, raw),
@@ -178,6 +239,14 @@ def register(ctx):
                 if new_turn:
                     _ASKED.pop(session_id, None)
                     _ANSWERED.pop(session_id, None)
+                wake = re.search(r"\[cpipe decision ([0-9a-f]{12}-[0-9]+)\]", _text(user_message))
+                if wake:
+                    from gateway.session_context import get_session_env
+                    token = wake[1]
+                    bound = _bound_decision(token, session_id, get_session_env("HERMES_SESSION_KEY"))
+                    if bound and not (Path(bound[0]["run_dir"]) / (token + ".asked")).exists():
+                        return {"context": f"Call cpipe_decision with decision={token} now. "
+                                "It relays the answer. Do not ask in text or send another note."}
             return _steering(user_message=user_message, session_id=session_id)
 
         def finish(session_id="", turn_id="", response_text="", **_):
@@ -1347,6 +1416,28 @@ def _v5_ctl(reg, verb, arg):
     return (p.stdout + p.stderr).strip() or f"cpipe: {verb} sent"
 
 
+INTERACTION = ("Use Hermes clarify for decisions, never a prose question. Only submitted answers count; "
+               "timeouts and cancellation leave the decision open. Use the protected tool's native approval, "
+               "never a form or chat substitute. After agreement continue this same run immediately.")
+
+
+def _run_prompt(flags, sid, resume, feedback):
+    """One delivery entry point. Modes add constraints, never a second launch."""
+    auto = not (resume or feedback or flags & {"--parallel", "--inherit", "--classic"})
+    if resume:
+        text = CONTINUE.format(skill=SKILL, root=_root(), version=_version(), verdict=_verdict(sid))
+    else:
+        text = (AUTO_START if auto else START).format(skill=SKILL, root=_root())
+        if "--spec" in flags:
+            text = text.replace(ROUTE_FIRST, "Work out the spec with me first (spec.md); nothing is designed, "
+                                "planned or built until I agree. Then " + ROUTE_FIRST)
+        if "--kanban" in flags:
+            text = text.rstrip() + (" Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
+                     "run, including parallel lanes. Do not create role cards; full deliveries and focused impact reviews use direct profile sessions "
+                     "under that card. Pass --tracker to supervised starts. Only the coordinator updates the card.")
+    return text.rstrip() + " " + INTERACTION + "\n\n", auto
+
+
 def _start(ctx, raw):
     task = DASHED.sub("--", raw.strip())
     first, _, rest = task.partition(" ")
@@ -1375,19 +1466,7 @@ def _start(ctx, raw):
         first, _, rest = brief.partition(" ")
         resume = first.lower().rstrip(".!") in ("continue", "resume", "--continue", "--restart")
         sid = get_session_env("HERMES_SESSION_ID") or ""
-        # Tracking and spec agreement are overlays, not engine choices.
-        auto = not resume and not flags & {"--parallel", "--inherit", "--classic"} \
-            and first.lower() != "feedback"
-        text = (CONTINUE.format(skill=SKILL, root=_root(), version=_version(), verdict=_verdict(sid)) if resume
-                else AUTO_START.format(skill=SKILL, root=_root())
-                if auto else (SPEC_START if "--spec" in flags else START).format(skill=SKILL, root=_root()))
-        if auto and "--spec" in flags:
-            text = text.replace(ROUTE_FIRST, "Work out the spec with me first (spec.md); nothing is designed, "
-                                "planned or built until I agree. Then " + ROUTE_FIRST)
-        if not resume and kanban:
-            text = text.rstrip() + (" Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
-                     "run, including parallel lanes. Do not create role cards; full deliveries and focused impact reviews use direct profile sessions "
-                     "under that card. Pass --tracker to supervised starts. Only the coordinator updates the card.\n\n")
+        text, auto = _run_prompt(flags, sid, resume, first.lower() == "feedback")
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
             if auto and not kanban and "--spec" not in flags:

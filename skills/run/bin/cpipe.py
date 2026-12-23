@@ -2020,6 +2020,7 @@ def _launch_text(line):
             plugin = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(plugin)
             _LAUNCH = _fold(" ".join((plugin.START, plugin.AUTO_START, plugin.SPEC_START, plugin.CONTINUE,
+                                      plugin.INTERACTION,
                                       *getattr(plugin, "OLD_SCOPES", ()))))
         except (OSError, AttributeError, SyntaxError):
             _LAUNCH = ""

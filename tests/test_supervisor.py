@@ -1081,3 +1081,22 @@ def test_a_baseline_retry_waits_for_cancelled_attempt_cleanup(world, monkeypatch
         if not _wait(lambda: not supervisor.running('baseline'), 10):
             supervisor.kill('baseline')
             _wait(lambda: not supervisor.running('baseline'), 10)
+
+def test_native_question_is_bound_to_one_answer(world, monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    supervisor = import_module('supervisor')
+    run = _start(world)
+    monkeypatch.setenv('FAKE_DIR', str(world[1]))
+    current = supervisor.Run(run)
+    current.ask('Choose format', form={'question': 'Choose format', 'choices': ['CSV', 'JSON']})
+    notice = current.r['notification']
+    assert 'cpipe_decision' in Path(notice['path']).read_text()
+    assert 'stale' in current.order('answer', json.dumps({'id': 'other', 'text': 'CSV'}))
+    assert current.r['state'] == 'needs_input'
+    payload = json.dumps({'id': notice['id'], 'text': 'JSON'})
+    assert 'resumed' in current.order('answer', payload)
+    assert current.r['state'] == 'active' and current.r['feedback'][-1].endswith('JSON')
+    assert 'stale' in current.order('answer', payload)
+    current.ask('Protected operation', protected=True)
+    wake = Path(current.r['notification']['path']).read_text()
+    assert 'native approval' in wake and 'clarify' not in wake and 'cpipe_decision' not in wake

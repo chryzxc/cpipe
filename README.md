@@ -4,11 +4,12 @@
 
 **Hand over a coding task. Get back reviewed, verified code and a report. It learns from every miss.**
 
-An autonomous delivery workflow for [Hermes Agent](https://hermes-agent.nousresearch.com), built entirely from
-skills.
+An autonomous delivery workflow for [Hermes Agent](https://hermes-agent.nousresearch.com), with one shared delivery entry point.
+Spec adds agreement before routing; Kanban adds tracking. Neither forks the delivery workflow.
+Product choices use Hermes forms. The `cpipe_decision` tool returns submitted choices to the waiting
+supervisor; protected operations still use their own native approval.
 
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes_Agent-plugin-6E56CF)](https://hermes-agent.nousresearch.com)
-[![Skills only](https://img.shields.io/badge/built_from-skills-2EA44F)](#how-it-is-built)
 [![Self-learning](https://img.shields.io/badge/self--learning-yes-F59E0B)](#learning-loop)
 [![Dependencies: none](https://img.shields.io/badge/dependencies-none-lightgrey)](#requirements)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

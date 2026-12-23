@@ -47,7 +47,7 @@ SKIPPABLE = GATES + ("ci",)
 CI_EVERY = float(os.environ.get("CPIPE_CI_EVERY", "60"))      # seconds between reads of the PR's hosted checks
 CI_GRACE = float(os.environ.get("CPIPE_CI_GRACE", "180"))     # how long an empty check list may mean "not queued yet"
 CI_WAIT = float(os.environ.get("CPIPE_CI_WAIT", str(90 * 60)))  # then the stage reports checks still pending
-VERBS = ("merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "note")
+VERBS = ("answer", "merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "note")
 NOTIFY_BACKOFF = (5, 30, 120)  # seconds after each failure; four attempts including the first
 REVIEW_CAP = 3
 DEFAULT_SECURITY = r"(^|/)(routes?|middlewares?|models?|auth\w*|polic\w*|permissions?|controllers?|quer\w*|acl)(/|\.|$)"
@@ -240,6 +240,10 @@ class Run:
         # One current question or final report per run. Freeze its payload across restarts.
         key = f"{run_id(self.dir)}-{time.time_ns()}"
         path = self.dir / "logs" / f"notify-{key}.txt"
+        if kind == "ask" and self.r.get("form"):
+            text = (f"[cpipe decision {key}] Call cpipe_decision with decision={key} now. "
+                    "It opens Hermes clarify and relays a submitted answer. Never repeat the question as text "
+                    "or send a second note. Do not use for protected actions.\n" + text)
         if t := self.r.get("tracker"):
             text = (f"Owning chat: reconcile {t['board']}/{t['card']} via kanban.md; verify ownership, gates and "
                     "requested publication before completion; keep open on questions, stops or incomplete reports.\n" + text)
@@ -295,16 +299,22 @@ class Run:
             except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError) as exc:
                 self.event("notify_close_failed", card=card, err=str(exc)[-300:])
 
-    def ask(self, question):
+    def ask(self, question, form=None, *, protected=False):
         """Stop and ask Christian; the run waits in needs_input until a ctl order answers."""
         if self.r["state"] == "needs_input" and self.r.get("question") == question:
             return
-        self.r.update(state="needs_input", question=question)
+        self.r.update(state="needs_input", question=question, form=form)
         self.event("ask", question=question)
+        guidance = ""
+        if protected:
+            guidance = ("Use only the protected tool's native approval for an authorized operation. "
+                        "Never ask by form or prose, or retry a refusal.\n")
+        elif not form:
+            guidance = ("Verify this blocker. Preserve refusals. For an unresolved product choice only, "
+                        "use Hermes clarify once and relay only a submitted answer via ctl note. "
+                        "Never substitute for native approval or ask in prose.\n")
         self.notify("ask", f"cpipe needs you: {self.r['title']}"[:200],
-                    f"Owning chat: verify the run still needs this decision. Use Hermes clarify once, not prose. "
-                    f"Relay only submitted answers via cpipe ctl note. Never replace native command approval.\n"
-                    f"Run: {self.dir}\nDecision: {question}")
+                    f"{guidance}Run: {self.dir}\nDecision: {question}")
 
     def stuck(self, stage, problem):
         """The fixed rules have no next step that will work. Before Christian is asked, a coordinator reads the
@@ -342,7 +352,16 @@ class Run:
         r.setdefault("coord_log", []).append({"status": st, "diagnosis": diag, "at": now()})
         self.event("coordinated", decision=st, diagnosis=diag[:500])
         if st == "ask":
-            self.ask((res.get("question") or problem) + (f"\n\nWhat the coordinator found: {diag}" if diag else ""))
+            question = (res.get("question") or problem).strip()
+            form = None
+            if res.get("input_kind") == "decision":
+                form = {"question": question}
+                choices = res.get("choices")
+                if (isinstance(choices, list) and 1 < len(choices) <= 4
+                        and all(isinstance(c, str) and c.strip() for c in choices)):
+                    form["choices"] = choices
+            self.ask(question + (f"\n\nWhat the coordinator found: {diag}" if diag else ""),
+                     form=form, protected=res.get("input_kind") == "protected")
         elif st == "rerun":
             for name in res.get("rerun") or []:
                 self.rerun(name)
@@ -520,6 +539,14 @@ class Run:
         r = self.r
         if r.get("tracking_hold") and verb not in ("resume", "pause", "stop"):
             return "Check tracking ownership and resume first."
+        if verb == "answer":
+            payload = json.loads(arg)
+            if (r["state"] != "needs_input" or not r.get("form") or not payload.get("id")
+                    or payload["id"] != r.get("notification", {}).get("id") or not payload["text"].strip()):
+                return "stale decision; no change"
+            self.check_tracker()
+            r.setdefault("feedback", []).append(f"Product decision: {r['form']['question']}\nAnswer: {payload['text']}")
+            return self.answered("decision accepted; resumed")
         if verb == "note":
             r.setdefault("feedback", []).append(f"Christian: {arg}")
             if r["state"] == "closed":
@@ -601,6 +628,7 @@ class Run:
             if not paused:
                 self.r["state"] = "active"
             self.r["question"] = None
+            self.r.pop("form", None)
             n = self.r.get("notification", {})
             if n.get("kind") == "ask" and n.get("status") == "pending":
                 n.update(status="cancelled", next_retry=None)

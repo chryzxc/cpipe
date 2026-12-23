@@ -601,6 +601,11 @@ def test_each_mode_is_its_own_command():
     for flag in ("--parallel", "--inherit", "--classic"):
         ctx.commands["cpipe-kanban"](flag + " fix it")
         assert "In-chat mode:" in ctx.text and cpipe.ROUTE_FIRST in ctx.text
+    for name, task in (("cpipe", "fix"), ("cpipe-kanban", "--spec fix"), ("cpipe-spec", "fix"),
+                       ("cpipe-parallel", "fix"), ("cpipe", "--classic fix"), ("cpipe-continue", "")):
+        ctx.commands[name](task)
+        assert ctx.text.count("Hermes clarify") == 1 and "native approval" in ctx.text
+        assert ctx.text.count(cpipe.ROUTE_FIRST) == 1
     previous = ctx.text
     retired = ctx.commands["cpipe-kanban"]("--role-cards deliver two issues")
     assert "one tracking card" in retired and "no longer supported" in retired
@@ -611,3 +616,39 @@ def test_each_mode_is_its_own_command():
     assert ctx.commands["cpipe-continue"]().startswith("**cpipe** · resuming")
     assert ctx.commands["cpipe-stop"]() == cpipe.NOT_RUNNING
     assert ctx.commands["cpipe-spec"]() == cpipe.USAGE
+
+def test_decision_uses_only_live_native_answers(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.delenv('CPIPE_STEP', raising=False)
+    sessions = {'HERMES_SESSION_ID': 'current', 'HERMES_SESSION_KEY': 'chat'}
+    monkeypatch.setitem(sys.modules, 'gateway.session_context', SimpleNamespace(get_session_env=sessions.get))
+    registry = tmp_path / 'cpipe' / 'runs5'
+    registry.mkdir(parents=True)
+    reg = dict(session_id='current', session_key='chat', run_dir=str(tmp_path))
+    (registry / 'abcdef123456.json').write_text(json.dumps(reg))
+    form = {'question': 'Which format?', 'choices': ['CSV', 'JSON']}
+    state = tmp_path / 'run.json'
+    orders = []
+    monkeypatch.setattr(cpipe, '_v5_ctl', lambda *args: orders.append(args) or 'resumed')
+    monkeypatch.setitem(sys.modules, 'tools.mcp.elicitation', SimpleNamespace(current_form_asker=lambda: 'native'))
+
+    def show(questions, callback):
+        assert questions == [form] and callback == 'native'
+        if case == 'stale':
+            state.write_text('{}')
+        return json.dumps(dict(outcome='submitted' if case in ('stale', 'submitted') else case,
+                               responses=[dict(question=form['question'], status='answered', user_response='CSV')]))
+
+    monkeypatch.setitem(sys.modules, 'tools.clarify_tool', SimpleNamespace(clarify_tool=show))
+    for idx, case in enumerate(('timed_out', 'cancelled', 'undelivered', 'stale', 'submitted')):
+        token = f'abcdef123456-{idx}'
+        state.write_text(json.dumps(dict(state='needs_input', notification=dict(kind='ask', id=token), form=form)))
+        assert not cpipe._bound_decision(token, 'other', 'chat')
+        assert not cpipe._bound_decision(token, 'current', 'other')
+        assert not orders
+        cpipe._decision_tool({'decision': token})
+        cpipe._decision_tool({'decision': token})
+    assert len(orders) == 1 and orders[0][:2] == (reg, 'answer')
+    assert json.loads(orders[0][2]) == {'id': token, 'text': 'CSV'}
