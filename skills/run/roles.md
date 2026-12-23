@@ -44,7 +44,9 @@ profiles to use this chat's model for this work, every role still runs on its ow
 skills, rules and tools and in a session of its own, as the flow says, only on this chat's model, provider and
 speed (`/fast`; Run, below). It holds for this run alone: the roles file, the profiles and every Hermes setting
 stay as they are, and a later run without it uses each profile's own model again. End the roles line with
-`· on this chat's model`.
+`· on this chat's model`. Register the run with `active <run dir> --inherit` before any role launch.
+Stop on registration failure. If a resume conflicts with the pinned model or provider, preserve the handoff;
+never switch models or retry a provider refusal.
 
 ## How the work is split
 

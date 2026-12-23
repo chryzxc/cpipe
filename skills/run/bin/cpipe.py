@@ -17,8 +17,9 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py pr-proof <run dir> <PR> <final body> <public QA summary> [upload-result.json] [--require-screenshots]
   python3 cpipe.py ci <run dir> <pull request> [--wait [--every <seconds>]]
   python3 cpipe.py report <run dir> [--draft] [--check]
-  python3 cpipe.py active <run dir> [--done | --hold|--resume "<the user's words>"]
+  python3 cpipe.py active <run dir> [--inherit | --done | --hold|--resume "<the user's words>"]
   python3 cpipe.py chat [<profile>]
+  python3 cpipe.py inherit <run dir> <profile> <session id | new>
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
   python3 cpipe.py rounds <run dir>
   python3 cpipe.py hosted <run dir> <pr>
@@ -1882,7 +1883,7 @@ def _legacy_cost(run_dir, worktree):
                       row("**Total**", "", total)])
 
 
-def active(run_dir, done=False, *, session_id=None, hold=None, resume=None):
+def active(run_dir, done=False, *, session_id=None, hold=None, resume=None, inherit=False):
     """Register this chat's run so the pinned rules find it after a compaction (__init__.py, _pinned). `hold`: the
     user told the run to wait, in these words (you judged that they meant it): it stays open and nothing pushes it
     on until they speak again."""
@@ -1918,7 +1919,33 @@ def active(run_dir, done=False, *, session_id=None, hold=None, resume=None):
         raise SystemExit(f"no now.md in {run_dir}: give the run dir (setup.md), nothing was registered")
     path.parent.mkdir(parents=True, exist_ok=True)
     run = str(Path(run_dir).resolve())
-    path.write_text(json.dumps({"run_dir": run}) + "\n")
+    record = {"run_dir": run}
+    pin = Path(run_dir) / "inherit.json"
+    if not pin.exists():
+        for parent in _lineage(sid):
+            source = _load(path.with_name(parent + ".json"))
+            if not source:
+                continue
+            if source.get("inherit"):
+                if source.get("run_dir"):
+                    if parent == sid or parent in _lineage(sid, forks=False):
+                        break  # a different run in the same chat
+                    binding = _load(Path(source["run_dir"]) / "inherit.json")
+                    if not binding:
+                        raise SystemExit("missing orchestrator model binding")
+                else:
+                    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+                    binding = _model_binding(home, source["inherit"])
+                _write_atomic(pin, json.dumps(binding).encode())
+            break
+    if inherit and not pin.exists():
+        if _lineage(sid) != _lineage(sid, forks=False):
+            raise SystemExit("register the orchestrator before an inherited lane")
+        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+        _write_atomic(pin, json.dumps(_model_binding(home, sid)).encode())
+    if pin.exists():
+        record["inherit"] = sid
+    path.write_text(json.dumps(record) + "\n")
     # Every chat that ran it, kept after --done: a run continued in a new chat checks the user's words of all of them.
     chats = Path(run_dir) / "chats"
     if sid not in (chats.read_text().split() if chats.is_file() else []):
@@ -2138,6 +2165,43 @@ def _untracked_instructions(told, items):
 
 UNTRACKED = "instruction not on the checklist: {} (record the user's exact words, then close only with evidence)"
 UNSAID = "instruction not in the user's words: {} (write only what they wrote; your reading goes in the run log)"
+
+
+def _model_binding(home, sid):
+    """Read only routing fields, never the session's credentials or full config."""
+    try:
+        db = sqlite3.connect((home / "state.db").resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            row = db.execute("SELECT model, billing_provider, model_config FROM sessions WHERE id = ?",
+                             (sid,)).fetchone()
+        finally:
+            db.close()
+        if not row:
+            raise SystemExit("cannot verify inherited session; start a fresh role on the pinned model")
+        model, provider, raw = row
+        config = json.loads(raw or "{}")
+        provider = config.get("provider") or provider
+    except (sqlite3.Error, ValueError, AttributeError) as exc:
+        raise SystemExit("cannot verify inherited model and provider") from exc
+    if not model or not provider:
+        raise SystemExit("incomplete inherited model or provider; refusing profile fallback")
+    return {"model": model, "provider": provider, "tier": config.get("service_tier") or ""}
+
+
+def inherited(run_dir, profile, resume):
+    pin = _load(Path(run_dir) / "inherit.json")
+    if not pin:
+        raise SystemExit("missing orchestrator binding")
+    fields = [pin["model"], pin["provider"], pin["tier"] or "-"]
+    if not all(re.fullmatch(r"[\w./:+@-]+", item) for item in fields) or any(x.startswith('-') for x in fields[:2]):
+        raise SystemExit("invalid inherited model or provider")
+    if resume != "new":
+        root = hermes_root()
+        home = root if profile == "default" else root / "profiles" / profile
+        actual = _model_binding(home, resume)
+        if any(pin[k] != actual[k] for k in ("model", "provider")):
+            raise SystemExit("resume model or provider differs from orchestrator; start a fresh role with its handoff")
+    return " ".join(fields)
 
 
 def chat(profile=None):
@@ -3846,6 +3910,12 @@ def lanes(batch, at_once=None, report_of=None, record=True, compact=False, rende
     args = (batch, at_once, report_of, record, compact, render_context, dispatch, taken)
     if not record:
         return _lanes(*args)
+    pin = _load(batch / "inherit.json")
+    if pin and _delegation_key("backend") in ("", "default"):
+        for key in ("model", "provider"):
+            override = _delegation_key(key)
+            if override not in ("", "null", "~", "auto", pin[key]):
+                raise SystemExit(f"delegation.{key} conflicts with inherited orchestrator; no lanes dispatched")
     with _batch_lock(batch):
         return _lanes(*args)
 
@@ -4227,9 +4297,10 @@ ARGS = {
     "hosted": (2, 2, {}, "hosted <run dir> <pr>"),
     "ci": (2, 2, {"--wait": False, "--every": True}, "ci <run dir> <pull request> [--wait [--every <seconds>]]"),
     "report": (1, 1, {"--draft": False, "--check": False}, "report <run dir> [--draft] [--check]"),
-    "active": (1, 1, {"--done": False, "--hold": True, "--resume": True},
-               "active <run dir> [--done | --hold \"<the user's words>\" | --resume \"<the user's words>\"]"),
+    "active": (1, 1, {"--inherit": False, "--done": False, "--hold": True, "--resume": True},
+               "active <run dir> [--inherit | --done | --hold \"<the user's words>\" | --resume \"<the user's words>\"]"),
     "chat": (0, 1, {}, "chat [<profile>]"),
+    "inherit": (3, 3, {}, "inherit <run dir> <profile> <session id | new>"),
     "brief": (4, 4, {"--resume": False, "--bare": False, "--card": False},
               "brief <run dir> <worktree> <role> <round> [--resume] [--bare]"),
     "rounds": (1, 1, {}, "rounds <run dir>"),
@@ -4412,7 +4483,10 @@ def main(argv):
         print(check_report(args[0], draft="--draft" in args) if "--check" in args else report(args[0], draft="--draft" in args))
     elif cmd == "active":
         word = lambda flag: args[args.index(flag) + 1] if flag in args else None
-        print(active(args[0], "--done" in args, hold=word("--hold"), resume=word("--resume")))
+        print(active(args[0], "--done" in args, hold=word("--hold"), resume=word("--resume"),
+                     inherit="--inherit" in args))
+    elif cmd == "inherit":
+        print(inherited(*args))
     elif cmd == "chat":
         print(chat(args[0] if args else None))
     elif cmd == "brief":

@@ -1346,13 +1346,16 @@ def _flags(task):
     return flags, budget, " ".join(words), None
 
 
-def _register_pending(sid):
+def _register_pending(sid, inherit=False):
     """The run is this chat's from its first message: until setup registers its run dir (`cpipe.py active`), the
     pinned rules and the watcher hold it to that, so a run that skips it is never left unchecked."""
     path = _root() / "cpipe" / "active" / f"{sid}.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"pending": int(time.time())}) + "\n")
+        record = {"pending": int(time.time())}
+        if inherit:
+            record["inherit"] = sid
+        path.write_text(json.dumps(record) + "\n")
         path.with_suffix(".watch").unlink(missing_ok=True)
     except OSError:
         pass
@@ -1435,6 +1438,10 @@ def _run_prompt(flags, sid, resume, feedback):
             text = text.rstrip() + (" Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
                      "run, including parallel lanes. Do not create role cards; full deliveries and focused impact reviews use direct profile sessions "
                      "under that card. Pass --tracker to supervised starts. Only the coordinator updates the card.")
+    if "--inherit" in flags:
+        text = text.rstrip() + (" Inherit the originating orchestrator model and provider for every role. "
+                                "Run cpipe.py active <run dir> --inherit before launching steps, including each lane; stop on error. "
+                                "Do not substitute a lane or profile default.")
     return text.rstrip() + " " + INTERACTION + "\n\n", auto
 
 
@@ -1471,8 +1478,8 @@ def _start(ctx, raw):
                               session_key=key):
             if auto and not kanban and "--spec" not in flags:
                 return ""  # The injected task reports its result, not a start receipt.
-            if not auto and not resume and first.lower() != "feedback" and "--parallel" not in flags and sid:
-                _register_pending(sid)
+            if not auto and not resume and first.lower() != "feedback" and ("--parallel" not in flags or "--inherit" in flags) and sid:
+                _register_pending(sid, inherit="--inherit" in flags)
             if first.lower() == "feedback":
                 return FEEDBACK
             if first.lower() == "--restart":

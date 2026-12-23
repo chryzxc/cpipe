@@ -68,6 +68,9 @@ if [ -n "$prof" ]; then set -- -p "$prof" chat "$@"; else set -- chat "$@"; fi
 if [ -n "$again" ]; then  # resolve `last` and check a given id before anything is recorded
   found=$(python3 "$(dirname "$0")/cpipe.py" session "$r" "$role" "$profile" "$resume" 2>&1) ||
     refuse 2 "resume refused before a session started: $found"
+  resume=$found
+fi
+if [ -n "$again" ] || [ -e "$r/inherit.json" ]; then
   previous=
   for arg in "$@"; do
     shift
@@ -80,7 +83,17 @@ if [ -n "$again" ]; then  # resolve `last` and check a given id before anything 
     esac
     previous=$arg
   done
-  resume=$found
+fi
+# Enforce the run binding even when a role was passed as a bare profile.
+# Resumes keep their creation policy, so verify it rather than adding launch flags.
+if [ -e "$r/inherit.json" ]; then
+  binding=$(python3 "$(dirname "$0")/cpipe.py" inherit "$r" "$profile" "$resume" 2>&1) || refuse 2 "$binding"
+  model=${binding%% *} rest=${binding#* }
+  provider=${rest%% *} tier=${rest#* }
+  [ "$tier" != - ] || tier=
+  if [ -z "$again" ]; then
+    set -- "$@" -m "$model" --provider "$provider"
+  fi
 fi
 case $role in build) turns=150 ;; plan) turns=120 ;; *) turns=60 ;; esac
 log="$r/logs/$role-$n.txt" q="$r/logs/query-$role-$n.md"; mkdir -p "$r/logs" || exit 2

@@ -783,7 +783,8 @@ profile on the model and provider of the chat that started the run, for that run
 profile, with its skills, rules and tools, and its own session; only the model changes, passed to each profile
 run as `-m` and `--provider`, with the chat's speed (`/fast`) as `HERMES_SERVICE_TIER` (a Hermes that does not
 read it runs the profile at its own speed). The roles file, the profiles and Hermes' settings stay as they are,
-so the next run uses each profile's own model again.
+so the next run uses each profile's own model again. The launcher pins the originating orchestrator's model
+and provider at registration, including for roles in parallel lanes. A resume must match both or it stops.
 
 ### On the kanban board
 

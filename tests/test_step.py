@@ -221,3 +221,48 @@ def test_identical_review_launches_are_serialized(tmp_path, gap):
     assert bool(facts.unreviewed(run, tree)) == bool(gap)
     _commit(tree, 'app.js', 'not reviewed')
     assert facts.unreviewed(run, tree)
+
+
+@pytest.mark.parametrize('extra', [[], ['--model', 'wrong', '--provider', 'other']])
+def test_inherit_pins_orchestrator_across_lanes_and_checks_resume(tmp_path, extra):
+    import sqlite3
+    import json
+    tools = ROOT / 'skills/run/bin'
+    run = tmp_path / 'run'; run.mkdir()
+    (run / 'now.md').write_text('## Instructions\n## Step\nBuild\n')
+    (run / 'brief-build-1.md').write_text('Test brief')
+    binary = tmp_path / 'hermes'
+    binary.write_text('#!/bin/sh\necho "args=$*"\necho session_id: fixture\n')
+    binary.chmod(0o755)
+    env = dict(os.environ, PATH=f'{tmp_path}{os.pathsep}{os.environ["PATH"]}',
+               HERMES_HOME=str(tmp_path), HERMES_SESSION_ID='parent')
+    active = tmp_path / 'cpipe/active'; active.mkdir(parents=True)
+    (active / 'parent.json').write_text(json.dumps({'inherit': 'parent', 'pending': 1}))
+    db = sqlite3.connect(tmp_path / 'state.db')
+    db.execute('CREATE TABLE sessions(id, profile_name, model, billing_provider, model_config, parent_session_id)')
+    db.executemany('INSERT INTO sessions VALUES(?,?,?,?,?,?)', [
+        ('parent', 'default', 'primary', 'old', '{"provider":"current"}', None),
+        ('lane', 'default', 'different', 'other', '{"_delegate_from":"parent"}', 'parent')])
+    db.commit()
+    batch = tmp_path / 'batch'; batch.mkdir(); (batch / 'now.md').touch()
+    cli = ['python3', str(tools / 'cpipe.py')]
+    subprocess.run(cli + ['active', str(batch)], env=env, check=True)
+    (tmp_path / 'config.yaml').write_text('delegation:\n  model: different\n')
+    conflict = subprocess.run(cli + ['lanes', str(batch)], env=env, capture_output=True, text=True)
+    assert conflict.returncode and 'delegation.model conflicts' in conflict.stderr
+    env['HERMES_SESSION_ID'] = 'lane'
+    subprocess.run(cli + ['active', str(run), '--inherit'], env=env, check=True)
+    step = ['sh', str(tools / 'step.sh'), str(run), str(tmp_path), 'build', '1', '10', '10',
+            'hermes', '-p', 'builder', 'chat'] + extra
+    result = subprocess.run(step, env=env, text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert 'args=-p builder chat -m primary --provider current -Q' in result.stdout
+    store = tmp_path / 'profiles/builder'; store.mkdir(parents=True)
+    role = sqlite3.connect(store / 'state.db')
+    role.execute('CREATE TABLE sessions(id, model, billing_provider, model_config)')
+    role.execute("INSERT INTO sessions VALUES('fixture','other','current',NULL)"); role.commit()
+    verify = cli + ['inherit', str(run), 'builder', 'fixture']
+    assert subprocess.run(verify, env=env).returncode != 0
+    role.execute("UPDATE sessions SET model='primary'"); role.commit()
+    subprocess.run(verify, env=env, check=True)
+    role.close(); db.close()

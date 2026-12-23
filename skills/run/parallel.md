@@ -92,7 +92,8 @@ last checkpoint once, not every wake. On a stalled strategy steer once to the la
    Instructions). If folding an active Kanban delivery into the batch, retain its existing tracker and transfer
    that binding to the batch checkpoint before dispatch. Do not combine unrelated existing trackers.
    Register it:
-   `active <batch dir>` (`facts.md`).
+   `active <batch dir>` (`facts.md`). With `--inherit`, register the batch and each lane with `--inherit`
+   before dispatch. Stop on a conflicting delegation override; roles use the original orchestrator model and provider.
 2. **Lanes.** One folder per issue, `<batch dir>/<n>/`, numbered from 1, each with an empty `inbox.md` and a
    `brief.md` that starts with `# <the issue in one line>` and then says, in this order:
    - Load the skill cpipe:run with skill_view (without skill_view, read `<skill dir>/SKILL.md` with your file
