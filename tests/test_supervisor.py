@@ -927,8 +927,8 @@ def test_the_coordinator_shows_failures_are_the_bases_and_the_run_finishes(world
     assert 'cannot tell' in brief and str(run / 'logs') in brief
 
 
-@pytest.mark.parametrize('seconds,code,diagnose', [(4, 0, False), (5, 0, True), (10, 124, True)])
-def test_builder_time_budget_guides_recovery(tmp_path, monkeypatch, seconds, code, diagnose):
+@pytest.mark.parametrize('seconds,code', [(4, 0), (5, 0), (10, 124)])
+def test_builder_time_budget_guides_recovery(tmp_path, monkeypatch, seconds, code):
     monkeypatch.syspath_prepend(str(SUP.parent))
     sup = import_module('supervisor')
     run = sup.Run.__new__(sup.Run)
@@ -941,13 +941,13 @@ def test_builder_time_budget_guides_recovery(tmp_path, monkeypatch, seconds, cod
     run.event = lambda *args, **kwargs: None
     run.stuck = lambda stage, reason: decisions.append(stage)
     run.done_build({'role': 'build', 'round': 1, 'began': sup.now() - seconds, 'log': str(log), 'out': str(out)}, code)
-    assert decisions == (['build'] if diagnose else [])
+    assert decisions == ['build'] and run.r['diagnosing']
     assert run.r['sessions']['build'] == 'warm-session'
 
 
 @pytest.mark.parametrize('status,summary,head,expected', [
     ('blocked', 'lint could not run', 'tip', ['review', 'security']),
-    ('red', 'Lint remains unverified after its earlier refusal.', 'tip', ['review', 'security']),
+    ('red', 'No execution permitted.', 'tip', ['review', 'security']),
     ('blocked', 'lint could not run', 'old', []),
 ])
 def test_build_hold_no_retry_or_publication(tmp_path, monkeypatch, status, summary, head, expected):
@@ -959,7 +959,7 @@ def test_build_hold_no_retry_or_publication(tmp_path, monkeypatch, status, summa
     log, out = tmp_path / 'log', tmp_path / 'out'
     log.write_text('')
     out.write_text(json.dumps(dict(status=status, summary=summary, head=head, security=True,
-                                   independent_review=True)))
+                                   restricted=status == 'red', independent_review=True)))
     launched, reports = [], []
     def launch(role, fresh, extra):
         launched.append(role)
@@ -1002,14 +1002,44 @@ def test_build_hold_schema_follows_the_running_supervisor(tmp_path, monkeypatch)
 
 
 def test_repeated_failure_gets_diagnosed_before_another_warm_retry(world):
-    run = _start(world, {'repeat_red': 2, 'coordinate': [
-        {'status': 'builder', 'diagnosis': 'wrong working directory', 'builder_note': 'use the worktree'}]})
+    run = _start(world, {'repeat_red': 1, 'coordinate': [
+        {'status': 'builder', 'diagnosis': 'wrong working directory', 'evidence': 'log shows wrong cwd', 'builder_note': 'use the worktree'}]})
     _finish(world, run)
     calls = _lines(world[1] / 'calls.jsonl')
-    assert [c['role'] for c in calls[:4]] == ['build', 'build', 'coordinate', 'build']
-    assert calls[3]['resume'] and 'wrong working directory' in (run / 'briefs/build-3.md').read_text()
+    assert [c['role'] for c in calls[:3]] == ['build', 'coordinate', 'build']
+    assert calls[2]['resume'] and 'wrong working directory' in (run / 'briefs/build-2.md').read_text()
     assert 'elapsed' in (run / 'briefs/coordinate-1.md').read_text()
     assert [n['kind'] for n in _lines(world[1] / 'notify.jsonl')] == ['report']
+
+
+@pytest.mark.parametrize('decision', [
+    {'status': 'blocked', 'diagnosis': 'execution prohibited', 'evidence': 'tool declined'},
+    {'status': 'builder', 'diagnosis': 'unclear'},
+    {'status': 'rerun', 'rerun': ['quick']},
+])
+def test_triage_cannot_blindly_resume(world, decision):
+    run = _start(world, {'repeat_red': 1, 'coordinate': [decision]})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'paused', 20)
+        assert [c['role'] for c in _lines(world[1] / 'calls.jsonl')] == ['build', 'coordinate']
+        assert _state(run)['build_hold'] and not _state(run).get('green')
+        brief = (run / 'briefs/coordinate-1.md').read_text()
+        assert 'build-1.json' in brief and 'build-1.txt' in brief
+    finally:
+        p.kill()
+
+
+def test_triage_rejects_repeated_correction(world):
+    decision = {'status': 'builder', 'diagnosis': 'bad cwd', 'evidence': 'run log', 'builder_note': 'use worktree'}
+    run = _start(world, {'repeat_red': 2, 'coordinate': [decision]})
+    p = _loop(world, run)
+    try:
+        assert _wait(lambda: _state(run)['state'] == 'paused', 20)
+        assert [c['role'] for c in _lines(world[1] / 'calls.jsonl')] == ['build', 'coordinate'] * 2
+        assert 'No changed corrective action' in _state(run)['build_hold']['reason']
+    finally:
+        p.kill()
 
 
 def test_the_coordinator_repairs_the_check_setup_and_reruns_it(world):

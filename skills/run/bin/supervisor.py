@@ -323,6 +323,8 @@ class Run:
         coordinator that keeps deciding without the run moving forward hands the question to him as is."""
         r = self.r
         if r.get("coord_streak", 0) >= COORD_CAP or r.get("coordinate_off"):
+            if r.get("diagnosing"):
+                return self.hold_build("No further diagnosis available. " + problem)
             last = (r.get("coord_log") or [{}])[-1].get("diagnosis", "")
             self.ask(problem + (f"\n\nThe coordinator's last diagnosis: {last}" if last else ""))
             return
@@ -345,12 +347,33 @@ class Run:
         r = self.r
         res, why = self.result(rec)
         problem = rec.get("problem", "")
+        if r.pop("diagnosing", False):
+            # No generic retry, waiver or check mutation is a valid build recovery.
+            decision = res or {}
+            action = decision.get("status")
+            required = ["diagnosis", "evidence"]
+            if action == "builder":
+                required.append("builder_note")
+            elif action == "ask":
+                required.append("question")
+            if (action not in ("builder", "ask", "blocked") or
+                    not all(isinstance(decision.get(k), str) and decision[k].strip() for k in required)):
+                return self.hold_build(f"No evidenced recovery: {why or rec['out']}")
+            if action == "builder":
+                note = " ".join(decision["builder_note"].split())
+                actions = r.setdefault("build_actions", [])
+                if note in actions:
+                    return self.hold_build("No changed corrective action. " + decision["diagnosis"])
+                actions.append(note)
+            decision["diagnosis"] += " Evidence: " + decision["evidence"]
         if res is None:
             self.ask(f"{problem}\n\n(The coordinator could not decide: {why}; see {rec['log']}.)")
             return
         st, diag = res["status"], (res.get("diagnosis") or res.get("summary") or "").strip()
         r.setdefault("coord_log", []).append({"status": st, "diagnosis": diag, "at": now()})
         self.event("coordinated", decision=st, diagnosis=diag[:500])
+        if st == "blocked":
+            return self.hold_build(diag)
         if st == "ask":
             question = (res.get("question") or problem).strip()
             form = None
@@ -507,16 +530,23 @@ class Run:
                       reason=extra.get("reason", ""), run=str(self.dir), bin=str(BIN),
                       history=extra.get("history", "None."))
         name = f"{role}-resume.md" if resumed and (BRIEFS / f"{role}-resume.md").exists() else f"{role}.md"
+        if role == "coordinate" and r.get("diagnosing"):
+            name = "diagnose.md"
         template = (BRIEFS / name).read_text()
         # Long-lived supervisors read templates from disk after plugin updates. Advertise
         # new statuses only from a supervisor that can actually consume them.
         if role == "build":
             template = template.replace("green|red|needs_input|plan_wrong", "|".join(ROLES[role]))
             template += """
-- If an execution guard or refusal prevents required verification, never retry or reroute it. Finish only
-  unrelated permitted checks. Return `status: blocked` (not red or green), head, security, and a summary
+- Distinguish operational limits from explicit prohibitions using the actual tool outcome. For missing
+  prerequisites or resource limits, report red with what did not run and any permitted next steps.
+  Never bypass a guard. For a refusal or prohibition, never retry or reroute it. Finish only unrelated
+  permitted checks. Return `status: blocked`, `restricted: true`, head, security, and a summary
   distinguishing missing checks from results. Add `independent_review: true` only if static diff review
-  is permitted and entirely disjoint from the restriction. Use red for checks that ran and failed.
+  is permitted and entirely disjoint from the restriction. Use red for failures or unresolved setup.
+- Include `observations` in the result: per check, record what actually ran, outcome (including not run),
+  concise tool evidence, relevant restrictions, attempted remedies and what changed. No secrets. Preserve
+  any permitted independent verification. Never call missing evidence a pass.
 """
         return Template(template).safe_substitute(fields)
 
@@ -526,6 +556,9 @@ class Run:
             res = json.loads(Path(rec["out"]).read_text())
         except (OSError, ValueError):
             return None, "no result file"
+        if (role == "coordinate" and self.r.get("diagnosing") and isinstance(res, dict)
+                and res.get("status") == "blocked"):
+            return res, None
         if not isinstance(res, dict) or res.get("status") not in ROLES[role]:
             return None, f"status must be one of {', '.join(ROLES[role])}"
         return res, None
@@ -551,6 +584,8 @@ class Run:
 
     def order(self, verb, arg):
         r = self.r
+        if r.get("diagnosing") and verb in ("push", "skip"):
+            return "Awaiting build diagnosis."
         if r.get("build_hold") and verb not in ("pause", "stop"):
             return "Verification blocked; preserve this run. Start a new run only after the restriction is resolved."
         if r.get("tracking_hold") and verb not in ("resume", "pause", "stop"):
@@ -993,6 +1028,15 @@ class Run:
             handler(rec, code)
             self.save()
 
+    def hold_build(self, reason):
+        r = self.r
+        r.pop("diagnosing", None)
+        r["green"] = None
+        res = r["build_result"]
+        r["build_hold"] = {"head": res.get("head"), "reason": reason,
+                           "independent": res.get("independent_review") is True, "attempted": list(r.get("procs", {}))}
+        self.event("verification_blocked", head=res.get("head"), round=res["round"])
+
     def done_build(self, rec, code):
         r = self.r
         sid = session_of(rec["log"])
@@ -1000,38 +1044,11 @@ class Run:
             r.setdefault("sessions", {})["build"] = sid
         res, why = self.result(rec)
         if res is None:
-            r["build_misses"] = r.get("build_misses", 0) + 1
-            miss = r["build_misses"]
-            self.event("build_no_result", why=why, code=code, miss=miss)
-            if code == 124:
-                self.stuck("build", f"Builder timed out without a valid result. Diagnose the delay before resuming: {rec['log']}")
-            elif miss == 1 and sid:  # same warm session, told only to finish
-                self.launch("build", query=f"Your session ended (exit {code}) without a valid result: {why}. "
-                            f"Finish the round and write {self.dir}/out/build-{r['rounds']['build'] + 1}.json now "
-                            "with the schema from your brief, then stop.")
-            elif miss == 2:
-                r.setdefault("feedback", []).append(f"Supervisor: the previous session ended without a result "
-                                                    f"({why}); continue from the repository state.")
-                self.launch("build", fresh=True)
-            else:
-                r["build_misses"] = 0
-                self.stuck("build", f"The builder ended {miss} times without a valid result ({why}). See {rec['log']}.")
-            return
-        r["build_misses"] = 0
-        previous = r.get("build_result") or {}
+            res = {"status": "red", "summary": f"No usable result (exit {code}): {why}"}
         r["build_result"] = {**res, "round": rec["round"]}
         st = res["status"]
-        # Older briefs only offered red for a required check that never ran.
-        summary = str(res.get("summary") or "Required verification could not run.")
-        legacy = st == "red" and re.search(
-            r"\bunverified\b[^.\n]{0,120}\brefus(?:al|ed)\b|\bscan budget (?:was )?exhausted\b", summary, re.I)
-        if st == "blocked" or legacy:
-            r["green"] = None
-            r["build_result"]["status"] = "blocked"
-            r["build_hold"] = {"head": res.get("head"), "reason": summary,
-                               "independent": res.get("independent_review") is True, "attempted": list(r.get("procs", {}))}
-            self.event("verification_blocked", head=res.get("head"), round=rec["round"])
-            return
+        if st == "blocked" or res.get("restricted") is True:
+            return self.hold_build(str(res.get("summary") or "Required verification could not run."))
         if st == "green":
             h = self.head()
             problems = []
@@ -1043,11 +1060,9 @@ class Run:
                 problems.append("tracked changes are not committed")
             if problems:
                 r["build_result"]["status"] = "invalid"
-                r.setdefault("feedback", []).append("Supervisor: your green result was not accepted: "
-                                                    + "; ".join(problems) + ".")
-                return
+                return self.diagnose_build(rec, sid, "; ".join(problems))
             r["green"] = h
-            r["red_rounds"] = 0
+            r.pop("build_actions", None)
             self.progress("build")
             if (self.dir / "checks.json").is_file():  # the next run on this repo starts with them
                 Path(r["repo_checks"]).parent.mkdir(parents=True, exist_ok=True)
@@ -1055,24 +1070,19 @@ class Run:
             r["security_needed"] = r.get("security_needed") or self.security_triggered(h, res)
             self.mark("first_green")
         elif st == "red":
-            r["red_rounds"] = r.get("red_rounds", 0) + 1
-            rounds = r["red_rounds"]
-            repeated = rounds > 1 and res.get("summary") == previous.get("summary")
-            seconds = now() - rec.get("began", now())
-            limit = r.get("limits", {}).get("build", LIMITS["build"])
-            if repeated or rounds >= 3 or seconds >= limit / 2:
-                r["red_rounds"] = 0
-                self.stuck("build", f"Still red after {rounds} attempt(s); last took {seconds:.0f}s. "
-                           f"Repeated error: {repeated}. Last summary:\n{res.get('summary', '')}")
-            else:
-                r.setdefault("feedback", []).append("Supervisor: continue to green; your last summary: "
-                                                    + res.get("summary", ""))
+            self.diagnose_build(rec, sid, res.get("summary"))
         elif st == "needs_input":
             self.stuck("build", "The builder stopped for a decision: " + (res.get("summary") or "(no summary)")
                        + "\nAnswer it from the task and the evidence when they settle it; ask Christian only when "
                        "it is his decision.")
         elif st == "plan_wrong":
             self.launch("plan", fresh=True, extra={"reason": res.get("summary", "")})
+
+    def diagnose_build(self, rec, sid, reason):
+        self.r["green"] = None
+        self.r["diagnosing"] = True
+        self.stuck("build", f"Round {rec['round']}: {reason}. "
+                   f"Result: {rec['out']}; log: {rec['log']}; session: {sid or 'unknown'}.")
 
     def done_plan(self, rec, code):
         res, why = self.result(rec)
@@ -1208,7 +1218,7 @@ class Run:
         if not r["procs"]:
             r["state"] = "paused"
             self.notify("report", f"cpipe verification blocked: {r['title']}"[:200],
-                        "Required verification did not run. Do not retry or reroute. " + hold["reason"])
+                        "Verification incomplete. Do not retry or reroute. " + hold["reason"])
 
     def step(self):
         r = self.r
@@ -1219,6 +1229,10 @@ class Run:
             return
         if hold := r.get("build_hold"):
             return self.held_build(hold)
+        if r.get("diagnosing"):
+            if "coordinate" not in r["procs"]:
+                self.hold_build("Diagnosis interrupted; no recovery verified.")
+            return
         # publishing only as the run's instruction says (--push, --draft-pr); never cpipe's own default
         if r.get("push") == "each" and (not self.running("build") or r.get("push_while_building", True)):
             self.push()

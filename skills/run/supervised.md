@@ -67,8 +67,8 @@ End the turn silently after verifying startup. The supervisor owns the final not
   A new CI failure sends the builder back and the local pipeline runs again; `skip ci` ends the CI stage. Report CI
   on its own line, never as a local gate.
 - **A stuck run is diagnosed before you hear about it.** When the fixed rules run out (a check that keeps
-  vanishing, no green after three rounds, head and base that cannot be compared, the review cap, repeated CI
-  failures, a blocked builder or planner), the supervisor starts a coordinator (`--coordinate <profile>`, default
+  vanishing, head and base that cannot be compared, the review cap, repeated CI
+  failures, a builder or planner requesting input), the supervisor starts a coordinator (`--coordinate <profile>`, default
   the plan profile). It reads the whole run, reproduces what it needs and decides: rerun a check (after fixing the
   check setup), give the builder the real cause, show failures are the base's, re-plan, or ask Christian one
   question. A question that reaches the chat already carries its diagnosis; after three coordinator decisions in a
@@ -85,6 +85,12 @@ End the turn silently after verifying startup. The supervisor owns the final not
   timeline). Do not re-run checks.
 - **Status:** `supervisor.py status <run dir>`; logs are in `<run dir>/logs/`.
 - A supervisor that is not alive is restarted by any `ctl` call, or `supervisor.py detach <run dir>`.
+
+On the first red, missing or inconsistent build result, the coordinator compares saved tool outcomes,
+worker observations, run state and previous corrections before another attempt. It must cite evidence
+and provide a new permitted correction to resume the builder automatically. It cannot waive checks or
+rerun the project during diagnosis. Real user choices and approvals go to their respective channels.
+Explicit restrictions, repeated identical corrections or insufficient evidence hold the build.
 
 A blocked build is missing evidence, not a failed test or a product decision. Preserve the paused run;
 do not resume, skip or retry the restricted check. Only explicitly disjoint static reviews can proceed
