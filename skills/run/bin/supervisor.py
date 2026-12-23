@@ -39,7 +39,7 @@ BRIEFS = BIN.parent / "briefs5"
 TICK = float(os.environ.get("CPIPE_TICK", "5"))
 ROOT = Path(os.environ.get("CPIPE_HOME") or Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes"))) / "cpipe")
 CACHE = Path(os.environ.get("CPIPE_CACHE", str(ROOT / "cache")))
-ROLES = {"build": ("green", "red", "needs_input", "plan_wrong"), "review": ("approve", "changes", "blocked"),
+ROLES = {"build": ("green", "red", "blocked", "needs_input", "plan_wrong"), "review": ("approve", "changes", "blocked"),
          "security": ("approve", "changes", "blocked"), "plan": ("plan", "blocked"),
          "coordinate": ("rerun", "builder", "base_failure", "replan", "ask")}
 GATES = ("quick", "review", "security", "full")  # local work; `ci` is the later, separate stage
@@ -470,6 +470,9 @@ class Run:
         session = None if fresh else self.r.setdefault("sessions", {}).get(role)
         brief = self.dir / "briefs" / f"{role}-{n}.md"
         prompt = query or self.brief(role, out, resumed=bool(session), extra=extra or {})
+        if self.r.get("build_hold"):
+            prompt += ("\nIndependent static review only. Do not execute project code or checks, modify files "
+                       "other than your result, or investigate the blocked action. Report any gaps.")
         if tracker:
             prompt += f"\nPrivate tracking: {tracker}. Never update the board, create cards or publish tracking metadata."
         atomic_write(brief, prompt + "\nLimit security checks to defensive inspection and isolated local tests "
@@ -537,6 +540,8 @@ class Run:
 
     def order(self, verb, arg):
         r = self.r
+        if r.get("build_hold") and verb not in ("pause", "stop"):
+            return "Verification blocked; preserve this run. Start a new run only after the restriction is resolved."
         if r.get("tracking_hold") and verb not in ("resume", "pause", "stop"):
             return "Check tracking ownership and resume first."
         if verb == "answer":
@@ -951,6 +956,12 @@ class Run:
             if rec.get("killed"):
                 self.save()
                 continue
+            if hold := r.get("build_hold"):
+                # Late checks and static reviews are evidence, not gate passes or new work.
+                result = self.result(rec)[0] if name in ROLES else None
+                hold.setdefault("evidence", {})[name] = {"exit": code, "result": result, "log": rec["log"]}
+                self.save()
+                continue
             if code is None and name in CHECKS:
                 # No exit line: the check never finished (host power-off, an outside kill). That is no result, not a
                 # failing one; step() runs it again. Only a check that keeps vanishing goes to Christian.
@@ -999,6 +1010,17 @@ class Run:
         previous = r.get("build_result") or {}
         r["build_result"] = {**res, "round": rec["round"]}
         st = res["status"]
+        # Older briefs only offered red for a required check that never ran.
+        summary = str(res.get("summary") or "Required verification could not run.")
+        legacy = st == "red" and re.search(
+            r"\bunverified\b[^.\n]{0,120}\brefus(?:al|ed)\b|\bscan budget (?:was )?exhausted\b", summary, re.I)
+        if st == "blocked" or legacy:
+            r["green"] = None
+            r["build_result"]["status"] = "blocked"
+            r["build_hold"] = {"head": res.get("head"), "reason": summary,
+                               "independent": res.get("independent_review") is True, "attempted": list(r.get("procs", {}))}
+            self.event("verification_blocked", head=res.get("head"), round=rec["round"])
+            return
         if st == "green":
             h = self.head()
             problems = []
@@ -1157,6 +1179,26 @@ class Run:
                     f"never weaken a test):\n{listing}")
             r["green"] = None
 
+    def held_build(self, hold):
+        """Collect disjoint evidence once; neither feedback nor approval releases the hold."""
+        r = self.r
+        h = hold["head"]
+        if (hold["independent"] and h and h != r["base_sha"] and h == self.head()
+                and not self.git("status", "--porcelain", "--untracked-files=no")):
+            r["security_needed"] = r.get("security_needed") or self.security_triggered(h, r["build_result"])
+            gates = self.gate_state(h)
+            for role in ("review", "security"):
+                if gates.get(role, True) or role in hold["attempted"] or role in r["procs"]:
+                    continue
+                hold["attempted"].append(role)
+                self.launch(role, fresh=True, extra={"range": f"{r['base_sha']}..{h}", "head": h,
+                                                     "prior": r.get(f"{role}_findings") or "None."})
+                r["procs"][role]["head"] = h
+        if not r["procs"]:
+            r["state"] = "paused"
+            self.notify("report", f"cpipe verification blocked: {r['title']}"[:200],
+                        "Required verification did not run. Do not retry or reroute. " + hold["reason"])
+
     def step(self):
         r = self.r
         if r.get("tracking_hold"):
@@ -1164,6 +1206,8 @@ class Run:
         self.reap()
         if r["state"] in ("paused", "closed"):
             return
+        if hold := r.get("build_hold"):
+            return self.held_build(hold)
         # publishing only as the run's instruction says (--push, --draft-pr); never cpipe's own default
         if r.get("push") == "each" and (not self.running("build") or r.get("push_while_building", True)):
             self.push()
@@ -1685,6 +1729,8 @@ def status(argv):
     run = Run(argv[0])
     r = run.r
     print(f"{r['title']}\nstate: {r['state']}{' — ' + r['question'] if r.get('question') else ''}")
+    if hold := r.get("build_hold"):
+        print("Verification blocked: " + hold["reason"])
     print(f"supervisor: {'alive' if supervisor_alive(run.dir) else 'NOT running'}")
     if n := r.get("notification"):
         print(f"notification: {n['kind']} {n['status']} (attempts {n['attempts']}/{1 + len(NOTIFY_BACKOFF)})")

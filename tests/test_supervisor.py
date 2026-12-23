@@ -945,6 +945,49 @@ def test_builder_time_budget_guides_recovery(tmp_path, monkeypatch, seconds, cod
     assert run.r['sessions']['build'] == 'warm-session'
 
 
+@pytest.mark.parametrize('status,summary,head,expected', [
+    ('blocked', 'lint could not run', 'tip', ['review', 'security']),
+    ('red', 'Lint remains unverified after its earlier refusal.', 'tip', ['review', 'security']),
+    ('blocked', 'lint could not run', 'old', []),
+])
+def test_build_hold_no_retry_or_publication(tmp_path, monkeypatch, status, summary, head, expected):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    run = sup.Run.__new__(sup.Run)
+    run.r = {'state': 'active', 'title': 'sample', 'base_sha': 'base', 'procs': {},
+             'green': 'old', 'push': 'each', 'feedback': ['queued']}
+    log, out = tmp_path / 'log', tmp_path / 'out'
+    log.write_text('')
+    out.write_text(json.dumps(dict(status=status, summary=summary, head=head, security=True,
+                                   independent_review=True)))
+    launched, reports = [], []
+    def launch(role, fresh, extra):
+        launched.append(role)
+        result = tmp_path / role
+        result.write_text(json.dumps({'status': 'approve'}))
+        run.r['procs'][role] = {'role': role, 'log': str(log), 'out': str(result)}
+    run.launch = launch
+    run.head = lambda: 'tip'
+    run.git = lambda *args: ''
+    run.checks = lambda: {'full': 'check'}
+    run.event = lambda *args, **kwargs: None
+    run.notify = lambda *args: reports.append(args)
+    monkeypatch.setattr(sup, 'alive', lambda rec: False)
+    run.save = lambda: None
+    run.done_build({'role': 'build', 'round': 1, 'log': str(log), 'out': str(out)}, 0)
+    assert run.r.get('build_hold') and not run.r['green']
+    for _ in range(3):
+        run.step()
+        run.r = json.loads(json.dumps(run.r))
+    assert set(run.r['build_hold'].get('evidence', {})) == set(expected)
+    assert not run.r.get('review_ok') and not run.r.get('security_ok')
+    for verb in ('resume', 'skip', 'push', 'note'):
+        assert 'blocked' in run.order(verb, 'quick')
+    assert launched == expected
+    assert len(reports) == 1 and reports[0][0] == 'report'
+    assert run.r['state'] == 'paused' and not run.gate_state('tip')['quick']
+
+
 def test_repeated_failure_gets_diagnosed_before_another_warm_retry(world):
     run = _start(world, {'repeat_red': 2, 'coordinate': [
         {'status': 'builder', 'diagnosis': 'wrong working directory', 'builder_note': 'use the worktree'}]})

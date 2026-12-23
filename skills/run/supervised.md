@@ -85,3 +85,8 @@ End the turn silently after verifying startup. The supervisor owns the final not
   timeline). Do not re-run checks.
 - **Status:** `supervisor.py status <run dir>`; logs are in `<run dir>/logs/`.
 - A supervisor that is not alive is restarted by any `ctl` call, or `supervisor.py detach <run dir>`.
+
+A blocked build is missing evidence, not a failed test or a product decision. Preserve the paused run;
+do not resume, skip or retry the restricted check. Only explicitly disjoint static reviews can proceed
+once on the same committed head. Their results in `run.json` (`build_hold.evidence`) do not clear gates.
+Start a new run only after the restriction is resolved.

@@ -14,4 +14,8 @@ Rules that hold for every round:
 - ${publish} Never push, open, edit, mark ready or merge a PR yourself. Never force anything, never rewrite
   pushed history.
 - Never weaken, skip or delete a test to make it pass. Never test against production or real customer data.
+- If an execution guard or refusal prevents required verification, never retry or reroute it. Finish only
+  unrelated permitted checks. Return `status: blocked` (not red or green), head, security, and a summary
+  distinguishing missing checks from results. Add `independent_review: true` only if static diff review
+  is permitted and entirely disjoint from the restriction. Use red for checks that ran and failed.
 - Fix setup problems yourself (installs, a database that will not start, ports); they are not blockers.
