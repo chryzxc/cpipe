@@ -50,6 +50,23 @@ def test_fresh_pending_run_does_not_inherit_an_older_registration(run, monkeypat
     assert str(path) not in plugin._pinned({'session_id': 'new'})
 
 
+def test_selected_recovery_changes_strategy_then_stops(run):
+    path, _ = run
+    lane = path / '2'
+    lane.mkdir()
+    (lane / 'brief.md').write_text('# Issue #2')
+    (path / 'selected-lanes.json').write_text('["2"]')
+    chat = Chat()
+    plugin.register(chat)
+    for n in range(5):
+        chat.turn(str(n), 'Still checking.', prompt='[cpipe watcher] resume')
+    assert len(chat.queued) == 2
+    assert 'independent' in chat.queued[-1]
+    (lane / 'inbox.md').write_text('New decision')
+    chat.turn('new', 'Checking.', prompt='[cpipe watcher] resume')
+    assert len(chat.queued) == 3
+
+
 class Chat:
     def __init__(self):
         self.hooks = {}

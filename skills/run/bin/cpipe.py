@@ -3762,14 +3762,43 @@ def delegation_note():
             "(`hermes delegation config`).")
 
 
+class ScopeError(ValueError):
+    pass
+
+
+def _selected(batch, titles):
+    path = batch / 'selected-lanes.json'
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError
+        names = json.loads(path.read_text())
+        if (isinstance(names, list) and names and
+                all(isinstance(n, str) and n.isdecimal() and batch / n in titles and
+                    not (batch / n).is_symlink() for n in names) and len(set(names)) == len(names)):
+            return set(names)
+    except (ValueError, OSError):
+        pass
+    raise ScopeError('invalid selected-lanes.json; reconcile the approved lane IDs before dispatch')
+
+
 def _batch_gate(batch):
     """gate() of a --parallel batch (parallel.md): lanes to start are FIX, running lanes WAIT, all reported PASS."""
-    out = lanes(batch, record=False).splitlines()
+    try:
+        out = lanes(batch, record=False).splitlines()
+    except ScopeError as error:
+        return f'ASK: {error}'
     act = [line for line in out if re.match(r"(START|RESUME) \d+$", line)]
     asks = [line[4:] for line in out if line.startswith("ASK lane ")]
     if act:  # Put work before long questions so the watcher's bounded notice keeps it visible.
         blockers = " · ASK: " + " | ".join(asks) if asks else ""
         return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)" + blockers
+    if asks and any(line.startswith('SCOPE ') for line in out) and any(
+            re.match(r'^\d+ .* · (running|starting)\b', line) for line in out):
+        return 'WAIT: lanes active; preserve blockers: ' + ' | '.join(asks)
     if asks:
         return "ASK: " + " | ".join(asks) + " (parallel.md, Stalled)"
     if out[-1] == "DONE":
@@ -4056,10 +4085,12 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
                          r"(\d+)\b", titles[lane], re.I):
             issues.setdefault(m[1], lane.name)
             labels[lane] = m[1]
+    selected = _selected(batch, titles)
     requested_report = ""
     registrations, recovered = {}, {}
     active, completed = [], []
     for lane, issue in titles.items():
+        parked = selected is not None and lane.name not in selected
         label = labels.get(lane, issue.split(" ", 1)[0])
         sid = registrations[lane] = _read(lane / "session")
         started = float(_read(lane / "started") or 0) or None
@@ -4096,7 +4127,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
                     candidate = _ended_continuation(lane, started)
                 if candidate:
                     sid, s = candidate["id"], candidate
-            if sid and record and dispatch is None and sid != registrations[lane]:
+            if not parked and sid and record and dispatch is None and sid != registrations[lane]:
                 if lane.is_symlink():
                     raise OSError(f"cannot register through a lane symlink: {lane}")
                 recovered[lane / "session"] = sid + "\n"
@@ -4106,6 +4137,13 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
             previous_sessions[lane.name] = (sid, s["ended"] if s else None)
         ended = s["ended"] if s else None
         waits = [n for n in re.findall(r"\d+", _read(lane / "waits-on") or "") if n in issues and issues[n] != lane.name]
+        if parked:
+            # Existing owners and reservations still consume capacity and exclude writes.
+            if unknown_owner or (s and (s['chat'] or s['running'])) or (
+                    not s and started is not None and now - started < STARTING):
+                running += 1
+                active.append(lane.name)
+            continue
         if text := _lane_report(lane, sid):
             completed.append(lane)
             state = "reported · " + text.splitlines()[0]
@@ -4146,9 +4184,16 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
             state = "running" if compact and lane.name != report_of else (
                 f"running · {_now_step(lane)} · {elapsed} min" + _lane_rounds(lane))
             running += 1
+        elif selected is not None and ((batch / 'hold.json').exists() or
+                ((target := _read(lane / 'run')) and (Path(target) / 'hold.json').exists())):
+            state = 'held · preserve the recorded hold'
+            stalled.append(f'lane {lane.name} (#{label}): held; no dispatch')
         elif waits and any(not _lane_report(batch / issues[n], _read(batch / issues[n] / "session")) for n in waits):
             state = "waiting on " + ", ".join(f"#{n} (lane {issues[n]})" for n in waits)  # parallel.md, Depends on
             needed.update(issues[n] for n in waits)
+            if selected is not None and any(issues[n] not in selected and not _lane_report(
+                    batch / issues[n], _read(batch / issues[n] / 'session')) for n in waits):
+                stalled.append(f'lane {lane.name} (#{label}): prerequisite outside selection; {state}')
         elif started is None:
             state = "queued"
             queued.append(lane.name)
@@ -4198,6 +4243,8 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
 
     if compact:
         rows.insert(0, " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    if selected is not None:
+        rows.insert(0, 'SCOPE ' + ' '.join(sorted(selected)) + f' · parked={len(titles) - len(selected)}')
     # Prerequisites first; never charge a retry or reserve a slot for deferred work.
     todo.extend(f"START {name}" for name in queued)
     def priority(action):
@@ -4255,7 +4302,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
         _record_markers(recovered | changes, registrations, selective=dispatch is not None)
     note = delegation_note() if any(" after " not in t for t in todo) else ""
     if not todo:
-        todo = ["DONE"] if counts.get("reported", 0) == len(titles) else ["WAIT"]
+        todo = ["DONE"] if counts.get("reported", 0) == len(selected or titles) else ["WAIT"]
     # Each lane that needs the user is asked now, in this reply, not when the other lanes finish (parallel.md).
     asks = render_context(stalled, workers) if render_context else [f"ASK {q}" for q in stalled]
     out = ([note] if note else []) + rows + asks + todo

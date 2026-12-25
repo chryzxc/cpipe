@@ -984,7 +984,13 @@ def _progress(run, verdict, seen):
         if lanes:
             facts = _facts()
             reported = sorted(lane.name for lane in lanes if facts._lane_report(lane, facts._read(lane / "session")))
-        gate = json.dumps([gate, actions, reported])
+        if run and (run / 'selected-lanes.json').is_file():
+            selected = facts._selected(run, lanes)
+            evidence = [(lane.name, facts._read(lane / 'inbox.md'), facts._recovery_key(lane, ''))
+                        for lane in lanes if lane.name in selected]
+            gate = json.dumps([gate, sorted(evidence), sorted(selected.intersection(reported))])
+        else:
+            gate = json.dumps([gate, actions, reported])
     elif verdict.startswith("FIX:"):
         reasons = {" ".join(reason.split()) for reason in verdict[4:].split(" | ")}
         gate = json.dumps([gate, sorted(reasons)])
@@ -1153,6 +1159,10 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
         n, stamp = _progress(run, verdict, seen)
         automatic = _text(user_message).lstrip().startswith(("[cpipe watcher]", THEIR_WORD.partition("{said}")[0]))
+        scoped_dispatch = (run and (run / 'selected-lanes.json').is_file() and
+                           verdict.startswith(('FIX: START ', 'FIX: RESUME ')))
+        if scoped_dispatch and n > 2:
+            return 'No new evidence for selected lanes; automatic retries paused. ' + _short(verdict, 400)
         if ask == "ask" and n > 1 and automatic:
             # One automatic attempt per unchanged decision. Never infer an answer.
             return f"No decision recorded. Still open: {_short(verdict, 500)}"
@@ -1164,6 +1174,10 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT and ask != "ask" else (STALE_WAIT if ids else ASKS[ask])
         if refill := _refill(run, verdict):
             hint = (f"Attempt {n}: previous recovery did not change the dispatch list. " if n >= STUCK_AT else "") + refill
+        if scoped_dispatch and n == 2:
+            hint = ("No new evidence. Do not repeat the last attempt. Separate hard holds, refusals and "
+                    "missing approvals from independent work. Choose a different permitted acceptance item "
+                    "or record the exact dependency and stop. Never substitute parked lanes. " + hint)
         accepted = _queue(ctx, session_id, _their_word(run, user_message) + _refusal_rejected(run) +
                           WATCH.format(verdict=_short(verdict, 1500), ask=hint))
         if not accepted:

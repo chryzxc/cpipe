@@ -24,6 +24,46 @@ def batch(tmp_path, monkeypatch):
     return root
 
 
+def test_scope_is_not_a_slot_limit(batch, monkeypatch):
+    (batch / 'selected-lanes.json').write_text('["2"]')
+    assert scheduler.gate(batch).startswith('FIX: START 2 (')
+    with pytest.raises(ValueError, match='not eligible'):
+        scheduler.lanes(batch, dispatch=['1'])
+    assert not list(batch.glob('*/started'))
+    monkeypatch.setattr(scheduler, '_lane_report', lambda lane, sid: 'done' if lane.name == '2' else '')
+    assert scheduler.gate(batch) == 'PASS'
+    assert scheduler.lanes(batch, compact=True).endswith('DONE')
+    assert not (batch / '1/started').exists()
+
+
+@pytest.mark.parametrize('raw', ['[]', '["1","1"]', '["3"]', '[1]', '{', 'null'])
+def test_invalid_scope_fails_closed(batch, raw):
+    (batch / 'selected-lanes.json').write_text(raw)
+    assert scheduler.gate(batch).startswith('ASK:')
+    with pytest.raises(ValueError):
+        scheduler.lanes(batch)
+    assert not list(batch.glob('*/started'))
+
+
+def test_scoped_dependency_does_not_refill(batch):
+    (batch / 'selected-lanes.json').write_text('["2"]')
+    (batch / '2/waits-on').write_text('1')
+    assert scheduler.gate(batch).startswith('ASK:')
+    assert 'START' not in scheduler.lanes(batch, compact=True, record=False)
+
+
+def test_selection_preserves_hold_and_parked_capacity(batch):
+    (batch / 'selected-lanes.json').write_text('["2"]')
+    (batch / '1/started').write_text(str(time.time()))
+    assert 'START' not in scheduler.lanes(batch, at_once=1, record=False)
+    (batch / '2/run').write_text(str(batch / 'target'))
+    (batch / 'target').mkdir()
+    (batch / 'target/hold.json').write_text('{}')
+    assert scheduler.gate(batch).startswith('ASK:')
+    with pytest.raises(ValueError, match='not eligible'):
+        scheduler.lanes(batch, dispatch=['2'])
+
+
 def test_dependency_cycle_is_not_completion(batch):
     (batch / "1/waits-on").write_text("2")
     (batch / "2/waits-on").write_text("1")
