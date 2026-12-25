@@ -1,5 +1,15 @@
 # cpipe: deliveries in parallel (`--parallel`)
 
+For a fixed subset or total PR cap, reconcile existing PRs (including drafts), lane briefs, owners and
+explicit user instructions before dispatch. Persist the exact chosen lane IDs as a nonempty JSON array of
+unique strings in `<batch>/selected-lanes.json` (example `["4", "5"]`), using atomic replacement while
+holding the batch directory lock. Keep the selection across wakes and completions. Do not rotate in another
+lane, expand or remove this selection without authority. It limits scheduler admission, not GitHub itself;
+check the remaining PR allowance before every publication. Parked owners keep their capacity and write
+reservations. DONE applies only to the selection. A missing parked prerequisite needs reconciliation, not
+an automatic substitution. On an unchanged recovery, try a different permitted item with fresh evidence;
+never repeat a refusal, release a hold or treat skipped verification as passed.
+
 Coordinate one owner per identical baseline within the batch (`facts.md`, `--baseline-key`). Peers verify their own heads while waiting. Scope checks by impact (`steps/verify.md`), not by lane count or route.
 
 When the task message starts with `--parallel`, or the user asks for issues in parallel in their own words, each
