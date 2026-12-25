@@ -628,8 +628,16 @@ class Run:
                 outcome = f"failed: {exc}"
             self.event("order", verb=order.get("verb"), arg=order.get("arg"), outcome=outcome)
             atomic_write(done / f.name, json.dumps({**order, "outcome": outcome, "t": now()}))
-            f.unlink()
-            self.save()
+            # Until the inbox entry disappears, ship checks see a pending order.
+            # Cover the remaining gap through publication of the new state without
+            # conflating a guard reader with supervisor ownership.
+            lock = os.open(inbox, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                f.unlink()
+                self.save()
+            finally:
+                os.close(lock)
 
     def order(self, verb, arg):
         r = self.r

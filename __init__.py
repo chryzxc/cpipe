@@ -4,6 +4,7 @@
 import json
 import logging
 import os
+import shlex
 import re
 import sys
 import sqlite3
@@ -315,7 +316,7 @@ def _forked(config):
         return False
 
 
-def _lineage(session_id, hops=50):
+def _lineage(session_id, hops=50, *, strict=False):
     """This session and the ones it was compacted from: a compaction continues the chat under a new id. A
     sub-agent's chain ends at its own first session (a --parallel lane registers its own run)."""
     ids, sid = [], session_id
@@ -326,11 +327,16 @@ def _lineage(session_id, hops=50):
                 ids.append(sid)
                 row = db.execute("SELECT parent_session_id, model_config FROM sessions WHERE id = ?",
                                  (sid,)).fetchone()
+                if strict and not row:
+                    return []
                 sid = row[0] if row and not _forked(row[1]) else None
         finally:
             db.close()
     except sqlite3.Error:
-        pass
+        if strict:
+            return []
+    if strict and sid:  # truncated or cyclic ancestry
+        return []
     return ids or ([session_id] if session_id else [])
 
 
@@ -632,10 +638,31 @@ def _v5_unreviewed(run_dir):
     return (reviewed, files) if files else None
 
 
+def _supervised_closed(directory, state):
+    """Don't release while a supervisor is consuming an order or saving its result."""
+    try:
+        import fcntl
+        # Never take supervisor.lock: ctl treats even a reader as a live worker.
+        lock = os.open(directory / 'ctl', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if state != json.loads((directory / 'run.json').read_text()):
+                return False
+            closed = state.get('times', {}).get('closed')
+            return (state.get('state') == 'closed' and type(closed) in (float, int) and closed > 0
+                    and not any(state.get(k) for k in ('question', 'build_hold', 'tracking_hold'))
+                    and not any(p.suffix == '.json' for p in (directory / 'ctl').iterdir()))
+        finally:
+            os.close(lock)
+    except (ImportError, OSError, ValueError, AttributeError):
+        return False
+
+
 def _ship_runs(session_id, args):
-    """(kind, run dir) of each cpipe run the command could ship: this chat's registered run, the run that owns the
-    command's worktree (also after it reported), and this chat's supervised runs (closed ones too)."""
+    """Keep the owning chat guarded after completion. Release only proven unrelated, closed runs."""
     found, trees = [], set()
+    ids = set(filter(None, _lineage(str(session_id or ""), strict=True)))
+    registered = ids or set(_lineage(str(session_id or "")))
     if (run := _run_dir({"session_id": session_id})) and run.is_dir():
         found.append(("classic", run))
     for d in _ship_dirs(args):
@@ -644,15 +671,22 @@ def _ship_runs(session_id, args):
         if top:
             trees.add(str(Path(top).resolve()))
         if gitdir and (Path(gitdir) / "cpipe" / "spec.md").is_file():
-            found.append(("classic", Path(gitdir) / "cpipe"))
-    ids = set(_lineage(str(session_id or "")))
+            classic = Path(gitdir) / "cpipe"
+            if not _facts().ship_released(classic, ids):
+                found.append(("classic", classic))
     for f in (_root() / "cpipe" / "runs5").glob("*.json"):
         try:
             reg = json.loads(f.read_text())
-            wt = json.loads((Path(reg["run_dir"]) / "run.json").read_text()).get("worktree")
-        except (OSError, ValueError, KeyError):
+            directory = Path(reg["run_dir"])
+            state = json.loads((directory / "run.json").read_text())
+            wt = state.get("worktree")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-        if reg.get("session_id") in ids or (wt and str(Path(wt).resolve()) in trees):
+        owner = reg.get("session_id")
+        if (ids and isinstance(owner, str) and owner.strip() and owner not in ids
+                and _supervised_closed(directory, state)):
+            continue
+        if (isinstance(owner, str) and owner in registered) or (wt and str(Path(wt).resolve()) in trees):
             found.append(("supervised", Path(reg["run_dir"])))
     return list(dict.fromkeys(found))
 
@@ -676,6 +710,9 @@ def _ship_guard(tool_name="", args=None, session_id="", **_):
         if kind == "classic":
             route = (f"launch a delta review of exactly `{left[0][:9]}..HEAD` with step.sh on the run {run} (past the "
                      f"review cap too)")
+            command = shlex.join(['python3', str(SKILL.parent / 'bin/cpipe.py'), 'retire', str(run)])
+            route += (f". For an inactive legacy run only, the user can retire it in a separate terminal: "
+                      f"`{command}` (confirm the full run path; preserves evidence)")
         else:
             sup = Path(__file__).resolve().parent / "skills" / "run" / "bin" / "supervisor.py"
             route = (f"send the change back through its supervised run, which reviews it: `python3 {sup} ctl {run} "

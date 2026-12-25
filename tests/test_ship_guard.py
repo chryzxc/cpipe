@@ -22,13 +22,16 @@ def _git(cwd, *a, **env):
                           env={**__import__('os').environ, **env}).stdout.strip()
 
 
+_actual_lineage = plugin._lineage
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """A repo with a cpipe worktree whose run dir sits in .git/worktrees/<name>/cpipe, as on Linux."""
     monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'home'))
     monkeypatch.delenv('CPIPE_STEP', raising=False)
     monkeypatch.delenv('CPIPE_RUN', raising=False)
-    monkeypatch.setattr(plugin, '_lineage', lambda sid: [sid])
+    monkeypatch.setattr(plugin, '_lineage', lambda sid, **kw: [sid])
     plugin._SAID.clear()
     repo, wt = tmp_path / 'repo', tmp_path / 'wt'
     repo.mkdir()
@@ -179,7 +182,7 @@ def test_unrelated_old_run_still_governs_worktree(world):
     _commit(wt, 'app.js', 'three')
     (run / 'inherit.json').write_text(json.dumps({'session_id': 'old-chat'}))
     out = _ship('gh pr ready 7', wt, sid='unrelated')
-    assert out['action'] == 'block' and str(run) in out['message']
+    assert out['action'] == 'block' and str(run) in out['message'] and 'retire' in out['message']
 
 
 def test_explicit_repo_from_outside_without_registration(world, tmp_path):
@@ -190,3 +193,146 @@ def test_explicit_repo_from_outside_without_registration(world, tmp_path):
     cmd = 'gh pr merge 7 --repo example/sample'
     assert _ship(cmd, wt)['action'] == 'block'
     assert _ship(cmd, tmp_path, sid='other') is None
+
+
+def test_classic_lifecycle(world, monkeypatch):
+    wt, run = world
+    facts = plugin._facts()
+    _review(run, _commit(wt, 'app.js', 'two'))
+    (run / 'chats').write_text('owner\n')
+    (run / 'report.md').write_text('✅ Done · checked\n')
+    receipt = run / 'closed-report.json'
+    receipt.write_text(json.dumps({'policy': facts._policy_id(), 'stamp': facts._delivery_stamp(run)}))
+    _commit(wt, 'app.js', 'three')
+    monkeypatch.setattr(plugin, '_lineage', lambda sid, **kw: [sid, 'owner'] if sid == 'child' else [sid])
+    cmd = 'gh pr ready 7'
+    for sid in ('owner', 'child', ''):
+        assert _ship(cmd, wt, sid=sid)['action'] == 'block'
+    assert _ship(cmd, wt, sid='other') is None
+    with monkeypatch.context() as m:
+        m.setattr(plugin, '_lineage', _actual_lineage)
+        assert _ship(cmd, wt, sid='missing')['action'] == 'block'
+    active = plugin._root() / 'cpipe' / 'active'
+    active.mkdir(parents=True)
+    record = active / 'resume.json'
+    record.write_text(json.dumps({'run_dir': str(run)}))
+    assert _ship(cmd, wt, sid='other')['action'] == 'block'
+    record.unlink()
+    (run / 'hold.json').write_text('{}')
+    assert _ship(cmd, wt, sid='other')['action'] == 'block'
+    (run / 'hold.json').unlink()
+    (run / 'spec.md').write_text('changed')
+    assert _ship(cmd, wt, sid='other')['action'] == 'block'
+    receipt.write_text('{')
+    assert _ship(cmd, wt, sid='other')['action'] == 'block'
+
+
+def test_supervised_lifecycle(world, tmp_path):
+    wt, _ = world
+    reviewed = _commit(wt, 'app.js', 'two')
+    _commit(wt, 'app.js', 'three')
+    d = tmp_path / 'supervised'
+    (d / 'ctl').mkdir(parents=True)
+    (d / 'supervisor.lock').touch()
+    reg = plugin._root() / 'cpipe' / 'runs5'
+    reg.mkdir(parents=True)
+    (reg / 'r.json').write_text(json.dumps({'run_dir': str(d), 'session_id': 'owner'}))
+    data = {'worktree': str(wt), 'last_reviewed': reviewed, 'state': 'closed', 'times': {'closed': time.time()}}
+    (d / 'run.json').write_text(json.dumps(data))
+    cmd = 'gh pr merge 7'
+    assert _ship(cmd, wt, sid='owner')['action'] == 'block'
+    assert _ship(cmd, wt, sid='other') is None
+    import fcntl
+    import os
+    lock = os.open(d / 'ctl', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert _ship(cmd, wt, sid='other')['action'] == 'block'
+    finally:
+        os.close(lock)
+    for hold in ('build_hold', 'tracking_hold'):
+        (d / 'run.json').write_text(json.dumps({**data, hold: {'reason': 'held'}}))
+        assert _ship(cmd, wt, sid='other')['action'] == 'block'
+    (d / 'run.json').write_text(json.dumps(data))
+    (d / 'ctl' / 'note.json').write_text('{}')
+    assert _ship(cmd, wt, sid='other')['action'] == 'block'
+    (d / 'ctl' / 'note.json').unlink()
+    for state in ('paused', 'build', 'unknown'):
+        (d / 'run.json').write_text(json.dumps(dict(data, state=state)))
+        assert _ship(cmd, wt, sid='other')['action'] == 'block'
+
+
+def test_retirement(world, monkeypatch):
+    wt, run = world
+    facts = plugin._facts()
+    _review(run, _commit(wt, 'app.js', 'two'))
+    _commit(wt, 'app.js', 'three')
+    before = {p: p.read_bytes() for p in run.rglob('*') if p.is_file()}
+    args = ['cpipe.py', 'retire', str(run)]
+    monkeypatch.delenv('HERMES_SESSION_ID', raising=False)
+    monkeypatch.setattr(facts.sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', lambda prompt: 'wrong')
+    with pytest.raises(SystemExit, match='cancelled'):
+        facts.main(args)
+    monkeypatch.setattr('builtins.input', lambda prompt: str(run))
+    (run / 'hold.json').write_text('{}')
+    with pytest.raises(SystemExit, match='held'):
+        facts.main(args)
+    (run / 'hold.json').unlink()
+    active = plugin._root() / 'cpipe' / 'active'
+    active.mkdir(parents=True)
+    record = active / 'chat.json'
+    record.write_text(json.dumps({'run_dir': str(run)}))
+    with pytest.raises(SystemExit, match='active'):
+        facts.main(args)
+    record.unlink()
+    monkeypatch.setenv('HERMES_SESSION_ID', 'worker')
+    with pytest.raises(SystemExit, match='terminal'):
+        facts.main(args)
+    monkeypatch.delenv('HERMES_SESSION_ID')
+    facts.main(args)
+    assert before == {p: p.read_bytes() for p in run.rglob('*') if p.is_file()}
+    assert _ship('gh pr ready 7', wt) is None
+    (run / 'now.md').write_text('new work')
+    assert _ship('gh pr ready 7', wt)['action'] == 'block'
+
+
+def test_retirement_cannot_return_after_resume(world, monkeypatch):
+    wt, run = world
+    facts = plugin._facts()
+    _review(run, _commit(wt, 'app.js', 'two'))
+    _commit(wt, 'app.js', 'three')
+    (run / 'now.md').write_text('open')
+    (run / 'chats').write_text('chat\n')
+    for key in ('HERMES_SESSION_ID', 'CPIPE_RUN', 'CPIPE_STEP'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(facts.sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr('builtins.input', lambda prompt: str(run))
+    facts.retire(run)
+    assert _ship('gh pr ready 7', wt) is None
+    facts.active(run, session_id='chat')
+    facts.active(run, done=True, session_id='chat')
+    assert _ship('gh pr ready 7', wt)['action'] == 'block'
+
+
+def test_closure_check_does_not_impersonate_supervisor(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location('ship_supervisor', ROOT / 'skills/run/bin/supervisor.py')
+    assert spec and spec.loader
+    supervisor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    (tmp_path / 'ctl').mkdir()
+    (tmp_path / 'supervisor.lock').touch()
+    state = {'state': 'closed', 'times': {'closed': time.time()}}
+    (tmp_path / 'run.json').write_text(json.dumps(state))
+    starts = []
+    monkeypatch.setattr(supervisor, 'detach', lambda d: starts.append(d) or 'started')
+    read = Path.read_text
+
+    def submit(path, *args, **kw):
+        monkeypatch.setattr(Path, 'read_text', read)
+        supervisor.ctl([str(tmp_path), 'note', 'follow up'])
+        return read(path, *args, **kw)
+
+    monkeypatch.setattr(Path, 'read_text', submit)
+    assert not plugin._supervised_closed(tmp_path, state)
+    assert starts == [tmp_path]

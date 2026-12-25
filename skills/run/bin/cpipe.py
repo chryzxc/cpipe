@@ -18,6 +18,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py ci <run dir> <pull request> [--wait [--every <seconds>]]
   python3 cpipe.py report <run dir> [--draft] [--check]
   python3 cpipe.py active <run dir> [--inherit | --done | --hold|--resume "<the user's words>"]
+  python3 cpipe.py retire <classic run dir>
   python3 cpipe.py chat [<profile>]
   python3 cpipe.py inherit <run dir> <profile> <session id | new>
   python3 cpipe.py brief <run dir> <worktree> <role> <round> [--resume] [--bare]
@@ -1945,6 +1946,11 @@ def active(run_dir, done=False, *, session_id=None, hold=None, resume=None, inhe
         _write_atomic(pin, json.dumps(_model_binding(home, sid)).encode())
     if pin.exists():
         record["inherit"] = sid
+    # A fresh registration invalidates both kinds of prior close, even for a
+    # returning owner whose chats file and evidence otherwise stay unchanged.
+    directory = Path(run)
+    if _retirement_path(directory).exists() or (directory / 'closed-report.json').exists():
+        _write_json_atomic(directory / 'reactivated.json', {'session': sid, 'at': time.time_ns()})
     path.write_text(json.dumps(record) + "\n")
     # Every chat that ran it, kept after --done: a run continued in a new chat checks the user's words of all of them.
     chats = Path(run_dir) / "chats"
@@ -3404,12 +3410,85 @@ def _policy_id():
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
+def _inactive_run(run):
+    if (run / 'hold.json').exists() or run.is_symlink():
+        return False
+    for path in (hermes_root() / 'cpipe' / 'active').glob('*.json'):
+        record = _load(path)
+        if not isinstance(record, dict) or (record.get('run_dir') and Path(record['run_dir']).resolve() == run.resolve()):
+            return False
+    return True
+
+
+def _retirement_path(run):
+    key = hashlib.sha256(os.fsencode(run.resolve())).hexdigest()
+    return hermes_root() / 'cpipe' / 'retired' / (key + '.json')
+
+
+def _retirement_stamp(run):
+    spec = (run / 'spec.md').stat()
+    digest = _run_digest(run)
+    if not digest:
+        return None
+    return {'run': str(run.resolve()), 'spec': [spec.st_dev, spec.st_ino, spec.st_ctime_ns], 'digest': digest}
+
+
+def retire(run):
+    """Release this exact classic snapshot without moving the run or changing dispatch evidence."""
+    if not sys.stdin.isatty() or any(os.environ.get(k) for k in ('HERMES_SESSION_ID', 'CPIPE_STEP', 'CPIPE_RUN')):
+        raise SystemExit('retire requires the user in an interactive terminal outside the agent')
+    if run.is_symlink() or run.name != 'cpipe' or not (run / 'spec.md').is_file():
+        raise SystemExit('expected the classic cpipe directory containing spec.md')
+    run = run.resolve()
+    if not _inactive_run(run):
+        raise SystemExit('active or held run: finish or resolve its registration before retirement')
+    stamp = _retirement_stamp(run)
+    if not stamp:
+        raise SystemExit('cannot verify run evidence')
+    if input(f'Release the ship guard for {run} without deleting evidence? Type the full run path: ') != str(run):
+        raise SystemExit('retirement cancelled')
+    if not _inactive_run(run) or stamp != _retirement_stamp(run):
+        raise SystemExit('run changed during confirmation; retirement cancelled')
+    receipt = _retirement_path(run)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    _write_json_atomic(receipt, {'stamp': stamp, 'at': time.time()})
+    return f'Retired {run}; evidence preserved, receipt: {receipt}'
+
+
+def ship_released(run, ids):
+    """Only a verified close releases a different chat. Never infer completion from age."""
+    try:
+        if not _inactive_run(run):
+            return False
+        retired = _load(_retirement_path(run))
+        if isinstance(retired, dict) and retired.get('stamp') and retired['stamp'] == _retirement_stamp(run):
+            return True
+        owners = set((run / 'chats').read_text().split())
+        if not ids or not owners or ids & owners:
+            return False
+        saved = _load(run / 'closed-report.json')
+        if not isinstance(saved, dict) or not re.fullmatch('[a-f0-9]{64}', saved.get('policy', '')):
+            return False
+        stamp = saved['stamp']
+        return bool(re.fullmatch('[a-f0-9]{40,64}', stamp['head']) and stamp['digest']
+                    and (run / 'report.md').read_text().startswith('✅ Done')
+                    and stamp['digest'] == _run_digest(run))
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        return False
+
+
 def _delivery_stamp(run):
     """Receipt for dispatch only. Bind the final report, checklist and evidence to the commit."""
     tree = _run_worktree(run)
     head = tree and _git_out(tree, 'rev-parse', 'HEAD')
     if not head or subprocess.run(['git', '-C', str(tree), 'diff', '--quiet', 'HEAD', '--']).returncode:
         return None
+    digest = _run_digest(run)
+    return {'head': head, 'digest': digest} if digest else None
+
+
+def _run_digest(run):
+    # Bind the run's evidence independently of later commits in its worktree.
     digest = hashlib.sha256()
     for path in sorted(run.rglob('*')):
         if path.is_symlink():
@@ -3422,7 +3501,7 @@ def _delivery_stamp(run):
             for block in iter(lambda: stream.read(65536), b''):
                 content.update(block)
             digest.update(content.digest())
-    return {'head': head, 'digest': digest.hexdigest()}
+    return digest.hexdigest()
 
 
 def _closed_delivery(lane, run, text):
@@ -4319,6 +4398,7 @@ ARGS = {
     "hosted": (2, 2, {}, "hosted <run dir> <pr>"),
     "ci": (2, 2, {"--wait": False, "--every": True}, "ci <run dir> <pull request> [--wait [--every <seconds>]]"),
     "report": (1, 1, {"--draft": False, "--check": False}, "report <run dir> [--draft] [--check]"),
+    "retire": (1, 1, {}, "retire <classic run dir>"),
     "active": (1, 1, {"--inherit": False, "--done": False, "--hold": True, "--resume": True},
                "active <run dir> [--inherit | --done | --hold \"<the user's words>\" | --resume \"<the user's words>\"]"),
     "chat": (0, 1, {}, "chat [<profile>]"),
@@ -4342,7 +4422,7 @@ ARGS = {
               "lanes <batch dir> [--at-once <n>] [--report <lane>] [--read-only | --dispatch <lane> ...] [--compact]"),
 }
 # Commands whose first argument is a run or batch directory that must already exist.
-NEEDS_DIR = {"verify-tree", "parity", "supersede", "compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
+NEEDS_DIR = {"retire", "verify-tree", "parity", "supersede", "compare", "track", "gate", "pr-proof", "hosted", "ci", "report", "brief", "rounds", "cap", "session", "context",
              "route", "note", "plan-check", "cost", "lanes"}
 
 
@@ -4503,6 +4583,8 @@ def main(argv):
         raise SystemExit(code)
     elif cmd == "report":
         print(check_report(args[0], draft="--draft" in args) if "--check" in args else report(args[0], draft="--draft" in args))
+    elif cmd == "retire":
+        print(retire(Path(args[0])))
     elif cmd == "active":
         word = lambda flag: args[args.index(flag) + 1] if flag in args else None
         print(active(args[0], "--done" in args, hold=word("--hold"), resume=word("--resume"),

@@ -347,8 +347,20 @@ scope: whatever the goal needs inside the worktree is authorized, and a limit yo
 | A role's profile | Its time budget, then the chat does the step; a card not picked up in 10 minutes counts as failed |
 
 The ready/merge check discovers runs from the command's working directory, explicit
-worktree paths (`cd`, `git -C`), and the session. A worktree's run can still govern a
-later chat. `--repo` alone does not locate a worktree: from another directory with
+worktree paths (`cd`, `git -C`), and the session. Active, held and uncertain runs still
+govern later chats. A verified final classic report (unchanged evidence and known
+owners) or a supervised close with a recorded close time and no queued orders
+releases unrelated chats only. The owning chat and its continuations still need a
+delta review. Neither elapsed time nor `active --done` proves completion.
+
+For an inactive legacy **classic** run, the user can run `python3 skills/run/bin/cpipe.py
+retire <absolute-run-directory>` from this checkout in a separate interactive terminal.
+Confirm by typing the full path. This explicitly releases the guard for that snapshot,
+including the former owner. It refuses registered or held runs, moves no files and
+keeps the receipt under the shared Hermes root in `cpipe/retired/`. Registration or
+changed run evidence restores enforcement. Never confirm retirement for the user.
+
+`--repo` alone does not locate a worktree: from another directory with
 no matching session registration the hook can miss the PR. Use the PR worktree for
 shipping. The hook is not a substitute for repository branch protection.
 
