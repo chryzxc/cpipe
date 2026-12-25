@@ -171,3 +171,22 @@ def test_a_supervised_run_with_unreviewed_commits_points_back_to_the_run(world, 
     (reg / 'a.json').write_text(json.dumps({'run_dir': str(run5), 'session_id': 'chat'}))
     out = plugin._ship_guard(tool_name='terminal', session_id='chat', args={'command': 'gh pr ready 7'})
     assert out and 'ctl' in out['message'] and 'note' in out['message'] and 'reopens' in out['message']
+
+
+def test_unrelated_old_run_still_governs_worktree(world):
+    wt, run = world
+    _review(run, _commit(wt, 'app.js', 'two'))
+    _commit(wt, 'app.js', 'three')
+    (run / 'inherit.json').write_text(json.dumps({'session_id': 'old-chat'}))
+    out = _ship('gh pr ready 7', wt, sid='unrelated')
+    assert out['action'] == 'block' and str(run) in out['message']
+
+
+def test_explicit_repo_from_outside_without_registration(world, tmp_path):
+    wt, run = world
+    _git(wt, 'remote', 'add', 'origin', 'https://github.com/example/sample.git')
+    _review(run, _commit(wt, 'app.js', 'two'))
+    _commit(wt, 'app.js', 'three')
+    cmd = 'gh pr merge 7 --repo example/sample'
+    assert _ship(cmd, wt)['action'] == 'block'
+    assert _ship(cmd, tmp_path, sid='other') is None

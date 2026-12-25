@@ -96,3 +96,29 @@ def test_reconcile_chained_findings_before_fourth_pass(launch):
     assert not start(4, brief='Changed approach: isolate shared policy | both callers passed').returncode
     query = (run / 'logs/query-review-4.md').read_text()
     assert 'Finding IDs:' in query and 'failure 3' not in query
+
+
+@pytest.mark.parametrize('answer, expected', [
+    ('API and browser behavior remain not verified: the provider refused Mongo replica initialization and dev-server launch; neither was retried.', 'done'),
+    ('Finding: quoted evidence\nProvider refusal\nNo other findings.', 'done'),
+    ('Provider refused approval-required command: approval guard blocked launch', 'done'),
+    ('Provider refused Mongo replica initialization and dev-server launch', 'done'),
+    ('Evidence: "Request refused by provider"', 'done'),
+    ('↻ Resumed session fixture (3 user messages, 134 total)\n\nProvider refusal', 'refused'),
+    ('Provider refused to perform this review due to policy', 'refused'),
+    ('Provider refusal: approval required by host guard', 'done'),
+    ('Provider refusal', 'refused'),
+    ('Provider refused the request: policy restriction', 'refused'),
+    ('Provider refusal: policy restriction\nEvidence: approval required', 'refused'),
+    ('Model provider declined the review', 'refused'),
+])
+def test_review_disposition_not_evidence_prose(launch, answer, expected):
+    tree, run, start = launch
+    assert start(1, answer).returncode == 0
+    assert list(facts._review_receipts(run, tree, 'review'))[0][2] == expected
+    _commit(tree, 'app.js', 'delta')
+    result = start(2, 'No findings')
+    if expected == 'refused':
+        assert result.returncode == 3 and 'prior refusal' in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr

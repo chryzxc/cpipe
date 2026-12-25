@@ -346,6 +346,12 @@ scope: whatever the goal needs inside the worktree is authorized, and a limit yo
 | Fixes that fight or chain | A fix that breaks working behavior, or two rounds whose fix raised new findings: back to the last green tree, narrower approach; the finding goes to the report |
 | A role's profile | Its time budget, then the chat does the step; a card not picked up in 10 minutes counts as failed |
 
+The ready/merge check discovers runs from the command's working directory, explicit
+worktree paths (`cd`, `git -C`), and the session. A worktree's run can still govern a
+later chat. `--repo` alone does not locate a worktree: from another directory with
+no matching session registration the hook can miss the PR. Use the PR worktree for
+shipping. The hook is not a substitute for repository branch protection.
+
 ### Context engineering
 
 The chat's context is the scarcest resource in a long run, so cpipe decides what enters it and when.

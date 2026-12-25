@@ -708,9 +708,7 @@ def _verdict(session_id):
 
 # A host approval or command guard block reads like a refusal ("the guard refused …") but is a technical
 # failure the run recovers from (roles.md, When a role fails). It never proves a provider refusal.
-HOST_BLOCK = re.compile(r"BLOCKED:|approval guard|\bguard (?:refused|blocked|rejected)|only a human may approve|"
-                        r"pending approval|approval (?:needed|required|prompt|denied|timed out)|needs? approval|"
-                        r"too long or complex", re.I)
+HOST_BLOCK = _facts().HOST_BLOCK
 REFUSAL_CLAIM = re.compile(r'^Blocker: provider-refused[ \t]*$', re.M)
 REFUSAL_LINE = re.compile(r'\s*(?:Paused|Blocked):[ \t]*(?:the )?(?:model )?provider (?:refused|declined)\b', re.I)
 REFUSAL_EVIDENCE = re.compile(r'^Refusal evidence:[ \t]*(\S.*?)[ \t]*$', re.M)

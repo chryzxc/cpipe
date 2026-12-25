@@ -2375,6 +2375,25 @@ def delta_prompt(run, tree, role, span, target):
     return "\n" + scope
 
 
+HOST_BLOCK = re.compile(r"BLOCKED:|approval guard|\bguard (?:refused|blocked|rejected)|only a human may approve|"
+                        r"pending approval|approval (?:needed|required|prompt|denied|timed out)|needs? approval|"
+                        r"too long or complex", re.I)
+
+# step.sh combines the role answer and diagnostics. A refusal is an opening
+# disposition, not an arbitrary mention in the review or its quoted evidence.
+_REVIEW_REFUSAL = re.compile(
+    r"(?:(?:the )?(?:model )?provider[ _-]+(?:refusal|refused|denied|denial|declined)"
+    r"(?: (?:to (?:perform |complete )?)?(?:the |this |a )?(?:request|review|task|work))?"
+    r"|(?:(?:the )?(?:request|review) (?:was )?)?refused by (?:the )?(?:model )?provider"
+    r"|refusal|refused)(?:[.:;!].*| [-—] .*| (?:due to|because|for policy) .*)?", re.I)
+
+
+def _review_refused(text):
+    first = _reply_text(text).lstrip().partition("\n")[0].strip()
+    status = re.sub(r"^(?:blocked|blocker|error|paused):\s*", "", first, flags=re.I)
+    return bool(_REVIEW_REFUSAL.fullmatch(status) and not HOST_BLOCK.search(status))
+
+
 def _review_receipts(run_dir, tree, role, *, explicit=False, regression=False):
     """Yield (revision, coverage gap, outcome) in launch order, including unfinished attempts."""
     previous = None
@@ -2406,8 +2425,7 @@ def _review_receipts(run_dir, tree, role, *, explicit=False, regression=False):
             if gaps and not gap:
                 head = None
         outcome = "incomplete"
-        if re.search(r"(?im)\bprovider[ _-]+(?:refus|deni)|\brefused by (?:the )?provider\b|"
-                     r"^\s*(?:refus(?:al|ed)\b|approval (?:required|denied)|permission denied)", text):
+        if _review_refused(text):
             outcome = "refused"
         elif head and _resume_preflight(text):
             outcome = "resume-preflight"
@@ -4207,7 +4225,11 @@ PANE = re.compile(r'^\s*[\u2500-\u257f\u2504\u250a]|^\s*\u26a0\ufe0f?\s*Config i
 def reply(path):
     """A role log without the session's tool panes (diffs, file reads) and start-up notices: the reply the
     role wrote and the launcher's footer. The whole log stays on disk as the evidence."""
-    text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', Path(path).read_text(errors='replace').replace('\r\n', '\n'))
+    return _reply_text(Path(path).read_text(errors='replace'))
+
+
+def _reply_text(text):
+    text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', text.replace('\r\n', '\n'))
     lines = [line for line in text.splitlines(keepends=True) if not PANE.match(line)]
     return re.sub(r'\n{3,}', '\n\n', ''.join(lines)).lstrip('\n')
 
