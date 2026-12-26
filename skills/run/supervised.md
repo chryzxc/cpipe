@@ -91,9 +91,13 @@ On any other red, missing or inconsistent build result, the coordinator compares
 worker observations, run state and previous corrections before another attempt. It must cite evidence
 and provide a new permitted correction to resume the builder automatically. It cannot waive checks or
 rerun the project during diagnosis. Real user choices and approvals go to their respective channels.
-Explicit restrictions, repeated identical corrections or insufficient evidence hold the build.
+Hold only when no permitted path remains, evidence is insufficient or a correction repeats without progress.
 
-A blocked build is missing evidence, not a failed test or a product decision. Preserve the paused run;
-do not resume, skip or retry the restricted check. Only explicitly disjoint static reviews can proceed
-once on the same committed head. Their results in `run.json` (`build_hold.evidence`) do not clear gates.
-Start a new run only after the restriction is resolved.
+A worker block goes to the coordinator for a dependency decision, not a run-wide stop. Disjoint
+static reviews may proceed during diagnosis; they cannot clear gates. Preserve provider refusals. For a current refusal, the builder supplies `independent_nodes` with
+source-only reasons for each disjoint review. A fresh coordinator selects a subset without receiving
+the incident or worker history. Only pending graph nodes on the same clean revision can run. Unknown
+scope stays held. Static evidence never authorizes a retry, publication or a gate pass.
+For a paused legacy worker hold only, verify ownership, revision and the source of the restriction.
+If it is not a provider refusal, `ctl <run> reassess '<evidence>'` requests read-only diagnosis on
+the same run. Never use this to bypass a restriction or repeat an adjudicated decision.

@@ -52,6 +52,9 @@ if role == 'coordinate':
     out.write_text(json.dumps(d))
     sys.exit(0)
 if role == 'build':
+    if n == 1 and plan.get('obstacle'):
+        out.write_text(json.dumps(plan['obstacle']))
+        sys.exit(0)
     if n <= plan.get('repeat_red', 0):
         out.write_text(json.dumps({'status': 'red', 'summary': 'same unresolved setup error'}))
         sys.exit(0)
@@ -965,7 +968,7 @@ def test_build_hold_no_retry_or_publication(tmp_path, monkeypatch, status, summa
     log, out = tmp_path / 'log', tmp_path / 'out'
     log.write_text('')
     out.write_text(json.dumps(dict(status=status, summary=summary, head=head, security=True,
-                                   restricted=status == 'red', independent_review=True)))
+                                   restricted=status == 'red', provider_refused=True, independent_review=True)))
     launched, reports = [], []
     def launch(role, fresh, extra):
         launched.append(role)
@@ -1005,6 +1008,91 @@ def test_build_hold_schema_follows_the_running_supervisor(tmp_path, monkeypatch)
     for resumed in (False, True):
         assert "independent_review" in run.brief("build", tmp_path / "out", resumed, {})
     assert "|blocked|" in run.brief("build", tmp_path / "out", False, {})
+
+
+@pytest.mark.parametrize('status', ['blocked', 'red'])
+def test_worker_restriction_is_not_a_run_verdict(world, status):
+    run = _start(world, {'obstacle': {'status': status, 'restricted': True, 'summary': 'operation unavailable'},
+                         'coordinate': [{'status': 'builder', 'diagnosis': 'unrelated optional operation',
+                                         'evidence': 'required inputs available', 'builder_note': 'use verified inputs'}]})
+    _finish(world, run)
+    assert [c['role'] for c in _lines(world[1] / 'calls.jsonl')[:3]] == ['build', 'coordinate', 'build']
+    assert 'use verified inputs' in (run / 'briefs/build-2.md').read_text()
+    assert [n['kind'] for n in _lines(world[1] / 'notify.jsonl')] == ['report']
+
+
+@pytest.mark.parametrize('choice,expected', [(['security', 'build'], []), (['security'], ['security']),
+                                              (['review'], []), ([], [])])
+def test_restricted_graph_only_dispatches_permitted_nodes(tmp_path, monkeypatch, choice, expected):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    run = sup.Run.__new__(sup.Run)
+    run.dir = tmp_path
+    run.r = {'state': 'active', 'base_sha': 'base', 'procs': {}, 'security_needed': True,
+             'title': 'Sample', 'task': 'Verify the change', 'feedback': ['private history']}
+    log, out = tmp_path / 'log', tmp_path / 'out'
+    log.write_text('exit 0\n')
+    out.write_text(json.dumps({'status': 'blocked', 'provider_refused': True, 'head': 'tip',
+                               'summary': 'private detail', 'independent_nodes': {'security': 'source only'}}))
+    run.event = lambda *args, **kwargs: None
+    run.head = lambda: 'tip'
+    run.git = lambda *args: ''
+    run.checks = lambda: {}
+    run.save = lambda: None
+    run.notify = lambda *args: None
+    calls = []
+    def launch(role, fresh, extra):
+        calls.append(role)
+        run.r['procs'][role] = {'role': role, 'log': str(log), 'out': str(out)}
+    run.launch = launch
+    run.done_build({'role': 'build', 'round': 1, 'log': str(log), 'out': str(out)}, 0)
+    run.step()
+    assert calls == ['coordinate']
+    assert 'private detail' not in run.scope_prompt(out) and 'private history' not in run.scope_prompt(out)
+    out.write_text(json.dumps({'nodes': choice, 'evidence': 'only static inspection required'}))
+    monkeypatch.setattr(sup, 'alive', lambda rec: False)
+    run.r = json.loads(json.dumps(run.r))
+    run.step()
+    assert calls == ['coordinate'] + expected
+    assert run.r['build_hold'] and not run.r.get('green') and not run.r.get('security_ok')
+
+
+def test_reassess_legacy_hold_preserves_findings_and_completed_baseline(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    run = sup.Run.__new__(sup.Run)
+    run.dir = tmp_path
+    (tmp_path / 'results').mkdir()
+    (tmp_path / 'results/full.base.json').write_text('{"kind":"tests"}')
+    run.r = {'state': 'paused', 'procs': {}, 'baseline': {'state': 'running'},
+             'build_result': {'round': 2, 'head': 'tip', 'status': 'blocked', 'restricted': True},
+             'build_hold': {'head': 'tip', 'reason': 'policy', 'attempted': ['review'], 'evidence': {
+                 'baseline': {'exit': 0}, 'review': {'result': {'status': 'changes', 'summary': 'fix A'}}}}}
+    run.head = lambda: 'tip'
+    decisions = []
+    run.stuck = lambda stage, reason: decisions.append(stage)
+    assert 'no change' in run.order('reassess', '')
+    assert 'diagnosis' in run.order('reassess', 'optional action')
+    assert decisions == ['build'] and run.r['diagnosing'] and not run.r['green']
+    assert 'fix A' in str(run.r['feedback']) and run.r['baseline']['state'] == 'done'
+    assert 'no change' in run.order('reassess', 'duplicate')
+
+
+def test_disjoint_review_during_decision_is_not_approval(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    run = sup.Run.__new__(sup.Run)
+    run.r = {'state': 'active', 'procs': {'coordinate': {}}, 'base_sha': 'base', 'diagnosing': True,
+             'build_result': {'head': 'tip', 'independent_review': True}, 'security_needed': True,
+             'static_attempts': {'head': 'tip', 'attempted': [], 'independent': True}}
+    run.head = lambda: 'tip'
+    run.git = lambda *args: ''
+    run.checks = lambda: {}
+    run.reap = lambda: None
+    run.launch = lambda role, **kw: run.r['procs'].update({role: {}})
+    run.step()
+    assert set(run.r['procs']) == {'coordinate', 'review', 'security'}
+    assert run.r['procs']['review']['static_only'] and not run.gate_state('tip')['review']
 
 
 def test_repeated_failure_gets_diagnosed_before_another_warm_retry(world):
