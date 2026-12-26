@@ -81,8 +81,14 @@ missing, it works around the obstacle, records what it could not verify, and kee
   spec has one, and each is proven by a test and a QA step that show both outputs side by side, field by field,
   in a non-UTC zone. The review checks the same on its own.
 - **Spec questions that never block.** Each run writes `spec.md`: every requirement and constraint quoting your
-  words, checked against the code. Resolve decisions up front in a Hermes form. Late questions stay private
-  until independent work finishes. A skipped question stays open. Protected commands use Hermes approval.
+  words, checked against the code. Batch decisions up front. If a new question comes up, start independent
+  work and ask immediately. Only dependent work waits. A confirmed delivery failure allows one retry;
+  silence is never approval. Protected commands use Hermes approval.
+- **Interrupted turns.** On reload or session open, cpipe checks the registered owner and checkpoint.
+  If the old process is gone and the same chat can receive work, it requests reconciliation, not a replay
+  of the last command. Stopped runs, unresolved approvals and unknown outcomes stay protected.
+- **Memory pressure.** A batch temporarily admits at most one concurrent lane under macOS pressure or
+  low Linux memory headroom. Existing workers keep their slots. The configured limit returns on recovery.
   Plan first however you like (your host's plan mode, or a conversation) and
   then start cpipe: that plan becomes the spec, the planner turns it into the builder's steps, and each spec
   line is proven and listed with its proof in the report. `/cpipe-spec` lets the chat work out the
@@ -178,7 +184,7 @@ In any Hermes chat, inside or near the repository:
 |---|---|
 | `/cpipe <task>` | One pass in chat for contained fixes; supervised delivery for larger tasks |
 | `/cpipe merge\|push\|ready\|reopen\|skip <gate>\|pause\|resume\|stop\|status\|note <text>` | Your order to this chat's supervised run, carried out at once without a model |
-| `/cpipe --classic <task>` | The previous engine, run turn by turn in the chat |
+| `/cpipe --classic <task>` | Keep execution in the chat under the same run contract |
 | `/cpipe-parallel <issues>` | Each issue delivered in its own background session, up to eight at once, each reporting back here |
 | `/cpipe-kanban [--parallel] <task>` | One Kanban tracking card for the entire run, with separate specialist sessions under it |
 | `/cpipe-inherit <task>` | The same, with every profile inheriting this chat's model and provider for this run only |
@@ -194,6 +200,22 @@ In any Hermes chat, inside or near the repository:
 
 Ask for anything that leaves your machine in the task or a later message: `… and open a draft pull request`,
 `merge it if there are no regressions`.
+
+### One run, composable options
+
+[SKILL.md § One run](skills/run/SKILL.md#one-run) defines the workflow. The plugin inserts that section
+into every delivery command, including continue and restart. Direct skill calls and individual lanes read
+it there too. Change the shared section, not the aliases. `tests/test_budget.py` checks every combination.
+
+For example, `/cpipe-kanban --parallel --inherit --spec <issues>` and `/cpipe --kanban --parallel --inherit
+--spec <issues>` start the same run. Agree on the spec first, use one tracker, schedule independent issues
+as lanes and keep the originating model and provider for every role. A budget only changes reasoning effort.
+Each delivery uses the same evidence-based `cpipe.py route` and verification rules. A supervisor or an
+existing chat can own execution, never both. A resume reconciles the existing owner rather than starting over.
+
+The coordinator fixes routine problems directly. It asks outstanding questions before work and newly
+discovered questions in the owning chat as they arise. Only work that depends on the answer waits.
+No response grants permission. Status, stop and configuration commands do not create deliveries.
 
 ## What a run looks like
 
@@ -811,7 +833,7 @@ and provider at registration, including for roles in parallel lanes. A resume mu
 ### On the kanban board
 
 `/cpipe-kanban <task>` is the only Kanban command. Pass an existing card ID (and board if needed) to reuse it,
-or cpipe creates one tracker. Tracking uses normal auto routing, including supervised full delivery. The configured specialists run in separate profile sessions under that card;
+or cpipe creates one tracker. Tracking follows the same routing, including supervised full delivery. The configured specialists run in separate profile sessions under that card;
 the coordinator posts phase changes and verified results there. Each role, review and retry shares the same
 tracker. `/cpipe-kanban --parallel <issues>` also uses that one tracker across all lanes. The coordinator
 resumes the exact card and closes it only when the requested delivery is verified. It does not take over a
@@ -1073,7 +1095,7 @@ cpipe/
     ├── contract.md       the rules pinned in the system prompt while a run is going
     ├── bin/cpipe.py      facts: check results, comparison, checklist, gate, report skeleton
     ├── parallel.md       --parallel: one sub-agent per issue, reporting to the chat
-    ├── lane.md           what a --parallel lane does differently (the lane loads only this)
+    ├── lane.md           lane ownership and handoff under the shared run contract
     ├── header.md         the working rules in front of every role brief; required criteria for each role, including configured profiles
     ├── bin/step.sh       runs one role session from its brief, under the time limit
     ├── bin/check.sh      captures a check's log and returns its real exit status

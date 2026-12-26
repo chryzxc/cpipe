@@ -113,14 +113,14 @@ Write `spec.md` from the request and any planning the user did in the chat befor
 line to the checklist, and reconcile it with what explore found
 (`skill_view(name='cpipe:run', file_path='spec.md')`). A plan the user made first is the spec, not this plan:
 step 5 still runs on the plan profile. With `--spec`, use the spec already agreed in the owning chat
-(`spec.md`, --spec). Never stop to ask (`lifecycle.md`, Unattended).
+(`spec.md`, --spec). Keep independent work moving (`lifecycle.md`, Unattended).
 List what the request leaves open: a product decision, which of
 two behaviors is wanted, which base or tenant, an external system you have no access to. A question one of the
 user's instructions answers is not open: apply the instruction. Settle each of the others from the
 request, the code, the project's history and the conversation: pick the most likely answer, and of two equally
 likely ones the more reversible. Each becomes an assumption in the plan with a one-line reason. One whose answers
-change what the user would see, with nothing to settle it, is also asked as a spec question while the run builds
-on its recommended answer (`spec.md`, Asking mid-run). Something only
+change what the user would see, with nothing to settle it, is also asked as a spec question without building
+anything that depends on the answer (`spec.md`, Asking mid-run). Something only
 the user may do (credentials, destructive actions, an unasked push) is left out of the scope and goes in the
 report.
 

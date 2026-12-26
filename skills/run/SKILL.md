@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.7.5
+version: 5.8.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -14,6 +14,17 @@ metadata:
 Deliver the user's task through verified results. You coordinate in this chat; skill instructions decide the
 flow, not the plugin's Python. Follow the configured specialist profiles for applicable steps without changing
 their settings. Use the project's own rules and checks. Load references only when their trigger applies.
+
+## One run
+
+Every delivery follows this flow; flags compose, never replace it. Check target, scope, acceptance,
+dependencies and authority. Resolve routine issues from evidence and saved decisions. Batch outstanding
+choices before work. For new or changed scope, route first with cpipe.py route for each delivery, including
+each lane. Modes do not set scope. Use the verdict before starting specialists or full checks. Inspect or
+implement, verify on the actual revision, publish only as authorized, then report against the original request.
+On a failure diagnose and repair it now. For a new decision dispatch independent work first, ask immediately
+and hold only dependent steps. The owning chat uses Hermes clarify; only submitted answers count. Use native
+approval for protected tools. Resume from verified evidence without a second owner or a request to continue.
 
 ## Contract
 
@@ -32,11 +43,12 @@ their settings. Use the project's own rules and checks. Load references only whe
   For an unanswered material choice record `Step: blocked on <subject> decision`. Check prior instructions,
   documented contracts and callers before asking once. Never infer approval from silence. Replace the Step
   when resolved. Report the actual unresolved dependency and completed work once, not repeated recaps.
-- **Auto mode: continue without waiting for acknowledgments.** Before editing or starting workers, settle the approach, scope, acceptance, target,
+- **Every mode: continue without waiting for acknowledgments.** Before editing or starting workers, settle the approach, scope, acceptance, target,
   checks and publication authority. Resolve questions from evidence and safe defaults first. Batch genuinely
   consequential unresolved decisions in one Hermes clarify form up front. Plan internally; do not seek plan approval.
   In every mode use `clarify` for workflow decisions, not text. Batch up to five independent questions
   with separate choices (recommended first), naming each action and target. Never repeat on wakes.
+  For new decisions dispatch independent work first, ask immediately and hold only dependent items.
   Apply only submitted, answered items. For protected tools use Hermes native approval, never a chat substitute.
   Unless asked for silence, relay new worker results, findings and blockers in the conversation.
   Summarize the actual evidence and next step once, not just a status label. Omit raw logs and private data.
@@ -81,15 +93,10 @@ route the agreed scope. Keep required checks and explicit independent roles in e
 |---|---|
 | An explanation, lookup or factual inspection; no edit, external write, or independent gate | `lightweight.md` → Inspect |
 | A code change with none of the big signals: a bug fix or contained feature, auth, permission, data or UI included | `lightweight.md` → Bounded edit |
-| Any big signal | Initial Auto mode → `supervised.md`; explicit in-chat modes or mid-edit escalation → `delivery.md` |
+| Any big signal | Full delivery below |
 
-**Auto mode** (`/cpipe`, `/cpipe-kanban`, and `/cpipe-spec` after agreement): use a private run directory for `route` (create it first). On an
-initial full verdict follow `supervised.md` instead of the printed classic next read. Pass the verified trace
-in task notes, not as user instructions. Do not register an in-chat run as well. Otherwise continue directly
-in `lightweight.md` with the same record. If the scope grows after edits, keep the worktree and escalate in
-chat, never launch a second owner. Only classic full delivery needs the shared code map: run
-`sh <skill dir>/bin/index.sh <worktree>` and record its index line under `## Trace`, then
-`context <run dir> <worktree> <trace files and symbols>` before specialists; refresh with `--base <base>` before review.
+Create a private run directory before `route`. On an inspect or bounded verdict use that record in
+`lightweight.md`. On a full verdict use the ownership rules under Full delivery. Never register two owners.
 
 Apply stricter user or project requirements. Bounded work is done in this chat the way an ordinary prompt
 would, with focused review only for impact. A configured roster, an auth or
@@ -114,9 +121,22 @@ resolve the exact card first and preserve its saved ownership, dependencies and 
 Rerun `route` on new instructions and against the actual diff; if scope grows, escalate before editing further
 or publishing. Carry forward only evidence still applicable.
 
+## Full delivery
+
+Select **where** the same work runs only after `route` has selected full. For a fresh delivery with no
+existing execution owner, use `supervised.md`. Pass the verified trace as notes, not user instructions.
+Do not also register an in-chat owner. A running chat, a delegated lane, an inherited model binding or
+`--classic` needs the existing chat executor (`delivery.md`): preserve its session, worktree and evidence,
+including on feedback or escalation after edits. Never start a supervisor over an existing owner. Kanban,
+spec and budget do not choose an executor. Both executors follow One run and Contract above.
+
+For chat-owned full work run `sh <skill dir>/bin/index.sh <worktree>` and record its index line under
+`## Trace`, then `context <run dir> <worktree> <trace files and symbols>` before specialists; refresh
+with `--base <base>` before review.
+
 ## Work, wait, close
 
-Register with `active`; capture usage with `cost --start` before work (`facts.md` for syntax). Track acceptance
+For chat-owned work register with `active`; capture usage with `cost --start` before work (`facts.md` for syntax). Track acceptance
 and user instructions, with actual evidence. `now.md` is the compact resume checkpoint: current step, next
 action, exact instructions and owned work in flight. After compaction read the checkpoint and only the active
 route/step file; resume `continue.md` for a stopped chat or explicit continue. Preserve the original route

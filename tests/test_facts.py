@@ -15,6 +15,13 @@ spec = importlib.util.spec_from_file_location("facts", Path(__file__).parents[1]
 facts = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(facts)
 
+
+@pytest.fixture(autouse=True)
+def stable_capacity(monkeypatch):
+    # These tests assert exact dispatch sets. Pressure transitions are covered in test_scheduler_audit.
+    monkeypatch.setattr(facts, '_memory_pressure', lambda: False)
+
+
 PYTEST_JUNIT = """<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="2"
  skipped="1" tests="5"><testcase classname="tests.test_orders" name="test_total" time="0.01"/>
 <testcase classname="tests.test_orders" name="test_filter" time="0.02"><failure message="assert 2 == 3">E   assert 2 == 3
@@ -944,7 +951,7 @@ def test_a_spec_question_waits_only_when_nothing_else_is_left(tmp_path, monkeypa
     assert facts.gate(run) == "ASK: R1: may admins edit too? · recommended: yes"
     assert "waits on your answer" in facts.report(run)
     open_ = facts.track(run, "add", ["qa", "screens", "checked"])
-    assert facts.gate(run).startswith("FIX")  # work left: the run keeps going while the question is open
+    assert facts.gate(run).startswith("FIX") and " · ASK: R1:" in facts.gate(run)
     facts.track(run, "set", [open_, "done", "1", "pass"])
     lane = tmp_path / "lanes" / "1"
     lane.mkdir(parents=True)
@@ -1934,7 +1941,7 @@ def test_route_decides_from_one_policy_and_logs_the_decision(tmp_path):
     with pytest.raises(SystemExit, match="measured from the diff"):
         facts.route(run, given=["large-diff=a big one surely"])
     out = facts.route(run, given=["issues=three separate bugs in sync, export and login"])
-    assert out.startswith("ESCALATE: Route: full · issues: three separate") and "delivery.md" in out
+    assert out.startswith("ESCALATE: Route: full · issues: three separate") and "next: SKILL.md → Full delivery" in out
     assert facts.cap(run, "plan").startswith("CONTEXT:")
 
 

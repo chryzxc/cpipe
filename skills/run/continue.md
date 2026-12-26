@@ -1,6 +1,7 @@
 # cpipe: continue and restart
 
-Part of `cpipe:run`, loaded on a continue, a restart or a chat restarted mid-run. The wait line is in
+Re-enter SKILL.md § One run on continue, restart or recovery. Keep the recorded owner, flags, tracker and decisions.
+For a supervised owner reconcile `run.json` via `supervised.md`; do not also register a chat run. The wait line is in
 `lifecycle.md`, the facts commands in `facts.md` and the run log in `delivery.md`, Run log. Read the saved route in `now.md`; use `lightweight.md` or `delivery.md` only as needed. A resume does not
 open a new usage window.
 

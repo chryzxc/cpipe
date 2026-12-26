@@ -12,7 +12,7 @@ never repeat a refusal, release a hold or treat skipped verification as passed.
 
 Coordinate one owner per identical baseline within the batch (`facts.md`, `--baseline-key`). Peers verify their own heads while waiting. Scope checks by impact (`steps/verify.md`), not by lane count or route.
 
-When the task message starts with `--parallel`, or the user asks for issues in parallel in their own words, each
+Under SKILL.md § One run the dispatcher settles shared decisions before dispatch. When the task includes `--parallel`, or the user asks for issues in parallel in their own words, each
 issue (`delivery.md`, One issue, one delivery) is delivered by a sub-agent of this chat, a lane (Hermes'
 `delegate_task`): it runs in the background, shows inside this chat, where the user opens it to watch, and stays
 out of the session list. This chat owns recovery, not just status. Inspect every incoming worker message, error and completion
@@ -109,7 +109,7 @@ last checkpoint once, not every wake. On a stalled strategy steer once to the la
    - Load the skill cpipe:run with skill_view (without skill_view, read `<skill dir>/SKILL.md` with your file
      tool) and deliver this one issue as a lane of a parallel batch: follow `lane.md` and the shared `SKILL.md` route before choosing the delivery steps.
      The Hermes root: `<root>`. Lane folder: `<lane dir>`. Repository: `<its repository>`. Run it
-     unattended to the report: this is my last message, so never stop to ask or wait.
+     under SKILL.md § One run. Surface new decisions to the dispatcher immediately; continue independent work.
    - The issue in full: its number or link and everything the user said about it.
    - For a delivery this chat had started: `Run folder: <run dir>. Continue that run (continue.md): its finished
      steps stay done, and a role step it left running is waited on, never started again.`
@@ -158,8 +158,9 @@ acting when the result is not the newest thing in the chat. `DONE` writes the su
 **Reconcile before retrying.** Read the affected lane's last reply, checkpoint and inbox, not just the count.
 
 - **HELD** means leave it out of dispatch, not a question. Honor the reason until explicitly released.
-- **Pending user input:** ask the actual unresolved question or approval once with clarify (one per lane,
-  up to five together, recommendation first). Append the answer to `inbox.md`; keep independent work moving.
+- **Pending user input:** after filling eligible slots, ask new choices now via clarify (up to five together,
+  recommendation first). Write only submitted answers to the matching `inbox.md`. Use native tool approval
+  for protected actions. Keep unrelated lanes running; do not wait for the batch to drain.
 - **No reply** is not a user question. `ASK lane …: no reply` flags a possible phantom start,
   not permission to restart. After startup grace, the dispatcher or operator must confirm no owner was ever
   admitted: check delegate goals for the exact lane path, including pending and finished delegates, and rule

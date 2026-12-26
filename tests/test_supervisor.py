@@ -1276,6 +1276,8 @@ def test_native_question_is_bound_to_one_answer(world, monkeypatch):
     payload = json.dumps({'id': notice['id'], 'text': 'JSON'})
     assert 'resumed' in current.order('answer', payload)
     assert current.r['state'] == 'active' and current.r['feedback'][-1].endswith('JSON')
+    assert current.r['notification']['receipt'] == 'submitted'
+    assert [(d['question'], d['answer']) for d in current.r['decisions']] == [('Choose format', 'JSON')]
     assert 'stale' in current.order('answer', payload)
     current.ask('Protected operation', protected=True)
     wake = Path(current.r['notification']['path']).read_text()
@@ -1374,3 +1376,60 @@ def test_a_check_that_exited_after_the_reap_is_not_started_again(monkeypatch, na
     run.start_full = lambda h: started.append('full')
     run.step()
     assert not started and name in run.r['procs']
+
+def test_undelivered_form_rearms_once_and_cancellation_is_final(world, monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    supervisor = import_module('supervisor')
+    run = _start(world)
+    monkeypatch.setenv('FAKE_DIR', str(world[1]))
+    supervisor.Run(run).ask('Format?', {'question': 'Format?'})
+    old = _state(run)['notification']['id']
+    (run / (old + '.asked')).write_text('undelivered')
+    supervisor.Run(run).retry_notification()
+    new = _state(run)['notification']['id']
+    assert new != old and _state(run)['state'] == 'needs_input'
+    (run / (new + '.asked')).write_text('cancelled')
+    supervisor.Run(run).retry_notification()
+    supervisor.Run(run).retry_notification()
+    assert _state(run)['notification']['receipt'] == 'cancelled'
+    assert len(_lines(world[1] / 'attempts.jsonl')) == 2
+    assert _state(run)['state'] == 'needs_input'
+
+
+def test_product_question_only_runs_disjoint_review_once(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    run = sup.Run.__new__(sup.Run)
+    run.r = dict(state='needs_input', form={'question': 'Format?'}, base_sha='base', procs={}, push='each',
+                 build_result=dict(head='tip', independent_review=True))
+    run.head = lambda: 'tip'
+    run.git = lambda *args: ''
+    run.checks = lambda: {}
+    run.security_triggered = lambda *_: False
+    run.reap = lambda: None
+    calls = []
+    def launch(role, fresh, extra):
+        calls.append(role)
+        run.r['procs'][role] = {}
+    run.launch = launch
+    run.step()
+    assert run.r['procs']['review']['static_only']
+    run.r['procs'].clear()
+    run.step()
+    assert calls == ['review'] and run.r['state'] == 'needs_input'
+    assert not run.gate_state('tip')['review']
+
+
+def test_pressure_defers_sibling_checks_not_an_idle_run(monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    sup = import_module('supervisor')
+    facts = import_module('cpipe')
+    run = sup.Run.__new__(sup.Run)
+    run.r = {'procs': {'review': {}}}
+    monkeypatch.setattr(facts, '_memory_pressure', lambda: True)
+    assert not run.can_overlap()
+    run.r['procs'].clear()
+    assert run.can_overlap()
+    run.r['procs']['review'] = {}
+    monkeypatch.setattr(facts, '_memory_pressure', lambda: False)
+    assert run.can_overlap()

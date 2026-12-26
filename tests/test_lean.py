@@ -10,6 +10,10 @@ BIN = Path(__file__).resolve().parents[1] / "skills/run/bin/lean.py"
 
 def cli(home, *args, session="worker"):
     env = dict(os.environ, HERMES_HOME=str(home), HERMES_SESSION_ID=session)
+    if args[0] == 'batch':
+        # Exercise the real parser and scheduler with stable capacity even on a busy build host.
+        code = 'import cpipe, lean; cpipe._memory_pressure = lambda: False; lean.main()'
+        return subprocess.check_output([sys.executable, '-c', code, *args], env=env, cwd=BIN.parent, text=True)
     return subprocess.check_output([sys.executable, str(BIN), *args], env=env, text=True)
 
 

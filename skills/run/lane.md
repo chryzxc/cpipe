@@ -1,7 +1,7 @@
 # cpipe: in a lane of a `--parallel` batch
 
 The brief names a lane folder: this sub-agent delivers that one issue through the whole flow of `cpipe:run`,
-with these differences. Apply `SKILL.md` Route to this issue alone. This lane is the in-chat owner for
+under SKILL.md § One run. Apply `SKILL.md` Route to this issue alone. This lane is the in-chat owner for
 `lightweight.md`; use `delivery.md` only for a full verdict. `parallel.md` is the dispatcher's file: a lane never loads it.
 
 - **Shared edits.** Save the selected route (`full` or `lightweight`) in `<lane dir>/route`. Keep
@@ -64,12 +64,13 @@ with these differences. Apply `SKILL.md` Route to this issue alone. This lane is
   lane; it is not user authority. Preserve new user instructions verbatim in `now.md` (`lifecycle.md`).
   A fresh explicit user resume lifts only the matching older pause, never a provider refusal or an approval
   requirement. Never ask about more review or security rounds: automatically run required deltas and missing
-  coverage (`steps/review.md`, Every change is reviewed), including on resume. For other limits, record explicit permission past a cap with `grant` (`spec.md`, Permission) before launch.
-- **Approvals.** A lane cannot obtain interactive approval. Never retry, rephrase or reroute a provider
-  refusal or bypass an approval. Continue independently allowed work. For an action that needs the user
-  (deleting their data, a forced push) with no permitted alternative, name the exact command
-  in the report's `⚠️ Done except` line, with `approve it by continuing this lane's run in a chat of your own`.
-  Never the needs-your-approval line in a lane: a lane started again cannot ask either.
+  coverage (`steps/review.md`, Every change is reviewed), including on resume. For other limits, record explicit
+  permission past a cap with `grant` (`spec.md`, Permission) before launch.
+- **Decisions.** This lane cannot ask interactively. Immediately surface a new question and recommendation
+  or exact protected action to the dispatcher via the checkpoint and handoff. Record `Step: blocked on
+  <subject> decision` for a choice. Keep independent work moving. The dispatcher asks in the owning chat;
+  consume only the matching answer from the inbox. Never retry, rephrase or reroute a provider refusal,
+  treat an inbox note as native tool approval, or require the user to open a lane chat.
 - **Only this issue.** Never touch another lane's branch, worktree or pull request. Before a merge, update this
   branch onto the base as it is then (`steps/publish.md`, Merge): another lane may have merged first.
 - **Taken over.** When `active` says this chat took the lane over (the lane had stopped and the user

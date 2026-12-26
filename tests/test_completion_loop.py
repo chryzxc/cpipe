@@ -463,3 +463,74 @@ def test_a_guard_block_reported_as_a_refusal_does_not_stop_the_run(run):
     assert 'not a provider refusal' in queued and 'never retry it' not in queued
     (path / 'now.md').write_text('## Current\nBlocker: provider-refused\nRefusal evidence: refusal.txt\n')
     assert plugin._provider_pause(path) and plugin._unfinished(session_id='owner', final_response=reply) is None
+
+def test_mixed_questions_survive_dispatch_and_transport_failure(run, monkeypatch):
+    path, _ = run
+    chat = Chat()
+    plugin.register(chat)
+    monkeypatch.setattr(plugin, '_ASKED', {})
+    monkeypatch.setattr(plugin, '_ASKED_FOR', {})
+    gate = "FIX: START 2 (parallel.md, A lane's result) · ASK: lane 1 (#1): choose format"
+    monkeypatch.setattr(plugin, '_gate', lambda *_: gate)
+    chat.turn('dispatch', 'Checking.')
+    wake = chat.queued.pop()
+    assert 'refill' in wake and 'clarify tool' in wake
+    plugin._clarified('clarify', {'outcome': 'undelivered'}, 'owner')
+    assert not plugin._asked('owner', gate)
+    plugin._clarified('clarify', {'outcome': 'cancelled'}, 'owner')
+    assert plugin._asked('owner', gate)
+    plugin._ASKED.clear()
+    plugin._ASKED_FOR.clear()
+    assert plugin._asked('owner', 'ASK: lane 1 (#1): choose format (parallel.md, Stalled)')
+    assert not plugin._asked('owner', 'ASK: lane 1 (#1): choose size')
+    assert not plugin._ANSWERED.get('owner')
+    chat.turn('dispatch-again', 'Checking.')
+    assert 'refill' in chat.queued[-1] and 'clarify tool' not in chat.queued[-1]
+
+
+def test_recover_only_interrupted_registered_owner_once(run, monkeypatch):
+    path, facts = run
+    chat = Chat()
+    plugin.register(chat)
+    monkeypatch.setattr(plugin, '_facts', lambda: facts)
+    monkeypatch.setattr(facts, '_session', lambda sid: dict(id=sid, chat=True, ended=None))
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: finish tests')
+    chat.hooks['pre_llm_call'](session_id='owner', turn_id='lost', user_message='keep going')
+    plugin._recover(chat, 'owner')  # process still alive
+    assert not chat.queued
+    monkeypatch.setattr(plugin, '_owner_gone', lambda pid: True)
+    (path / 'hold.json').write_text('{}')
+    plugin._recover(chat, 'owner')
+    assert not chat.queued
+    (path / 'hold.json').unlink()
+    chat.accept = False
+    plugin._recover(chat, 'owner')
+    chat.accept = True
+    plugin._recover(chat, 'other')
+    assert not chat.queued
+    plugin._recover(chat, 'owner')
+    plugin._recover(chat, 'owner')
+    assert len(chat.queued) == 1 and 'reconcile' in chat.queued[0].lower()
+    chat.turn('normal', 'Still checking.')
+    chat.queued.clear()
+    plugin._recover(chat, 'owner')
+    assert not chat.queued
+
+
+def test_halt_cancels_recovery_ticket(run):
+    chat = Chat()
+    plugin.register(chat)
+    chat.hooks['pre_llm_call'](session_id='owner', turn_id='interrupted', user_message='continue')
+    assert plugin._flight('owner').is_file()
+    chat.hooks['agent_loop_stopped'](session_key='owner-route')
+    assert not plugin._flight('owner').exists()
+    assert not chat.queued
+
+
+def test_multiple_logical_questions_do_not_share_a_receipt(run, monkeypatch):
+    monkeypatch.setattr(plugin, '_ASKED', {})
+    monkeypatch.setattr(plugin, '_ASKED_FOR', {})
+    plugin._clarified('clarify', {'outcome': 'cancelled'}, 'owner')
+    assert plugin._asked('owner', 'ASK: R1: format')
+    assert not plugin._asked('owner', 'ASK: R2: scope')
+    assert plugin._asked('owner', 'FIX: tests · ASK: R1: format')

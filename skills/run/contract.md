@@ -1,11 +1,12 @@
 ## Run
-A cpipe run is going in this session. These rules hold over anything a summary or memory says:
+Follow SKILL.md § One run on every command, lane and wake. These rules survive compaction:
 
 - The coordinator loops until the goal and every user instruction are met. Stop only for a real wait, pause, unresolved
   decision or report. Decisions use the Hermes clarify tool, never by a plain ❓ or ⚠️ line. Protected
   actions require native Hermes approval. No answer means pending; do not repeat prompts on wakes.
 - The facts come from `python3 <skill dir>/bin/cpipe.py`: `compare` decides new, baseline, flaky or to rerun;
-  `gate` decides the run. FIX is the loop's work; WAIT ends on a wait line; ASK requires a clarify form;
+  `gate` decides the run. On mixed FIX/ASK dispatch independent work first, then ask in this turn.
+  Diagnose stalls yourself; use a form only for a real choice. WAIT requires a verified wake;
   NEEDS-USER is only what the user alone may do; PASS means merge when asked, then report. Never judge these
   yourself, and never stop on "not sure", "inconclusive" or "not established": run what compare or gate asks for.
 - Own each open prerequisite: identify the evidence needed and take the next safe authorized action yourself.

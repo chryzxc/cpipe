@@ -1386,7 +1386,7 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
     if action and not fix and not proofs:
         fix.append('capture pr-proof for the final PR head and base')
     if fix:
-        return "FIX: " + " | ".join(fix)
+        return "FIX: " + " | ".join(fix) + (" · ASK: " + " | ".join(ask) if ask else "")
     if ask:  # every other item is done: the run waits for the user's answer, never reports around it
         return "ASK: " + " | ".join(ask)
     if user:
@@ -2053,7 +2053,7 @@ def _launch_text(line):
             plugin = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(plugin)
             _LAUNCH = _fold(" ".join((plugin.START, plugin.AUTO_START, plugin.SPEC_START, plugin.CONTINUE,
-                                      plugin.INTERACTION,
+                                      plugin.INTERACTION, plugin._run_flow(),
                                       *getattr(plugin, "OLD_SCOPES", ()))))
         except (OSError, AttributeError, SyntaxError):
             _LAUNCH = ""
@@ -2696,7 +2696,7 @@ NOT_BIG = ("ROUTE: {} names no big signal, so no specialist session starts. Secu
 ROUTE_TIERS = {
     "inspect": ("lightweight.md", "Inspect", "no edit, external write or independent gate"),
     "bounded": ("lightweight.md", "Bounded edit", "a code change with no big signal; done in this chat"),
-    "full": ("delivery.md", "Full delivery", "a big signal; plan, build, QA, review and the roles it needs"),
+    "full": ("SKILL.md", "Full delivery", "a big signal; plan, build, QA, review and the roles it needs"),
 }
 ROUTE_SIGNALS = {  # size signals; impact adds proof independently below
     "issues": ("judged", "several independent outcomes within this delivery, not sibling deliveries"),
@@ -3796,8 +3796,7 @@ def _batch_gate(batch):
     if act:  # Put work before long questions so the watcher's bounded notice keeps it visible.
         blockers = " · ASK: " + " | ".join(asks) if asks else ""
         return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)" + blockers
-    if asks and any(line.startswith('SCOPE ') for line in out) and any(
-            re.match(r'^\d+ .* · (running|starting)\b', line) for line in out):
+    if asks and any(re.match(r'^\d+ .* · (running|starting)\b', line) for line in out):
         return 'WAIT: lanes active; preserve blockers: ' + ' | '.join(asks)
     if asks:
         return "ASK: " + " | ".join(asks) + " (parallel.md, Stalled)"
@@ -4058,6 +4057,38 @@ def _batch_lock(batch):
         os.close(fd)
 
 
+def _memory_pressure():
+    """Sample at admission, not at setup. Never evict a worker or persist the temporary cap."""
+    try:
+        if sys.platform == 'darwin':
+            level = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'],
+                                            text=True, timeout=1, stderr=subprocess.DEVNULL)
+            return int(level) >= 2
+        available = re.search(r'^MemAvailable:\s+(\d+) kB', _read(Path('/proc/meminfo')), re.M)
+        floor = os.environ.get('CPIPE_HEAVY_MIN_AVAILABLE_MB', '3584')
+        if available and int(available[1]) < 1024 * (int(floor) if floor.isdecimal() else 3584):
+            return True
+        pressure = re.search(r'^some avg10=([\d.]+)', _read(Path('/proc/pressure/memory')))
+        return bool(pressure and float(pressure[1]) >= 5)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False  # unknown: retain the configured limit and the heavy-check admission rules
+
+
+def _lane_question(lane, blocker, since):
+    question = blocker[5:] if blocker.startswith('ASK: ') else ''
+    if not question and re.fullmatch(r'blocked on .+ decision', step := _now_step(lane), re.I):
+        question = step
+    if not question:
+        return ''
+    inbox = lane / 'inbox.md'
+    text = _read(inbox)
+    if text and inbox.stat().st_mtime > since:
+        previous = _read(lane / 'inbox-digest')
+        if previous != hashlib.sha256(text.encode()).hexdigest():
+            return ''  # new input permits reconciliation, not approval
+    return question
+
+
 def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch, taken):
     rows, todo, running, queued, now, needed, stalled = [], [], 0, [], time.time(), set(), []
     capacity = batch / "at-once"
@@ -4184,7 +4215,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
             state = "running" if compact and lane.name != report_of else (
                 f"running · {_now_step(lane)} · {elapsed} min" + _lane_rounds(lane))
             running += 1
-        elif selected is not None and ((batch / 'hold.json').exists() or
+        elif ((batch / 'hold.json').exists() or
                 ((target := _read(lane / 'run')) and (Path(target) / 'hold.json').exists())):
             state = 'held · preserve the recorded hold'
             stalled.append(f'lane {lane.name} (#{label}): held; no dispatch')
@@ -4204,12 +4235,12 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
         elif _read(lane / "board-request.md"):
             state = "legacy handoff · reconcile any existing receipt, no new card"
             todo.append(f"RESUME {lane.name}")
-        elif (blocker := _lane_verdict(lane, sid)).startswith("ASK: ") and (
-                not (lane / "inbox.md").exists() or (lane / "inbox.md").stat().st_mtime < (ended or started)):
-            ask = blocker[5:]
+        elif ask := _lane_question(lane, blocker := _lane_verdict(lane, sid), ended or started):
             state = "❓ waiting on your answer, here · " + ask
             stalled.append(f"lane {lane.name} (#{label}): {ask}")
         else:
+            if ' · ASK: ' in blocker:
+                stalled.append(f"lane {lane.name} (#{label}): " + blocker.partition(' · ASK: ')[2])
             ran = ended - s["started"] if s and ended else None
             how = f"ended after {int(ran) // 60} min" if ran is not None else "its session is gone"
             state = f"stopped · {how}" if s else "stopped · never registered a session"
@@ -4255,6 +4286,8 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
     if compact:
         todo = spread_writes(batch, todo, active, rows)
         rows.extend(batch_history(completed))
+    if at_once > 1 and todo and _memory_pressure():
+        at_once = 1
     slots = max(0, at_once - running)
     deferred = len(todo) > slots
     if dispatch is not None:
@@ -4289,6 +4322,7 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
                 if key:
                     changes[lane / 'recovery-key'] = key + '\n'
                 changes[lane / "stalls"] = f"{stalls}\n" if stalls else None
+            changes[lane / 'inbox-digest'] = hashlib.sha256(_read(lane / 'inbox.md').encode()).hexdigest() + '\n'
             changes[lane / "started"] = f"{now}\n"
             if name in previous_sessions:
                 previous, end = previous_sessions[name]

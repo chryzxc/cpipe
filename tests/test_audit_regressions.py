@@ -199,13 +199,16 @@ def test_user_questions_use_the_clarify_tool_so_herm_notifies():
     # A plain ❓ line does not notify the user; once only answers are left, the clarify tool asks them.
     assert 'Ask with the clarify tool, never as plain text' in spec
     assert 'a `❓` line in the chat does not' in spec
-    assert 'kind=needs_input' in spec  # Kanban cards block instead of ending on a line
+    assert 'kind=needs_input' not in spec  # a tracker is not a separate decision channel
+    assert 'approve it by continuing' not in (root / 'lane.md').read_text()
+    for adapter in ('lane', 'parallel', 'supervised', 'kanban', 'continue', 'contract'):
+        assert 'SKILL.md § One run' in (root / (adapter + '.md')).read_text(), adapter
     assert 'Never retry a denial' in lifecycle
     assert 'the clarify call was not answered' in lifecycle
     assert 'never by a plain ❓ or ⚠️ line' in contract
     hooks = (root.parents[1] / '__init__.py').read_text()
     assert 'Ask them with the clarify tool now so the user is notified' in hooks
-    assert 'register_hook("post_tool_call", _clarified)' in hooks  # the watcher checks the call, not the text
+    assert "register_hook('post_tool_call', after_tool)" in hooks and '_clarified(session_id=session_id' in hooks
 
 
 def test_devices_use_herm_simulator_and_pages_open_in_the_default_browser():

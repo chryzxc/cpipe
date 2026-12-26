@@ -260,6 +260,21 @@ class Run:
 
     def retry_notification(self):
         n = self.r.get("notification", {})
+        if (n.get('kind') == 'ask' and self.r.get('form') and self.r['state'] == 'needs_input'
+                and not self.r.get('tracking_hold') and n.get('status') == 'created'):
+            marker = self.dir / (n['id'] + '.asked')
+            try:
+                receipt = marker.read_text().strip()
+            except FileNotFoundError:
+                return  # no evidence of rejection: do not duplicate a possibly live form
+            if receipt and receipt != n.get('receipt'):
+                n['receipt'] = receipt
+                self.save()
+            if receipt == 'undelivered' and not self.r.get('form_retried'):
+                self.r['form_retried'] = True
+                self.close_asks()
+                self.notify('ask', n['title'], f"Run: {self.dir}\nDecision: {self.r['question']}")
+            return
         if n.get("status") != "pending":
             return
         if n["next_retry"] is None:  # restarted during the final attempt
@@ -309,6 +324,7 @@ class Run:
         """Stop and ask Christian; the run waits in needs_input until a ctl order answers."""
         if self.r["state"] == "needs_input" and self.r.get("question") == question:
             return
+        self.r.pop('form_retried', None)
         self.r.update(state="needs_input", question=question, form=form)
         self.event("ask", question=question)
         guidance = ""
@@ -479,6 +495,13 @@ class Run:
         rec = self.r.get("procs", {}).get(name)
         return bool(rec) and alive(rec)
 
+    def can_overlap(self):
+        """Defer additional checks while the host is under pressure. Re-sample on the next tick."""
+        if not self.r.get('procs'):
+            return True
+        from cpipe import _memory_pressure
+        return not _memory_pressure()
+
     def pending(self, name):
         """Running, or exited after this tick's reap(): its result is still unread, so it must not start again."""
         return name in self.r.get("procs", {})
@@ -517,9 +540,11 @@ class Run:
             meta["from_head"] = self.head()
         brief = self.dir / "briefs" / f"{role}-{n}.md"
         if role == "coordinate" and self.r.get("build_hold"):
+            meta['scope_only'] = True
             prompt = self.scope_prompt(out)
-        elif role in ("review", "security") and (self.r.get("build_hold") or self.r.get("diagnosing")):
+        elif role in ("review", "security") and (self.r.get("build_hold") or self.r.get("diagnosing") or self.r.get("form")):
             assert extra is not None
+            meta.update(static_only=True, head=extra['head'])  # persist before a crash can lose the restriction
             prompt = (f"Independent static {role} only. Inspect only the committed source diff "
                       f"`git diff --no-ext-diff --no-textconv {extra['range']}` for "
                       + ("defensive security risks" if role == "security" else "correctness and test gaps")
@@ -591,6 +616,9 @@ class Run:
         if role == "coordinate" and r.get("diagnosing"):
             name = "diagnose.md"
         template = (BRIEFS / name).read_text()
+        if role in ('build', 'plan', 'coordinate') and r.get('decisions'):
+            fields['task'] += ('\nPrior product answers (same scope only, never permissions): '
+                               + json.dumps([(d['question'], d['answer']) for d in r['decisions']]))
         # Long-lived supervisors read templates from disk after plugin updates. Advertise
         # new statuses only from a supervisor that can actually consume them.
         if role == "build":
@@ -694,6 +722,9 @@ class Run:
                     or payload["id"] != r.get("notification", {}).get("id") or not payload["text"].strip()):
                 return "stale decision; no change"
             self.check_tracker()
+            r['notification']['receipt'] = 'submitted'
+            r.setdefault('decisions', []).append(dict(id=payload['id'], question=r['form']['question'],
+                                                       answer=payload['text'], at=now()))
             r.setdefault("feedback", []).append(f"Product decision: {r['form']['question']}\nAnswer: {payload['text']}")
             return self.answered("decision accepted; resumed")
         if verb == "note":
@@ -1436,13 +1467,21 @@ class Run:
                   and r["static_attempts"]["head"] == r["build_result"].get("head")):
                 self.independent_reviews(r["static_attempts"])
             return
+        if r['state'] == 'needs_input' and r.get('form'):
+            # A product choice holds only its dependents. Never publish, change the tree or pass
+            # a review gate on provisional work. Only the frozen, explicitly disjoint scope is safe.
+            build = r.get('build_result') or {}
+            if build.get('independent_review') is True and build.get('head'):
+                if r.get('static_attempts', {}).get('head') != build['head']:
+                    r['static_attempts'] = dict(head=build['head'], independent=True, attempted=list(r['procs']))
+                self.independent_reviews(r['static_attempts'])
         # publishing only as the run's instruction says (--push, --draft-pr); never cpipe's own default
-        if r.get("push") == "each" and (not self.running("build") or r.get("push_while_building", True)):
+        if r["state"] == "active" and r.get("push") == "each" and (not self.running("build") or r.get("push_while_building", True)):
             self.push()
-        if r.get("pushed") and (r.get("draft_pr") or r.get("pr")):
+        if r["state"] == "active" and r.get("pushed") and (r.get("draft_pr") or r.get("pr")):
             self.ensure_pr()
         if self.checks() and (self.checks() or {}).get("full") and "full" not in r.get("skipped", []) \
-                and not r.get("baseline") and not self.pending("baseline"):
+                and not r.get("baseline") and not self.pending("baseline") and self.can_overlap():
             self.start_baseline()
         if r["state"] == "needs_input":
             return
@@ -1477,7 +1516,7 @@ class Run:
             if not self.pending("quick"):
                 self.start_quick(h)
             return
-        if not gates["review"] and not self.pending("review"):
+        if not gates["review"] and not self.pending("review") and self.can_overlap():
             if r.get("review_cycles", 0) >= REVIEW_CAP:
                 r["review_cycles"] = 0
                 self.stuck("review", f"{REVIEW_CAP} review cycles on this task and the reviewer still has findings:\n"
@@ -1487,11 +1526,12 @@ class Run:
             self.launch("review", fresh=True, extra={"range": f"{start}..{h}", "head": h,
                                                      "prior": r.get("review_findings") or "None."})
             r["procs"]["review"]["head"] = h
-        if not gates.get("security", True) and not self.pending("security") and self.security_due(h, gates["review"]):
+        if (not gates.get("security", True) and not self.pending("security") and self.can_overlap()
+                and self.security_due(h, gates["review"])):
             self.launch("security", fresh=True, extra={"range": f"{r['base_sha']}..{h}", "head": h,
                                                        "prior": r.get("security_findings") or "None."})
             r["procs"]["security"]["head"] = h
-        if not gates["full"] and not self.pending("full"):
+        if not gates["full"] and not self.pending("full") and self.can_overlap():
             # A failed base run is no pass: the head still runs, and only a clean head passes without one
             if (r.get("baseline") or {}).get("state") in ("done", "cached", "failed"):
                 self.start_full(h)
@@ -1965,7 +2005,7 @@ def status(argv):
     if n := r.get("notification"):
         print(f"notification: {n['kind']} {n['status']} (attempts {n['attempts']}/{1 + len(NOTIFY_BACKOFF)})")
         if n.get("card"):
-            print(f"card: {n['card']}; receipt unverified")
+            print(f"card: {n['card']}; receipt {n.get('receipt', 'unverified')}")
         if n.get("last_error"):
             print(f"last error: {n['last_error']}")
         if n.get("next_retry"):

@@ -3,7 +3,9 @@
 ## Unattended: the task is the last message
 
 Resolve consequential decisions up front using the Hermes clarify tool. No routine plan approval.
-Queue newly discovered questions privately until independent work is done (`spec.md`, Nothing left but answers).
+Dispatch safe independent work, then ask new material questions immediately (`spec.md`, Asking mid-run).
+Hold only the affected dependency. Reconcile live workers and external receipts before recovering a lost turn.
+Never replay an interrupted command whose result is unknown.
 Never post questions as chat text or repeat a form on a wake. Relay material results per the contract without pausing delivery.
 Write commands that need no approval: read and edit files with your file tools
 (read, search, patch, write), and run one program with its arguments, never `execute_code`, inline code

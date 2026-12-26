@@ -154,3 +154,44 @@ def test_reported_live_delegate_still_occupies_slot(batch, monkeypatch):
         db.execute("UPDATE sessions SET ended_at = ?", (time.time(),))
     db.close()
     assert scheduler.lanes(batch, 1, record=False).endswith("START 2")
+
+def test_pressure_limits_new_dispatch_without_changing_capacity(batch, monkeypatch):
+    monkeypatch.setattr(scheduler, '_memory_pressure', lambda: True)
+    assert scheduler.lanes(batch, at_once=4).count('START ') == 1
+    assert (batch / 'at-once').read_text().strip() == '4'
+    assert 'START ' not in scheduler.lanes(batch, record=False)
+    monkeypatch.setattr(scheduler, '_memory_pressure', lambda: False)
+    assert 'START ' in scheduler.lanes(batch, record=False)
+
+
+def test_hold_and_open_decision_are_local_to_one_lane(batch, monkeypatch):
+    lane = batch / '1'
+    target = batch / 'target'
+    target.mkdir()
+    (lane / 'run').write_text(str(target))
+    (target / 'hold.json').write_text('{}')
+    assert 'START 1' not in scheduler.lanes(batch, record=False)
+    (target / 'hold.json').unlink()
+    (lane / 'started').write_text(str(time.time() - 4000))
+    (target / 'now.md').write_text('# Current checkpoint\nStep: blocked on export format decision\n')
+    state = scheduler.gate(batch)
+    assert 'START 2' in state and 'RESUME 1' not in state and 'export format' in state
+    (lane / 'inbox.md').touch()
+    assert 'RESUME 1' not in scheduler.gate(batch)
+    (lane / 'inbox.md').write_text('Answer: CSV')
+    assert 'RESUME 1' in scheduler.gate(batch)
+
+
+def test_memory_signals_are_sampled_per_admission(monkeypatch):
+    monkeypatch.setattr(scheduler.sys, 'platform', 'linux')
+    monkeypatch.delenv('CPIPE_HEAVY_MIN_AVAILABLE_MB', raising=False)
+    data = {'meminfo': 'MemAvailable: 8000000 kB', 'memory': 'some avg10=0.00 avg60=0.00'}
+    monkeypatch.setattr(scheduler, '_read', lambda path: data[path.name])
+    assert not scheduler._memory_pressure()
+    data['memory'] = 'some avg10=5.00 avg60=0.00'
+    assert scheduler._memory_pressure()
+    data.update(meminfo='MemAvailable: 80000 kB', memory='')
+    assert scheduler._memory_pressure()
+    monkeypatch.setattr(scheduler.sys, 'platform', 'darwin')
+    monkeypatch.setattr(scheduler.subprocess, 'check_output', lambda *a, **kw: '2')
+    assert scheduler._memory_pressure()

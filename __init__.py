@@ -31,6 +31,7 @@ OLD_SCOPES = ("Stick to the task's scope and never ask me for it: what the task 
               "Hermes asks are mine.",)
 ROUTE_FIRST = ("route first with cpipe.py route for each delivery, including each lane. Modes do not set scope. "
                "Use the verdict before starting specialists or full checks. ")
+# Historical prompts below are provenance filters only (cpipe.py _launch_text), not launch paths.
 START = ("Load the skill cpipe:run with skill_view (without skill_view, read {skill} with your file tool) and follow "
          "it to deliver this task: its files decide how the work is done, whichever profile this chat is. The "
          "Hermes root: {root}. In-chat mode: " + ROUTE_FIRST +
@@ -71,7 +72,7 @@ USAGE = f"""**cpipe** delivers a coding task unattended in this chat and reports
 |---|---|
 | `/cpipe <task>` | resolve scope first: one pass in chat for contained work, supervised delivery for larger tasks |
 | `/cpipe merge\\|push\\|ready\\|skip <gate>\\|pause\\|resume\\|stop\\|status\\|note <text>` | your order to this chat's run, executed at once |
-| `/cpipe --classic <task>` | the previous in-chat engine |
+| `/cpipe --classic <task>` | keep execution in this chat under the same run contract |
 | `/cpipe-spec <task>` | first work out the spec with you (choices to pick from), then it delivers on its own |
 | `/cpipe-parallel <issues>` | several issues, each in a sub-agent of this chat, reporting here |
 | `/cpipe-kanban [--parallel] <task>` | one Kanban tracking card for the entire run; specialists work in separate profile sessions under it |
@@ -98,8 +99,8 @@ Profiles (used only if the task sizes as full delivery):
 - **Your rules:** {rules}
 - **Learned:** {learned}{extra}
 
-Runs on its own and reports here. Open questions are decided and listed in the report; one only you can
-answer is queued privately while the work goes on, and asked with a notification once only answers are left. Nothing is pushed unless you asked.
+Runs on its own and reports here. It asks for material choices up front, then asks as new ones arise
+while independent work continues. Nothing is pushed unless you asked.
 
 ✅ done · ⏳ waiting, resumes on its own · ❓ your answer needed · ⚠️ problem, handled"""
 
@@ -190,16 +191,22 @@ def _decision_tool(args, **_):
         callback = current_form_asker()
     except ImportError:
         callback = None
-    if callback is None:
-        return json.dumps({"error": "Native form unavailable. Keep paused; use Hermes clarify in the owning chat."})
     # Repeated delivery of the same wake must not reopen a dismissed form.
     marker = Path(reg["run_dir"]) / (token + ".asked")
     try:
         marker.touch(exist_ok=False)
     except FileExistsError:
         return json.dumps({"paused": True, "outcome": "already presented; do not repeat"})
+    if callback is None:
+        marker.write_text('undelivered')
+        return json.dumps({'outcome': 'undelivered', 'error': 'Native form unavailable. Keep the decision open.'})
     result = json.loads(clarify_tool([form], callback=callback))
     rows = result.get("responses") or []
+    outcome = result.get('outcome')
+    if outcome in ('undelivered', 'cancelled', 'timed_out'):
+        marker.write_text(outcome)
+    elif outcome == 'submitted':
+        marker.write_text('presented')  # submission is confirmed by the supervisor, not the tool
     if result.get("outcome") != "submitted" or len(rows) != 1 or rows[0].get("status") != "answered":
         return json.dumps({"paused": True, "outcome": result.get("outcome", "undelivered")})
     answer = rows[0].get("user_response")
@@ -207,7 +214,85 @@ def _decision_tool(args, **_):
             or _bound_decision(token, sid, key) != bound):
         return json.dumps({"error": "Stale or invalid decision. Nothing submitted."})
     receipt = _v5_ctl(reg, "answer", json.dumps({"id": token, "text": answer}))
-    return json.dumps({"receipt": receipt, "outcome": "submitted", "do_not_relay_again": True})
+    applied = receipt.splitlines()[-1:] == ['decision accepted; resumed']
+    return json.dumps({'receipt': receipt, 'outcome': 'submitted', 'applied': applied,
+                       'do_not_relay_again': True})
+
+
+def _flight(sid):
+    if not re.fullmatch(r'[\w-]+', sid or '') or os.environ.get('CPIPE_STEP') or os.environ.get('CPIPE_RUN'):
+        return None
+    return _home() / 'cpipe' / 'active' / (sid + '.inflight')
+
+
+def _mark_turn(sid, turn, *, clear=False):
+    """Only an interrupted, registered chat gets a recovery ticket. Never store the prompt."""
+    path = _flight(sid)
+    if not path:
+        return
+    try:
+        if clear:
+            if path.is_file() and (not turn or json.loads(path.read_text())['turn'] == turn):
+                path.unlink(missing_ok=True)
+            return
+        registration = _root() / 'cpipe' / 'active' / (sid + '.json')
+        if not registration.is_file() or _subagent(sid):
+            return
+        run = json.loads(registration.read_text()).get('run_dir')
+        if not run or not (Path(run) / 'now.md').is_file():
+            return
+        from gateway.session_context import bound_session_key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _facts()._write_json_atomic(path, dict(turn=turn, run=run, pid=os.getpid(),
+                                              host=os.uname().nodename, key=bound_session_key() or sid))
+    except (ImportError, KeyError, OSError, ValueError, TypeError):
+        logger.warning('cpipe could not update its interruption ticket')
+
+
+def _owner_gone(pid):
+    if isinstance(pid, int) and pid > 1:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+    return False
+
+
+def _recover(ctx, sid):
+    """Ask the *same* host session to reconcile once. Never replay a prompt, tool or approval."""
+    path = _flight(sid)
+    if not path or not path.is_file() or path.is_symlink():
+        return
+    try:
+        facts = _facts()
+        with facts._batch_lock(path.parent):
+            if not path.is_file():
+                return
+            ticket = json.loads(path.read_text())
+            if ticket['host'] != os.uname().nodename or not _owner_gone(ticket['pid']):
+                return
+            run = Path(ticket['run'])
+            registration = _root() / 'cpipe' / 'active' / (sid + '.json')
+            if (not registration.is_file() or json.loads(registration.read_text()).get('run_dir') != str(run)
+                    or run.is_symlink() or (run / 'hold.json').exists() or (run / 'report.md').is_file()
+                    or (run / 'chats').read_text().split()[-1:] != [sid]):
+                return
+            owner = facts._session(sid)
+            if not owner or owner['id'] != sid or not owner['chat'] or owner['ended'] is not None:
+                return
+            checkpoint = (run / 'now.md').read_text()
+            if (_blocked_step(checkpoint) or _provider_pause(run) or _waiting(sid)
+                    or re.search(r'(?m)^Wake: \S', checkpoint) or not _gate(run, sid).startswith('FIX:')):
+                return
+            message = ('[cpipe watcher] Interrupted owner. Reconcile the last turn, current instructions, '
+                       'live processes, saved decisions, checkout and remote receipts before continuing. '
+                       'Never replay a tool or assume an unknown result failed. Respect stops, holds, '
+                       'refusals and required approvals. Resume only verified, independent work in this run.')
+            if (json.loads(path.read_text()) == ticket and ctx.inject_message(message, role='user', session_key=ticket['key'])
+                    and path.is_file() and json.loads(path.read_text()) == ticket):
+                path.unlink(missing_ok=True)
+    except (KeyError, TypeError, OSError, ValueError, SystemExit):
+        logger.warning('cpipe could not verify interrupted owner; no replay')
 
 
 def register(ctx):
@@ -238,6 +323,10 @@ def register(ctx):
                     _SAID.pop(next(iter(_SAID)), None)
                 _SAID[session_id] = _text(user_message)[:4000]
                 if new_turn:
+                    if _halt(_text(user_message)):
+                        _mark_turn(session_id, '', clear=True)
+                    elif turn_id:
+                        _mark_turn(session_id, turn_id)
                     _ASKED.pop(session_id, None)
                     _ANSWERED.pop(session_id, None)
                 wake = re.search(r"\[cpipe decision ([0-9a-f]{12}-[0-9]+)\]", _text(user_message))
@@ -255,6 +344,7 @@ def register(ctx):
             if not current or current[0] != turn_id:
                 return None
             turns.pop(session_id, None)
+            _mark_turn(session_id, turn_id, clear=True)
             notice = _watch(ctx, session_id=session_id, turn_id=turn_id, user_message=current[1],
                             assistant_response=response_text)
             reply = _text(response_text)
@@ -268,11 +358,38 @@ def register(ctx):
             if not _halt(said):
                 return _unfinished(session_id=session_id, user_message=said, **kw)
 
+        def after_tool(session_id='', **kwargs):
+            # The first registration can itself happen in the middle of a tool loop.
+            current = turns.get(session_id)
+            path = _flight(session_id)
+            if current and path and not path.exists() and not _halt(current[1]):
+                _mark_turn(session_id, current[0])
+            _clarified(session_id=session_id, **kwargs)
+
+        def opened(session_id='', **_):
+            path = _flight(session_id)
+            if path and path.is_file():
+                _recover(ctx, session_id)
+
+        def stopped(session_id='', session_key='', **_):
+            for sid in list(turns):
+                path = _flight(sid)
+                if sid == session_id or (session_key and path and path.is_file()
+                                        and json.loads(path.read_text()).get('key') == session_key):
+                    _mark_turn(sid, turns.pop(sid)[0], clear=True)
+
         ctx.register_hook("pre_llm_call", before)
         ctx.register_hook("pre_verify", verify)
         ctx.register_hook("transform_llm_output", finish)
         ctx.register_hook("pre_tool_call", _ship_guard)
-        ctx.register_hook("post_tool_call", _clarified)
+        ctx.register_hook('on_session_open', opened)
+        ctx.register_hook('agent_loop_stopped', stopped)
+        ctx.register_hook('on_session_end', stopped)
+        ctx.register_hook('post_tool_call', after_tool)
+        if hasattr(ctx, 'inject_message') and not os.environ.get('CPIPE_STEP'):
+            # Let the host publish its injector first. A refused delivery keeps the ticket for reopen.
+            for path in (_home() / 'cpipe' / 'active').glob('*.inflight'):
+                _later(lambda sid=path.stem: _recover(ctx, sid))
     if hasattr(ctx, "register_system_prompt_section"):
         ctx.register_system_prompt_section("cpipe.run", _pinned, max_chars=PINNED_MAX)
 
@@ -481,7 +598,7 @@ REFUSAL_REJECTED = ("[cpipe] `now.md` records `Blocker: provider-refused`, but {
 
 
 UNFINISHED = ("[cpipe] The run's gate still has work, so this turn cannot end here: {verdict}\n"
-              "A turn ends only on a ⏳ wait line or the report; queue questions privately for the clarify tool; a choice between fixes is never the user's while the "
+              "A turn ends only on a ⏳ wait line or the report; ask new consequential questions immediately with the clarify tool; a choice between fixes is never the user's while the "
               "gate has work (recovery.md, Limits). Do the next item now, and finish the goal.")
 
 
@@ -560,12 +677,17 @@ def _clarified(tool_name="", result=None, session_id="", **_):
         data = json.loads(result) if isinstance(result, str) else (result or {})
     except ValueError:
         data = {}
-    responses = data.get("responses") if isinstance(data, dict) and data.get("outcome", "submitted") == "submitted" else None
+    outcome = data.get('outcome') if isinstance(data, dict) else None
+    if outcome not in ('submitted', 'cancelled', 'timed_out'):
+        if outcome == 'undelivered':
+            _ASKED[session_id] = 'undelivered'
+        return
+    responses = data.get('responses') if outcome == 'submitted' else None
     said = [str(r["user_response"]) for r in (responses or ())
             if isinstance(r, dict) and r.get("status") == "answered" and r.get("user_response")]
     if len(_ASKED) >= 128:
         _ASKED.pop(next(iter(_ASKED)), None)
-    _ASKED[session_id] = "answered" if said else _ASKED.get(session_id) or "open"
+    _ASKED[session_id] = 'answered' if said and len(said) == len(responses) else 'open'
     if said:  # an answer in the clarify form is the user's own words in this turn, the same as a typed message
         if len(_ANSWERED) >= 128:
             _ANSWERED.pop(next(iter(_ANSWERED)), None)
@@ -853,16 +975,17 @@ def _unfinished(session_id="", final_response="", user_message="", **_):
             return None
 
         verdict = _gate(run, session_id)
+        prompt = _decision(verdict) and not _asked(session_id, verdict)
         if refill := _refill(run, verdict):
             return {"action": "continue", "message": _their_word(run, user_message) + _refusal_rejected(run) +
-                    _short(verdict, 1500) + "\n" + refill}
+                    _short(verdict, 1500) + "\n" + refill + (' ' + ASKS['ask'] if prompt else '')}
+        if prompt:
+            return {'action': 'continue', 'message': _short(_question(verdict), 900) + ' ' + ASKS['ask']}
         if reply.startswith("⏳"):
             ids = _wake_ids(run, reply)
             if ids:
                 return None if _waiting(session_id, ids) else {"action": "continue", "message": STALE_WAIT}
             return None if _waiting(session_id) else {"action": "continue", "message": IDLE_WAIT}
-        if _decision(verdict) and not _asked(session_id, verdict):
-            return {"action": "continue", "message": ASKS["ask"]}
         if not verdict.startswith("FIX"):
             return None
         return {"action": "continue", "message": _their_word(run, user_message) + _refusal_rejected(run) +
@@ -880,7 +1003,8 @@ WATCH = ("[cpipe watcher] The registered run is still open. The gate: {verdict}\
 ASKS = {
     "paused": "The turn limit paused it: go on from its Next line.",
     "wait": IDLE_WAIT,
-    "ask": "Ask them with the clarify tool now so the user is notified. Batch up to five independent decisions "
+    "ask": "Diagnose stalls from evidence yourself; respect holds and refusals. Only for genuine open decisions: "
+           "Ask them with the clarify tool now so the user is notified. Batch up to five independent decisions "
            "in one form with separate choices. Keep the result and decision context in chat. Never infer consent or replace Hermes "
            "command approval. Apply only submitted answers; leave unanswered items pending without re-prompting.",
     "user": "Only the user's own items are left: end the turn on their ⚠️ lines, or finish what you still can.",
@@ -924,19 +1048,43 @@ def _held(run):
         return None
 
 
+def _question(verdict):
+    # A scheduler snapshot can contain runnable work AND unresolved choices. A changed
+    # dispatch list or completion is not a new decision. Stalls still require diagnosis.
+    if ' · ASK: ' in verdict:
+        verdict = 'ASK: ' + verdict.partition(' · ASK: ')[2]
+    if verdict.startswith('WAIT: lanes active; preserve blockers: '):
+        verdict = 'ASK: ' + verdict.partition('preserve blockers: ')[2]
+    if verdict.startswith(('ASK:', 'SPEC:', 'NEEDS-USER: approval', 'NEEDS-USER: permission')):
+        return verdict.removesuffix(' (parallel.md, Stalled)')
+    return ''
+
+
 def _decision(verdict):
-    return verdict.startswith(("ASK:", "SPEC:", "NEEDS-USER: approval", "NEEDS-USER: permission"))
+    return bool(_question(verdict))
 
 
 def _asked(session_id, verdict):
-    """True when this turn put its questions to the user with the clarify tool, or an earlier turn already did for
-    this same gate and nobody answered. A ❓ line alone is a chat message: no prompt, no notification."""
+    """A receipt suppresses repeat prompts only. It never satisfies a gate or grants permission."""
+    import hashlib
     state = _ASKED.get(session_id)
-    if state == "open":
+    question = _question(verdict) or verdict
+    run = _run_dir({'session_id': session_id})
+    key = hashlib.sha256(json.dumps([str(run), session_id, question]).encode()).hexdigest()
+    receipt = run / 'decisions' / key if run else None
+    if state in ('open', 'answered'):
+        _ASKED.pop(session_id, None)  # one form cannot acknowledge a later, unrelated question
         if len(_ASKED_FOR) >= 128:
             _ASKED_FOR.pop(next(iter(_ASKED_FOR)), None)
-        _ASKED_FOR[session_id] = verdict
-    return bool(state) or _ASKED_FOR.get(session_id) == verdict
+        _ASKED_FOR[session_id] = key
+        if receipt and run.is_dir():
+            try:
+                receipt.parent.mkdir(mode=0o700, exist_ok=True)
+                _facts()._write_json_atomic(receipt, dict(status=state, at=time.time()))
+            except OSError:
+                logger.warning('cpipe could not save the decision receipt')
+        return True
+    return _ASKED_FOR.get(session_id) == key or bool(receipt and receipt.is_file())
 
 
 def _nudge(reply, verdict, asked=True):
@@ -944,7 +1092,7 @@ def _nudge(reply, verdict, asked=True):
     kind = verdict.split(":", 1)[0]
     if reply.lstrip().startswith("⏳ Paused"):
         return "paused"
-    if _decision(verdict):
+    if _decision(verdict) and kind != 'FIX':
         return None if asked else "ask"
     if kind == "NEEDS-USER":
         return None if "⚠" in reply else "user"
@@ -974,8 +1122,8 @@ def _progress(run, verdict, seen):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         track_hash = prior_track or hashlib.sha1(b"").hexdigest()
     gate = verdict.split(":", 1)[0]
-    if _decision(verdict):
-        gate = verdict  # Different questions can have the same ASK prefix.
+    if _decision(verdict) and not verdict.startswith("FIX:"):
+        gate = _question(verdict)  # Different questions can have the same ASK prefix.
     elif verdict.startswith(("FIX: START ", "FIX: RESUME ")):
         # Only the dispatch list matters, not its order or any trailing blocker text.
         actions = sorted(verdict[5:].partition(" (")[0].split(", "))
@@ -1095,7 +1243,7 @@ def _monitor(ctx, sid, run):
             verdict = _gate(run, sid)
             if _monitors.get(sid) is not token:
                 return
-            if verdict.startswith("WAIT: lanes "):
+            if verdict.startswith("WAIT: lanes ") and (not _decision(verdict) or _asked(sid, verdict)):
                 _later(lambda: context.run(tick))
                 return
             _monitors.pop(sid, None)
@@ -1134,16 +1282,18 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if _decision_pending(run, session_id):
             return _independent_work(ctx, session_id, run, decision=True)
         verdict = pending if pending is not None else (_gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent))
+        prompt = _decision(verdict) and not _asked(session_id, verdict)
         if run and verdict.startswith("WAIT: lanes "):
             _monitor(ctx, session_id, run)
-            return
+            if not prompt:
+                return
         if run and verdict.startswith(('PASS:', 'NEEDS-USER:')):
             final = run / 'report.md'
             if final.is_file() and final.read_text().strip() == response.strip():
                 if _facts().check_report(run, sid=session_id).startswith('PASS:'):
                     return
         if _decision(verdict):
-            if _asked(session_id, verdict):
+            if not prompt and not verdict.startswith('FIX:'):
                 return
             ids = []
         ask = "wait" if ids else _nudge(response, verdict, asked=False)
@@ -1163,7 +1313,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                            verdict.startswith(('FIX: START ', 'FIX: RESUME ')))
         if scoped_dispatch and n > 2:
             return 'No new evidence for selected lanes; automatic retries paused. ' + _short(verdict, 400)
-        if ask == "ask" and n > 1 and automatic:
+        if ask == "ask" and n > (2 if _ASKED.get(session_id) == 'undelivered' else 1) and automatic:
             # One automatic attempt per unchanged decision. Never infer an answer.
             return f"No decision recorded. Still open: {_short(verdict, 500)}"
         # The limit caps synthetic wakes, not the model's ability to act on a new user turn.
@@ -1174,6 +1324,8 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         hint = ASKS["stuck"].format(n=n) if n >= STUCK_AT and ask != "ask" else (STALE_WAIT if ids else ASKS[ask])
         if refill := _refill(run, verdict):
             hint = (f"Attempt {n}: previous recovery did not change the dispatch list. " if n >= STUCK_AT else "") + refill
+        if prompt and verdict.startswith('FIX:'):
+            hint += ' Dispatch independent work first. ' + ASKS['ask']
         if scoped_dispatch and n == 2:
             hint = ("No new evidence. Do not repeat the last attempt. Separate hard holds, refusals and "
                     "missing approvals from independent work. Choose a different permitted acceptance item "
@@ -1468,30 +1620,40 @@ def _v5_ctl(reg, verb, arg):
     return (p.stdout + p.stderr).strip() or f"cpipe: {verb} sent"
 
 
-INTERACTION = ("Use Hermes clarify for decisions, never a prose question. Only submitted answers count; "
+INTERACTION = ("Before starting work, check scope, acceptance, dependencies and authority. Resolve routine issues "
+               "from evidence; batch outstanding choices up front. Mid-run, dispatch independent work first, "
+               "ask immediately and hold only dependent steps. Consult saved decisions before asking. "
+               "Use Hermes clarify for decisions, never a prose question. Only submitted answers count; "
                "timeouts and cancellation leave the decision open. Use the protected tool's native approval, "
                "never a form or chat substitute. After agreement continue this same run immediately.")
 
 
-def _run_prompt(flags, sid, resume, feedback):
-    """One delivery entry point. Modes add constraints, never a second launch."""
-    auto = not (resume or feedback or flags & {"--parallel", "--inherit", "--classic"})
+def _run_flow():
+    """Share the skill's actual run contract with every command, as one prompt paragraph."""
+    section = SKILL.read_text().split("\n## One run\n", 1)[1].split("\n## ", 1)[0]
+    return " ".join(section.split())
+
+
+def _run_prompt(flags, sid, resume):
     if resume:
-        text = CONTINUE.format(skill=SKILL, root=_root(), version=_version(), verdict=_verdict(sid))
+        text = (f"Continue the cpipe run in this chat: load skill_view(name='cpipe:run', file_path='continue.md'). "
+                f"Reload cpipe:run unless this chat has its version {_version()} (otherwise read {SKILL}). "
+                f"Preserve the saved route and ownership.{_verdict(sid)}")
     else:
-        text = (AUTO_START if auto else START).format(skill=SKILL, root=_root())
+        text = f"Load the skill cpipe:run with skill_view (without skill_view, read {SKILL} with your file tool)."
         if "--spec" in flags:
-            text = text.replace(ROUTE_FIRST, "Work out the spec with me first (spec.md); nothing is designed, "
-                                "planned or built until I agree. Then " + ROUTE_FIRST)
+            text += " Work out the spec with me first (spec.md); nothing is designed, planned or built until I agree."
         if "--kanban" in flags:
-            text = text.rstrip() + (" Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
+            text += (" Follow kanban.md: reuse the explicitly supplied card or create one tracking card for the whole "
                      "run, including parallel lanes. Do not create role cards; full deliveries and focused impact reviews use direct profile sessions "
                      "under that card. Pass --tracker to supervised starts. Only the coordinator updates the card.")
+        if "--parallel" in flags:
+            text += " Use parallel.md and delegate_task lanes; each follows SKILL.md § One run. This chat owns all questions."
     if "--inherit" in flags:
-        text = text.rstrip() + (" Inherit the originating orchestrator model and provider for every role. "
-                                "Run cpipe.py active <run dir> --inherit before launching steps, including each lane; stop on error. "
-                                "Do not substitute a lane or profile default.")
-    return text.rstrip() + " " + INTERACTION + "\n\n", auto
+        text += (" Inherit the originating orchestrator model and provider for every role. "
+                 "Run cpipe.py active <run dir> --inherit before launching steps, including each lane; stop on error. "
+                 "Do not substitute a lane or profile default.")
+    return f"{text} The Hermes root: {_root()}. SKILL.md § One run: {_run_flow()} {SCOPE}\n\n"
 
 
 def _start(ctx, raw):
@@ -1522,13 +1684,15 @@ def _start(ctx, raw):
         first, _, rest = brief.partition(" ")
         resume = first.lower().rstrip(".!") in ("continue", "resume", "--continue", "--restart")
         sid = get_session_env("HERMES_SESSION_ID") or ""
-        text, auto = _run_prompt(flags, sid, resume, first.lower() == "feedback")
+        text = _run_prompt(flags, sid, resume)
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
-            if auto and not kanban and "--spec" not in flags:
-                return ""  # The injected task reports its result, not a start receipt.
-            if not auto and not resume and first.lower() != "feedback" and ("--parallel" not in flags or "--inherit" in flags) and sid:
-                _register_pending(sid, inherit="--inherit" in flags)
+            if not resume and first.lower() != "feedback":
+                if not flags:
+                    return ""  # The injected task reports its result, not a start receipt.
+                # Pin a known chat owner early. A dispatcher registers its batch, never a second run.
+                if sid and ("--inherit" in flags or ("--classic" in flags and "--parallel" not in flags)):
+                    _register_pending(sid, inherit="--inherit" in flags)
             if first.lower() == "feedback":
                 return FEEDBACK
             if first.lower() == "--restart":

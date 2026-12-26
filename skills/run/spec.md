@@ -90,7 +90,7 @@ A question never stops the work:
    `track <run dir> add <step> "<the question>"`, then
    `track <run dir> set <id> user "answer: R2: <the question> · recommended: <answer>"`. `track` refuses an
    `answer:` item that names no R or C line in `spec.md`.
-2. Resolve known decisions before execution with one Hermes clarify form. Record late questions privately.
+2. Resolve known decisions before execution with one Hermes clarify form. For late questions, dispatch independent work and ask in that turn.
 3. Continue only independent work until the decision is settled. Never assume the recommendation is consent.
 
 **The answer** comes from a submitted form or explicit user steering (`lifecycle.md`, Unattended). Rewrite the line
@@ -104,9 +104,9 @@ question to answer), a `❓` line in the chat does not. Preserve the detailed re
 (batch any remaining questions separately): the question in plain words with its R or C id, its recommended answer as the first choice, at
 most four choices, none for an open question. A submitted answer is the user's answer (The answer, above):
 close it, finish what it changes, run `gate` again and go on in the same turn. A skipped question stays open.
-Cancelled, undelivered, skipped or timed-out requests are not permission. Keep the item pending;
+A confirmed delivery failure allows one retry. Cancellation, skips and timeouts are not permission;
 never repeat it in prose or re-open it on a watcher wake. Without interactive tools route to the owning
-chat (a Kanban card blocks with `kind=needs_input`), or report only that input remains pending.
+chat immediately. A Kanban tracker records the open decision; never block independent work on the card.
 
 ## Permission
 

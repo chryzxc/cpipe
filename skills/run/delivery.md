@@ -18,8 +18,8 @@ or the user asked for one pull request for all of them in so many words, and rec
 PR" or "open PRs" for several issues asks for a pull request per issue, never a combined one.
 
 With `--parallel` at the start of the task, or parallel asked in words (mid-run included), each issue is delivered
-in a sub-agent of this chat instead (a lane), up to four at once, one issue included, and this chat is only their
-status monitor: it starts them and posts their status and reports, and a delivery it was running becomes a lane:
+in a sub-agent of this chat instead (a lane), up to four at once, one issue included, and the owning chat
+handles decisions, recovery and reporting under SKILL.md § One run, and a delivery it was running becomes a lane:
 `skill_view(name='cpipe:run', file_path='parallel.md')`. Single-card batches share one tracking card, and the
 lanes launch specialist profiles directly; only the parent chat updates that card. A sub-agent started from a lane's brief follows `lane.md` instead.
 
@@ -66,7 +66,7 @@ file tool from this skill's directory (the start message names its `SKILL.md`). 
 | 1. Set up | Find the repo and base, create the worktree, start the run log, remove merged worktrees, find the checks, start the installs and the baseline in its own worktree. | `steps/setup.md` | |
 | 2. Explore | Read the instructions, map every entrance, exit and guard of the code, reproduce a bug. | `steps/plan.md` | plan, else build, else explore |
 | 3. Design | The user-facing side: states, flow, copy, accessibility, edge cases. | `steps/design.md` | design (a new or changed screen), else whoever plans |
-| 4. Decide | Settle open questions and record them as assumptions. Never ask. | `steps/plan.md` | plan, else build |
+| 4. Decide | Settle routine details. Ask material questions now; continue independent work. | `steps/plan.md` | plan, else build |
 | 5. Plan | Goal, kind, scope, acceptance, checks with baseline, assumptions. No approval wait. | `steps/plan.md` | plan, else build |
 | 6. Build | Tests first, then the change, following the playbook; it builds before it is handed back. | `steps/build.md` | build |
 | 7. Verify | Run the plan's checks with honest states; completion gate. | `steps/verify.md` | |

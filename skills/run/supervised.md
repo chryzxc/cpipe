@@ -5,9 +5,12 @@ opens a PR only as Christian's instruction for this run says, resumes one warm b
 independent reviewers, runs the full test suite once against a cached base result, and writes to this chat (a
 notification and a wake) when it needs Christian or when it is done. A gateway restart does not stop it.
 
-Do only the steps below in this turn; do not load delivery.md or the step files.
+Apply SKILL.md § One run. The supervisor executes the full route, not a new delivery.
+Use the setup below for this handoff; do not also start chat workers.
 
-## 1. Set up (one pass, no questions unless the repository is genuinely ambiguous)
+## 1. Set up
+
+Before launch, reconcile the request with the code and prior decisions. Batch unresolved material choices in one form.
 
 1. Repository, base and branch: follow `steps/setup.md` items 1–3 only (repository and base, branch name,
    worktree). Fetch the base first. A task on an existing PR or branch continues that branch (pass `--pr <n>`).
@@ -77,8 +80,8 @@ End the turn silently after verifying startup. The supervisor owns the final not
   pass of the comparison.
 - **Decision wake:** call `cpipe_decision` with the exact decision ID. It opens the owning chat’s
   Hermes clarify form and returns the submitted answer to the same supervisor. Never send a second note.
-  A timeout, dismissal or skipped question leaves the run paused. Do not repeat the question in prose or
-  reopen it on another wake. If the bridge is unavailable, use native `clarify` in the owning chat and
+  A timeout, dismissal or skipped question holds dependent work only. A confirmed delivery failure gets
+  one fresh notification. Never repeat a delivered question. If both attempts fail, use `clarify` in the owning chat and
   relay only an answered submission via `ctl ... note`. Protected operations use their own native approval,
   never a clarification. Preserve refusals.
 - **A "cpipe done" notification** is the final report: relay it as is (PR, head, gates, full-suite comparison,

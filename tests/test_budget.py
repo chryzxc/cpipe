@@ -104,7 +104,7 @@ def test_continue_reuses_the_loaded_skill():
     assert cpipe.SCOPE in ctx.text  # the user's answer to "may I go beyond the named fix?" travels with the run
     reply = cpipe._start(ctx, "fix the date filter")
     assert ctx.text.startswith(cpipe.MARKS[0]) and cpipe.SCOPE in ctx.text
-    assert "route first" in ctx.text and "supervised.md" in ctx.text and reply == ""
+    assert "route first" in ctx.text and "SKILL.md" in ctx.text and reply == ""
     assert ctx.text.endswith("fix the date filter")
     for mode in ("--classic", "--spec", "--parallel", "--kanban", "--inherit", "--budget small",
                  "--kanban --parallel --spec --inherit --budget small", "feedback", "--continue", "--restart"):
@@ -592,20 +592,32 @@ def test_each_mode_is_its_own_command():
     assert "one tracking card" in banner and "not applied" not in banner
     assert "direct profile sessions" in ctx.text
     assert ctx.text.endswith("--kanban --budget small deliver card t-abcd1234 on board sample")
-    assert "Auto mode:" in ctx.text and "supervised.md" in ctx.text
-    for command, flags in (("cpipe", "--kanban"), ("cpipe-spec", ""), ("cpipe-kanban", "--spec")):
-        ctx.commands[command]((flags + " fix it").strip())
-        assert "Auto mode:" in ctx.text and cpipe.ROUTE_FIRST in ctx.text and "supervised.md" in ctx.text
-        assert ("until I agree" in ctx.text) == (command == "cpipe-spec" or flags == "--spec")
-        assert ctx.text.count("\n\n") == 1  # no tracking instructions left in the worker task
-    for flag in ("--parallel", "--inherit", "--classic"):
-        ctx.commands["cpipe-kanban"](flag + " fix it")
-        assert "In-chat mode:" in ctx.text and cpipe.ROUTE_FIRST in ctx.text
-    for name, task in (("cpipe", "fix"), ("cpipe-kanban", "--spec fix"), ("cpipe-spec", "fix"),
-                       ("cpipe-parallel", "fix"), ("cpipe", "--classic fix"), ("cpipe-continue", "")):
-        ctx.commands[name](task)
-        assert ctx.text.count("Hermes clarify") == 1 and "native approval" in ctx.text
-        assert ctx.text.count(cpipe.ROUTE_FIRST) == 1
+    # The skill is the source of the same executable contract for every command, including combinations.
+    from itertools import combinations
+    skill = cpipe.SKILL.read_text()
+    flow = ' '.join(skill.split('## One run\n', 1)[1].split('\n## ', 1)[0].split())
+    assert 'Hermes clarify' in flow and 'hold only dependent' in flow
+    assert 'cpipe.py route' in flow and 'verify' in flow and 'report' in flow
+    flags = ['--kanban', '--spec', '--parallel', '--inherit', '--classic', '--budget small']
+    for size in range(len(flags) + 1):
+        for combination in combinations(flags, size):
+            task = ' '.join((*combination, 'fix it'))
+            ctx.commands['cpipe'](task)
+            prompt, raw = ctx.text.split('\n\n')
+            assert raw == task and prompt.count(flow) == 1, task
+            assert ('until I agree' in prompt) == ('--spec' in combination)
+            assert ('direct profile sessions' in prompt) == ('--kanban' in combination)
+            assert ('--inherit before launching' in prompt) == ('--inherit' in combination)
+            assert ('delegate_task' in prompt) == ('--parallel' in combination)
+            assert 'Auto mode:' not in prompt and 'In-chat mode:' not in prompt
+    for name in ('spec', 'kanban', 'parallel', 'inherit', 'feedback', 'restart', 'continue'):
+        arg = '' if name in ('restart', 'continue') else 'fix it'
+        ctx.commands['cpipe-' + name](arg)
+        alias = ctx.text
+        ctx.commands['cpipe']((cpipe.COMMANDS[name][0] + ' ' + arg).strip())
+        assert alias == ctx.text and alias.count(flow) == 1, name
+        assert alias.count('Hermes clarify') == 1 and 'native approval' in alias
+        assert alias.count(cpipe.ROUTE_FIRST) == 1
     previous = ctx.text
     retired = ctx.commands["cpipe-kanban"]("--role-cards deliver two issues")
     assert "one tracking card" in retired and "no longer supported" in retired
