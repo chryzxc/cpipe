@@ -1162,9 +1162,11 @@ def _bind_form(sid, fields):
         matches = [q for q in questions if q.removeprefix('ASK: ').casefold() == text]
         if not matches:
             labels = set(re.findall(r'\b(?:lane \d+|r\d+)\b', text))
-            matches = [q for q in questions if labels.intersection(re.findall(r'\b(?:lane \d+|r\d+)\b', q.casefold()))]
-        if not matches and len(questions) == len(fields) == 1 and not text:
-            matches = questions
+            if labels:
+                matches = [q for q in questions if labels.issubset(re.findall(r'\b(?:lane \d+|r\d+)\b', q.casefold()))]
+        if not matches and len(questions) == len(fields) == 1:
+            if not text or (questions[0] == checkpoint and checkpoint.removeprefix(f'{run}:') in text):
+                matches = questions
         bound.append(_receipt(run, sid, matches[0]) if len(matches) == 1 else None)
     return bound
 

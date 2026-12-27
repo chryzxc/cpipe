@@ -40,6 +40,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
 """
 
 from collections import Counter
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import shutil
@@ -3403,30 +3404,36 @@ STALL_AT = 1  # runs a stopped lane gets with no new evidence or input before it
 STALE = 1800  # a lane session silent this long is gone: Hermes stopped without ending it
 
 
-_OPEN_STORES: 'ContextVar[list[sqlite3.Connection] | None]' = ContextVar('cpipe_session_stores', default=None)
+_OPEN_STORES: 'ContextVar[Callable[[], Iterator[sqlite3.Connection]] | None]' = ContextVar('cpipe_session_stores', default=None)
 
 
 @contextmanager
 def _session_stores():
-    """Reuse read-only handles within one scheduling pass, never cache owner state between passes."""
-    stores = _OPEN_STORES.get()
-    if stores is not None:
-        yield stores
+    """Open stores on demand, reusing handles but never owner state within a scheduling pass."""
+    active = _OPEN_STORES.get()
+    if active is not None:
+        yield active()
         return
     root = hermes_root()
+    paths = [root / 'state.db', *sorted(root.glob('profiles/*/state.db'))]
+    opened = {}
     with ExitStack() as stack:
-        stores = []
-        for path in [root / 'state.db', *sorted(root.glob('profiles/*/state.db'))]:
-            if path.is_file():
-                try:
-                    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+        def stores():
+            for path in paths:
+                if path not in opened:
+                    if not path.is_file():
+                        continue
+                    try:
+                        db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+                    except sqlite3.Error:
+                        continue
                     stack.callback(db.close)
-                    stores.append(db)
-                except sqlite3.Error:
-                    continue
+                    opened[path] = db
+                yield opened[path]
+
         token = _OPEN_STORES.set(stores)
         try:
-            yield stores
+            yield stores()
         finally:
             _OPEN_STORES.reset(token)
 
@@ -3846,7 +3853,11 @@ def _batch_gate(batch):
     except ScopeError as error:
         return f'ASK: {error}'
     act = [line for line in out if re.match(r"(START|RESUME) \d+$", line)]
-    asks = [line[4:] for line in out if line.startswith("ASK lane ")]
+    asks = []
+    for line in out:
+        if line.startswith('ASK lane '):
+            label, sep, rest = line[4:].partition(': ')
+            asks.extend(label + sep + item for item in rest.split(' | '))
     if act:  # Put work before long questions so the watcher's bounded notice keeps it visible.
         blockers = " · ASK: " + " | ".join(asks) if asks else ""
         return "FIX: " + ", ".join(act) + " (parallel.md, A lane's result)" + blockers

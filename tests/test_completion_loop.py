@@ -629,3 +629,23 @@ def test_checkpoint_does_not_hide_a_second_live_decision(run, monkeypatch):
     plugin._clarified('clarify', {'outcome': 'timed_out'}, 'owner')
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'ASK: lane 4 (#4): choose size')
     assert 'choose size' in plugin._unfinished(session_id='owner', final_response='Pending')['message']
+
+
+def test_form_distinguishes_repeated_labels_in_parallel_lanes(run, monkeypatch):
+    path, facts = run
+    monkeypatch.setattr(facts, 'lanes', lambda *a, **kw: 'ASK lane 1 (#1): R1: format | R2: size\nASK lane 2 (#2): R1: other')
+    gate = facts._batch_gate(path)
+    monkeypatch.setattr(plugin, '_gate', lambda *_: gate)
+    assert plugin._bind_form('owner', [{'question': 'Lane 2 R1?'}, {'question': 'Lane 1 R2?'},
+                                      {'question': 'Lane 3 R2?'}]) == [
+        plugin._receipt(path, 'owner', 'ASK: lane 2 (#2): R1: other'),
+        plugin._receipt(path, 'owner', 'ASK: lane 1 (#1): R2: size'), None]
+
+
+def test_real_checkpoint_question_matches_without_internal_path(run, monkeypatch):
+    path, facts = run
+    facts.note(path, step='Blocked on interface contract decision')
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'FIX: pending')
+    assert plugin._bind_form('owner', [{'question': 'Interface contract decision: which format?'}]) == [
+        plugin._receipt(path, 'owner', plugin._checkpoint_question(path))]
+    assert plugin._bind_form('owner', [{'question': 'Send a summary?'}]) == [None]

@@ -1053,8 +1053,10 @@ class Run:
                  f"git -C {shlex.quote(self.wt)} worktree add --detach {shlex.quote(str(tree))} {self.r['base_sha']}"]
         cloned, prep = [], []
         for dep, lock in zip(c.get("deps", []), c.get("lockfiles", [])):
-            same = (self.git("show", f"{self.r['base_sha']}:{lock}", check=False)
-                    == (Path(self.wt, lock).read_text() if Path(self.wt, lock).is_file() else None))
+            blob = subprocess.run(['git', 'show', f"{self.r['base_sha']}:{lock}"], cwd=self.wt,
+                                  capture_output=True, timeout=600)
+            local = Path(self.wt, lock)
+            same = not blob.returncode and local.is_file() and blob.stdout == local.read_bytes()
             src, dst = shlex.quote(str(Path(self.wt, dep))), shlex.quote(str(tree / dep))
             if same and Path(self.wt, dep).is_dir():
                 prep.append(f"{cow} {src} {dst} || cp -R {src} {dst}")

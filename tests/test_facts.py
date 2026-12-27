@@ -2533,3 +2533,7 @@ def test_batch_checks_each_profile_store_once(tmp_path, monkeypatch, count):
     assert len(opens) == len(set(opens)) == 6
     assert 'START 4' in facts.gate(batch)
     assert len(opens) == 12
+    with connect(tmp_path / 'state.db') as db:
+        db.execute("INSERT INTO sessions VALUES ('owner', 1, NULL, NULL, 1, '{}')")
+    assert facts._session('owner')['id'] == 'owner'
+    assert len(opens) == 13

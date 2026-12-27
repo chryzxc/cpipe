@@ -1169,13 +1169,14 @@ def test_a_coordinator_that_moves_nothing_hands_christian_its_diagnosis(world):
 
 # #6127: the head changed a lockfile, so the base tree could not borrow the worktree's deps, and the install was
 # skipped because the worktree had its own. The base suite died with "jest: not found" on every run.
-def test_the_base_tree_is_installed_when_the_change_edits_a_lockfile(world):
+@pytest.mark.parametrize('changed', [True, False])
+def test_the_base_tree_is_installed_only_for_a_changed_lockfile(world, changed):
     tmp, fake, wt, env = world
     (wt / 'deps.lock').write_text('base\n')
     (wt / 'deps').mkdir()
     (wt / '.gitignore').write_text('report.xml\nbroken\ndeps/\n')
     _git(wt, 'add', '-A'); _git(wt, 'commit', '-q', '-m', 'lock'); _git(wt, 'push', '-q', 'origin', 'HEAD:main'); _git(wt, 'fetch', '-q', 'origin')
-    run = _start(world, {'change_lock': True,
+    run = _start(world, {'change_lock': changed,
                          'full_cmd': 'test -f deps/installed && sh ./suite.sh',
                          'checks_extra': {'lockfiles': ['deps.lock'], 'deps': ['deps'],
                                           'install': {'cmd': 'mkdir -p deps && touch deps/installed', 'cwd': '.'}}})
@@ -1183,7 +1184,7 @@ def test_the_base_tree_is_installed_when_the_change_edits_a_lockfile(world):
     _finish(world, run, 90)
     r = _state(run)
     assert r['baseline']['state'] in ('done', 'cached'), r['baseline']
-    assert 'touch deps/installed' in (run / 'logs' / 'full-base.sh').read_text()
+    assert ('touch deps/installed' in (run / 'logs' / 'full-base.sh').read_text()) == changed
     assert 'heavy mode=exclusive' in (run / 'logs' / 'full-base-deps.check.txt').read_text()
     assert r['full_ok'] == _git(wt, 'rev-parse', 'HEAD')
 
@@ -1426,7 +1427,7 @@ def test_product_question_only_runs_disjoint_review_once(tmp_path, monkeypatch):
 def test_pressure_defers_sibling_checks_not_an_idle_run(monkeypatch):
     monkeypatch.syspath_prepend(str(SUP.parent))
     sup = import_module('supervisor')
-    facts = import_module('cpipe')
+    facts = sup._facts()
     run = sup.Run.__new__(sup.Run)
     run.r = {'procs': {'review': {}}}
     monkeypatch.setattr(facts, '_memory_pressure', lambda: True)
