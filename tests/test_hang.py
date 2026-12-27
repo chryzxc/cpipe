@@ -15,6 +15,23 @@ def _env(tmp_path, **extra):
     return {**os.environ, 'CPIPE_HEAVY_LOCK': str(tmp_path / 'heavy.lock'), **extra}
 
 
+def test_parent_already_established_the_worker_group(tmp_path):
+    # Force the parent-first outcome and model Darwin refusing a second setpgrp.
+    harness = """
+        BEGIN {
+            *CORE::GLOBAL::fork = sub () {
+                my $pid = CORE::fork();
+                POSIX::setpgid(0, 0) or die $! unless $pid;
+                return $pid;
+            };
+            *CORE::GLOBAL::setpgrp = sub { die 'duplicate group setup' };
+        }
+        my $file = shift; do $file; die $@ || $!;
+    """
+    subprocess.run(['perl', '-e', harness, str(BIN / 'limit.pl'), '10', 'perl', '-e',
+                    'exit(getpgrp() == $$ ? 0 : 1)'], env=_env(tmp_path), check=True, timeout=15)
+
+
 def test_a_hung_process_inside_a_heavy_job_is_stopped_and_the_job_carries_on(tmp_path):
     script = tmp_path / 'runner.sh'
     script.write_text('sleep 1000 & wait; echo runner finished the rest\n')

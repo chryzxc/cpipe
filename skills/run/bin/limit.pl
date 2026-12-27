@@ -207,7 +207,8 @@ if ($ENV{CPIPE_SCRATCH_VAR} || $ENV{CPIPE_DISPOSABLE_SCRATCH}
 my $p = fork // die "fork: $!";
 if (!$p) {
   unless ($in_group) {
-    setpgrp or die "setpgrp: $!";
+    # The parent may win between fork and setup. Accept only our own group on failure.
+    getpgrp() == $$ || setpgid(0, 0) || getpgrp() == $$ or die "setpgid: $!";
     $ENV{CPIPE_HEAVY_GROUP_OWNER} = getppid() . ":$$" if $mode;
   }
   setpriority 0, 0, 10;
