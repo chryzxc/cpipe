@@ -4074,10 +4074,18 @@ def _memory_pressure():
         return False  # unknown: retain the configured limit and the heavy-check admission rules
 
 
-def _lane_question(lane, blocker, since):
+def _lane_question(lane, blocker='', since=None, *, step=None):
     question = blocker[5:] if blocker.startswith('ASK: ') else ''
-    if not question and re.fullmatch(r'blocked on .+ decision', step := _now_step(lane), re.I):
-        question = step
+    if not question and re.fullmatch(r'blocked on .+ decision', current := step or _now_step(lane), re.I):
+        if step:  # Live owner: only surface an explicit checkpoint, never a half-written checklist.
+            target = _read(lane / 'run')
+            if not target or (lane.parent / 'hold.json').exists() or (Path(target) / 'hold.json').exists():
+                return ''
+            try:
+                since = (Path(target) / 'now.md').stat().st_mtime
+            except OSError:
+                return ''
+        question = current
     if not question:
         return ''
     inbox = lane / 'inbox.md'
@@ -4211,9 +4219,12 @@ def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch,
         elif s and s["running"]:  # with its time and rounds, so a progress answer has the figures (parallel.md)
             active.append(lane.name)
             workers[lane.name] = sid
+            step = _now_step(lane)
+            if ask := _lane_question(lane, step=step):
+                stalled.append(f'lane {lane.name} (#{label}): {ask}')
             elapsed = max(0, int(now - s["started"]) // 60)
             state = "running" if compact and lane.name != report_of else (
-                f"running · {_now_step(lane)} · {elapsed} min" + _lane_rounds(lane))
+                f"running · {step} · {elapsed} min" + _lane_rounds(lane))
             running += 1
         elif ((batch / 'hold.json').exists() or
                 ((target := _read(lane / 'run')) and (Path(target) / 'hold.json').exists())):

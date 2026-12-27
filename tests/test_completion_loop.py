@@ -534,3 +534,9 @@ def test_multiple_logical_questions_do_not_share_a_receipt(run, monkeypatch):
     assert plugin._asked('owner', 'ASK: R1: format')
     assert not plugin._asked('owner', 'ASK: R2: scope')
     assert plugin._asked('owner', 'FIX: tests · ASK: R1: format')
+
+
+def test_only_dispatcher_opens_interactive_lane_decision(run, monkeypatch):
+    monkeypatch.setattr(plugin, '_subagent', lambda sid: True)
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'ASK: export format')
+    assert plugin._unfinished(session_id='owner', final_response='Decision relayed to parent.') is None

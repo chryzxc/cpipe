@@ -195,3 +195,30 @@ def test_memory_signals_are_sampled_per_admission(monkeypatch):
     monkeypatch.setattr(scheduler.sys, 'platform', 'darwin')
     monkeypatch.setattr(scheduler.subprocess, 'check_output', lambda *a, **kw: '2')
     assert scheduler._memory_pressure()
+
+
+def test_live_lane_surfaces_new_decision_without_surrendering_its_slot(batch, monkeypatch):
+    monkeypatch.setattr(scheduler, '_memory_pressure', lambda: False)
+    lane = batch / '1'
+    target = batch / 'target'
+    target.mkdir()
+    (lane / 'run').write_text(str(target))
+    (lane / 'session').write_text('worker')
+    worker(batch, time.time() - 30)
+    checkpoint = target / 'now.md'
+    checkpoint.write_text('Step: blocked on export format decision\n')
+    assert scheduler.lanes(batch, 1).endswith('WAIT')
+    gate = scheduler.gate(batch)
+    assert gate.startswith('WAIT: lanes active;') and 'export format' in gate
+    assert 'RESUME' not in gate
+    assert scheduler.lanes(batch, 2, record=False).endswith('START 2')
+    (target / 'hold.json').write_text('{}')
+    assert not scheduler.gate(batch).startswith('WAIT: lanes active;')
+    (target / 'hold.json').unlink()
+    inbox = lane / 'inbox.md'
+    inbox.write_text('Answer: CSV')
+    os.utime(inbox, (time.time() + 1,) * 2)
+    assert not scheduler.gate(batch).startswith('WAIT: lanes active;')
+    checkpoint.write_text('Step: blocked on delimiter decision\n')
+    os.utime(checkpoint, (time.time() + 2,) * 2)
+    assert 'delimiter' in scheduler.gate(batch)

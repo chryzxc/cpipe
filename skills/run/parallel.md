@@ -64,6 +64,8 @@ setup and untouched work. These are scheduling hints, not a pass. Only a checked
 dependency. Record only
 eligible lanes you can launch now, once per refill, and launch them together. Never record skipped or held
 lanes. Explicit recorded limits persist. Handle each ASK separately, even on a mixed FIX.
+A live lane can signal `Step: blocked on <subject> decision` while it works on something else. Surface the
+question in this chat, relay the answer to its inbox and keep its slot. Do not redispatch that lane.
 When only blockers remain, do not poll. For an existing worker with its checkpoint still visible, prefer
 continuing that same finished delegate with only new evidence and the lane brief path over cold startup.
 Do not end a worker for routine intermediate checks it can finish within its turn; retain notifications

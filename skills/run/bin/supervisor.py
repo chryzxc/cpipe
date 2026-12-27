@@ -1431,6 +1431,8 @@ class Run:
             for role in hold.get("selected", ("review", "security")):
                 if gates.get(role, True) or role in hold["attempted"] or role in r["procs"]:
                     continue
+                if not self.can_overlap():
+                    break
                 hold["attempted"].append(role)
                 self.launch(role, fresh=True, extra={"range": f"{r['base_sha']}..{h}", "head": h,
                                                      "prior": r.get(f"{role}_findings") or "None."})

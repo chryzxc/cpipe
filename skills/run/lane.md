@@ -67,8 +67,8 @@ under SKILL.md § One run. Apply `SKILL.md` Route to this issue alone. This lane
   coverage (`steps/review.md`, Every change is reviewed), including on resume. For other limits, record explicit
   permission past a cap with `grant` (`spec.md`, Permission) before launch.
 - **Decisions.** This lane cannot ask interactively. Immediately surface a new question and recommendation
-  or exact protected action to the dispatcher via the checkpoint and handoff. Record `Step: blocked on
-  <subject> decision` for a choice. Keep independent work moving. The dispatcher asks in the owning chat;
+  or exact protected action to the dispatcher via the checkpoint and handoff. For a choice, record the following on one line:
+  `Step: blocked on <subject> decision`. Keep independent work moving. The dispatcher asks in the owning chat;
   consume only the matching answer from the inbox. Never retry, rephrase or reroute a provider refusal,
   treat an inbox note as native tool approval, or require the user to open a lane chat.
 - **Only this issue.** Never touch another lane's branch, worktree or pull request. Before a merge, update this

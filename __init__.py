@@ -975,6 +975,9 @@ def _unfinished(session_id="", final_response="", user_message="", **_):
             return None
 
         verdict = _gate(run, session_id)
+        # A delegate hands off decisions to its dispatcher, which owns interactive delivery.
+        if _decision(verdict) and _subagent(session_id):
+            return None
         prompt = _decision(verdict) and not _asked(session_id, verdict)
         if refill := _refill(run, verdict):
             return {"action": "continue", "message": _their_word(run, user_message) + _refusal_rejected(run) +

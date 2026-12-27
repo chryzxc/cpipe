@@ -1090,6 +1090,10 @@ def test_disjoint_review_during_decision_is_not_approval(tmp_path, monkeypatch):
     run.checks = lambda: {}
     run.reap = lambda: None
     run.launch = lambda role, **kw: run.r['procs'].update({role: {}})
+    monkeypatch.setattr(run, 'can_overlap', lambda: False)
+    run.step()
+    assert set(run.r['procs']) == {'coordinate'} and not run.r['static_attempts']['attempted']
+    monkeypatch.setattr(run, 'can_overlap', lambda: True)
     run.step()
     assert set(run.r['procs']) == {'coordinate', 'review', 'security'}
     assert run.r['procs']['review']['static_only'] and not run.gate_state('tip')['review']
