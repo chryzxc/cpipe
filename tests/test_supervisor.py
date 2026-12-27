@@ -203,8 +203,12 @@ def _start(world, scenario=None, *flags, run_name='run', branch='fix/thing'):
     return run
 
 
-def _loop(world, run):
-    return subprocess.Popen([sys.executable, str(SUP), 'run', str(run)], env=world[3],
+def _loop(world, run, pressure=None):
+    cmd = [sys.executable, str(SUP)]
+    if pressure is not None:
+        cmd = [sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv.pop(1)); import supervisor as s; '
+               f's._facts()._memory_pressure = lambda: {pressure!r}; sys.exit(s.main(sys.argv[1:]))', str(SUP.parent)]
+    return subprocess.Popen([*cmd, 'run', str(run)], env=world[3],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -225,8 +229,8 @@ def _lines(path):
     return [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
 
 
-def _finish(world, run, timeout=60):
-    p = _loop(world, run)
+def _finish(world, run, timeout=60, *, pressure=None):
+    p = _loop(world, run, pressure)
     try:
         assert _wait(lambda: _state(run)['state'] == 'closed', timeout), json.dumps(_state(run), indent=1)[-3000:]
         assert p.wait(10) == 0
@@ -1313,10 +1317,12 @@ def test_a_long_run_moves_to_a_new_builder_session_with_a_handoff(world):
     assert _state(run)['review_ok'] == _git(world[2], 'rev-parse', 'HEAD')
 
 
-@pytest.mark.parametrize('touch,passes', [({}, 2), ({'2': 'server/routes/a.js'}, 3)])
-def test_security_repeats_only_for_relevant_fixes_and_always_passes_the_final_head(world, touch, passes):
+# Under pressure, review runs first; rejected heads are replaced before the sibling check starts.
+@pytest.mark.parametrize('touch,pressure,passes', [({}, False, 2), ({'2': 'server/routes/a.js'}, False, 3),
+                                                  ({'2': 'server/routes/a.js'}, True, 1)])
+def test_security_repeats_only_for_relevant_fixes_and_always_passes_the_final_head(world, touch, pressure, passes):
     run = _start(world, {'security_flag': True, 'review': ['changes', 'changes', 'approve'], 'touch': touch})
-    _finish(world, run, 90)
+    _finish(world, run, 90, pressure=pressure)
     assert len(_calls(world, 'review')) == 3 and len(_calls(world, 'security')) == passes
     r, head = _state(run), _git(world[2], 'rev-parse', 'HEAD')
     last = (run / 'briefs' / f'security-{passes}.md').read_text()
