@@ -1,7 +1,7 @@
 ---
 name: run
 description: "Deliver a code task unattended: plan, test, build, review."
-version: 5.8.0
+version: 5.9.0
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
@@ -48,6 +48,7 @@ approval for protected tools. Resume from verified evidence without a second own
   consequential unresolved decisions in one Hermes clarify form up front. Plan internally; do not seek plan approval.
   In every mode use `clarify` for workflow decisions, not text. Batch up to five independent questions
   with separate choices (recommended first), naming each action and target. Never repeat on wakes.
+  Keep the exact question or its unique lane/requirement label so each answer matches its own item.
   For new decisions dispatch independent work first, ask immediately and hold only dependent items.
   Apply only submitted, answered items. For protected tools use Hermes native approval, never a chat substitute.
   Unless asked for silence, relay new worker results, findings and blockers in the conversation.

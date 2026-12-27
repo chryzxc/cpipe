@@ -2509,3 +2509,27 @@ def test_gate_names_existing_tests_never_run_and_a_loosened_null_check(tmp_path,
     item = facts._items(run)[-1]
     facts.track(run, "set", [item["id"], "done", "proof null body"])
     assert "null check" not in facts.gate(run)
+
+
+@pytest.mark.parametrize('count', [13, 33])
+def test_batch_checks_each_profile_store_once(tmp_path, monkeypatch, count):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    batch = tmp_path / 'batch'
+    batch.mkdir()
+    for n in range(1, count + 1):
+        lane = batch / str(n)
+        lane.mkdir()
+        (lane / 'brief.md').write_text(f'# Issue #{n}')
+    for directory in [tmp_path, *(tmp_path / 'profiles' / str(i) for i in range(5))]:
+        directory.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(directory / 'state.db')
+        db.executescript('CREATE TABLE sessions(id,started_at,ended_at,end_reason,last_activity_at,model_config);'
+                         'CREATE TABLE messages(session_id,role,content);')
+        db.close()
+    (batch / 'selected-lanes.json').write_text('["4","5"]')
+    opens, connect = [], sqlite3.connect
+    monkeypatch.setattr(sqlite3, 'connect', lambda path, **kw: opens.append(path) or connect(path, **kw))
+    assert 'START 4' in facts.gate(batch)
+    assert len(opens) == len(set(opens)) == 6
+    assert 'START 4' in facts.gate(batch)
+    assert len(opens) == 12

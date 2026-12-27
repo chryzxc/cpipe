@@ -40,7 +40,8 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
 """
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import shutil
 import hashlib
 import importlib.util
@@ -1547,7 +1548,36 @@ def _usage_members(run_dir, coordinators=()):
     enrolled.update((profile, ident) for ident in ids if ident == sid or ident not in known)
     members = set(enrolled)
     warnings, fresh = [], set()
-    for log in (Path(run_dir) / "logs").glob("*.txt"):
+    # A parallel run has one ledger. Follow only direct lane registrations, not arbitrary descendant sessions.
+    sources = {Path(run_dir)}
+    delegates = set()
+    for brief in Path(run_dir).glob('*/brief.md'):
+        lane = brief.parent
+        if lane.is_symlink() or not lane.name.isdecimal():
+            continue
+        owners = {_read(lane / name) for name in ('session', 'last-session')} - {''}
+        profiles = {}
+        if pointer := _read(lane / 'run'):
+            child = Path(pointer)
+            if not child.is_absolute() or not child.is_dir():
+                warnings.append('lane run unavailable')
+            else:
+                sources.add(child)
+                owners.update(_read(child / 'chats').split())
+                capture = child / 'usage-start.json'
+                if capture.is_file():
+                    try:
+                        snapshot = _usage_snapshot(capture)
+                        profiles = {ident: who for who, ident in snapshot['coordinators']}
+                        owners.update(profiles)
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                        warnings.append('lane usage capture unreadable')
+        if not owners and (pointer or (lane / 'started').exists()):
+            warnings.append('lane identity incomplete')
+        delegates.update((profiles.get(ident, profile), ident) for ident in owners)
+    delegates -= enrolled
+    members.update(delegates)
+    for log in (p for source in sources for p in (source / 'logs').glob('*.txt')):
         # step.sh saves the query next to the launch log. Legacy built-in role names need a trailer.
         launched = log.with_name(f"query-{log.stem}.md").is_file()
         if not launched and not re.fullmatch(r"(?:plan|build|qa|review|security|design|explore)(?:-\d+)?\.txt", log.name):
@@ -1569,7 +1599,7 @@ def _usage_members(run_dir, coordinators=()):
                 warnings.append("role launch identity incomplete")
         except OSError:
             warnings.append("role launch identity unreadable")
-    return members, enrolled, warnings, fresh
+    return members, enrolled, warnings, fresh, delegates
 
 
 def _usage_store_key(path, root):
@@ -1579,7 +1609,7 @@ def _usage_store_key(path, root):
     return "profiles/default" if path.parent.name == "default" else path.parent.name
 
 
-def _usage_read(tree, members):
+def _usage_read(tree, members, *, start):
     """Read-only, transaction-consistent counters per store; candidates are not run membership."""
     root = hermes_root()
     stores, warnings = {}, []
@@ -1602,12 +1632,12 @@ def _usage_read(tree, members):
                 fields = ", ".join(name if name in columns else "NULL AS " + name for name in names)
                 ids = [ident for who, ident in members if who == profile or
                        (profile == "profiles/default" and who == "default")]
-                where = "cwd = ? OR substr(cwd, 1, ?) = ?"
-                args = [tree, len(tree) + 1, tree + "/"]
+                where = ["cwd = ? OR substr(cwd, 1, ?) = ?"] if start else []
+                args = [tree, len(tree) + 1, tree + "/"] if start else []
                 if ids:
-                    where += " OR id IN (" + ",".join("?" for _ in ids) + ")"
+                    where.append("id IN (" + ",".join("?" for _ in ids) + ")")
                     args += ids
-                found = db.execute("SELECT " + fields + " FROM sessions WHERE " + where, args).fetchall()
+                found = db.execute("SELECT " + fields + " FROM sessions WHERE " + " OR ".join(where or ["0"]), args).fetchall()
                 ledger_columns = {r[1] for r in db.execute("PRAGMA table_info(session_model_usage)")}
                 ledger_ok = {"session_id", "model", "task", "billing_provider", *COUNTERS} <= ledger_columns
                 sessions = {}
@@ -1634,9 +1664,10 @@ def _usage_read(tree, members):
     return stores, warnings
 
 
-def _usage_snapshot(path, tree):
+def _usage_snapshot(path, tree=None):
     data = json.loads(path.read_text())
-    if data["version"] not in (2, 3) or data["worktree"] != tree:
+    if (data["version"] not in (2, 3) or not isinstance(data["worktree"], str)
+            or tree is not None and data["worktree"] != tree):
         raise ValueError("capture belongs to a different worktree or schema")
     if not isinstance(data["stores"], dict) or not isinstance(data["coordinators"], list):
         raise ValueError("invalid capture")
@@ -1750,8 +1781,14 @@ def cost(run_dir, worktree, start=False, *, final=False, reopen=False):
 
 
 def _cost_live(run_dir, tree, snapshot, data, *, start=False):
-    members, coordinators, warnings, fresh = _usage_members(run_dir, data["coordinators"] if data else ())
-    current, errors = _usage_read(tree, members)
+    members, coordinators, warnings, fresh, delegates = _usage_members(run_dir, data["coordinators"] if data else ())
+    current, errors = _usage_read(tree, members, start=start)
+
+    def new_session(owner, session):
+        # A delegate may have a parent. Only its own ledger (never inherited totals) starts at zero.
+        return ((owner in fresh and not session['parent']) or
+                (owner in delegates and session['source'] == 'ledger'))
+
     warnings += errors
     if start:
         before = json.dumps(data, sort_keys=True) if data else ""
@@ -1764,8 +1801,7 @@ def _cost_live(run_dir, tree, snapshot, data, *, start=False):
             for ident, session in store["sessions"].items():
                 if ident not in baseline["sessions"]:
                     captured = dict(session, captured=store["captured"])
-                    if ((profile, ident) in fresh and not session["parent"] and
-                            session["started"] >= baseline["captured"]):
+                    if new_session((profile, ident), session) and session["started"] >= baseline["captured"]:
                         captured.update(rows={}, captured=baseline["captured"])
                     baseline["sessions"][ident] = captured
         data["errors"] = sorted(set(data["errors"] + warnings))
@@ -1800,10 +1836,10 @@ def _cost_live(run_dir, tree, snapshot, data, *, start=False):
         captured_store = data["stores"].get(profile)
         baseline = captured_store["sessions"].get(ident) if captured_store else None
         if baseline is None:
-            if session["parent"]:
+            if session["parent"] and not new_session(owner, session):
                 warnings.append(profile + ": inherited counters uncertain; missing baseline")
                 continue
-            if not captured_store or session["started"] < captured_store["captured"] or owner not in fresh:
+            if not captured_store or session["started"] < captured_store["captured"] or not new_session(owner, session):
                 warnings.append(profile + ": missing baseline")
                 continue
             baseline = {"source": session["source"], "rows": {}, "captured": captured_store["captured"]}
@@ -3367,35 +3403,59 @@ STALL_AT = 1  # runs a stopped lane gets with no new evidence or input before it
 STALE = 1800  # a lane session silent this long is gone: Hermes stopped without ending it
 
 
+_OPEN_STORES: 'ContextVar[list[sqlite3.Connection] | None]' = ContextVar('cpipe_session_stores', default=None)
+
+
+@contextmanager
+def _session_stores():
+    """Reuse read-only handles within one scheduling pass, never cache owner state between passes."""
+    stores = _OPEN_STORES.get()
+    if stores is not None:
+        yield stores
+        return
+    root = hermes_root()
+    with ExitStack() as stack:
+        stores = []
+        for path in [root / 'state.db', *sorted(root.glob('profiles/*/state.db'))]:
+            if path.is_file():
+                try:
+                    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+                    stack.callback(db.close)
+                    stores.append(db)
+                except sqlite3.Error:
+                    continue
+        token = _OPEN_STORES.set(stores)
+        try:
+            yield stores
+        finally:
+            _OPEN_STORES.reset(token)
+
+
 def _session(sid):
     """A session as Hermes recorded it, followed through its compactions, from whichever profile's store has it:
     {id, started, ended, running, chat} (chat: the user's own chat, not a sub-agent), or None."""
-    root = hermes_root()
+    if not sid:
+        return None
     cols = "id, started_at, ended_at, end_reason, last_activity_at, model_config"
-    for path in [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]:
-        if not (sid and path.is_file()):
-            continue
-        try:
-            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+    with _session_stores() as stores:
+        for db in stores:
             try:
                 row, seen = db.execute(f"SELECT {cols} FROM sessions WHERE id = ?", (sid,)).fetchone(), set()
                 while row and row[2] and row[3] == "compression" and row[0] not in seen:
                     seen.add(row[0])
                     row = db.execute(f"SELECT {cols} FROM sessions WHERE parent_session_id = ? "
                                      "ORDER BY started_at DESC LIMIT 1", (row[0],)).fetchone() or row
-            finally:
-                db.close()
-        except sqlite3.Error:
-            continue
-        if not row:
-            continue
-        try:
-            sub = bool(json.loads(row[5] or "{}").get("_delegate_from"))
-        except (ValueError, AttributeError):
-            sub = False
-        heard = row[4] or row[1] or 0
-        return {"id": row[0], "started": row[1] or 0, "ended": row[2], "chat": not sub,
-                "running": row[2] is None and time.time() - heard < STALE}
+            except sqlite3.Error:
+                continue
+            if not row:
+                continue
+            try:
+                sub = bool(json.loads(row[5] or "{}").get("_delegate_from"))
+            except (ValueError, AttributeError):
+                sub = False
+            heard = row[4] or row[1] or 0
+            return {"id": row[0], "started": row[1] or 0, "ended": row[2], "chat": not sub,
+                    "running": row[2] is None and time.time() - heard < STALE}
     return None
 
 
@@ -3689,26 +3749,20 @@ def _last_reply(sid):
 def _lane_session(lane, since, live_only=False):
     """Prefer the newest running delegate matching the lane goal since `since`. Without a registered owner,
     fall back to the newest ended delegate unless live_only is set."""
-    root = hermes_root()
     # A dispatcher may name the lane directory instead of its brief. Match whole paths only.
     goal = re.compile(r"(?:^|[\s/`'\"])" + re.escape(lane) +
                       r"(?:/brief\.md|/)?(?=[\s`'\",;:)]|\.(?:\s|$)|$)")
     matches = []
-    for path in [root / "state.db", *sorted(root.glob("profiles/*/state.db"))]:
-        if not path.is_file():
-            continue
-        try:
-            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+    with _session_stores() as stores:
+        for db in stores:
             try:
                 db.create_function("lane_goal", 1, lambda text: int(bool(goal.search(str(text)))))
                 matches.extend(db.execute(
                     "SELECT s.id, s.started_at FROM sessions s WHERE s.started_at >= ? AND EXISTS (SELECT 1 FROM "
                     "messages m WHERE m.session_id = s.id AND m.role = 'user' AND instr(m.content, ?) "
                     "AND lane_goal(m.content))", (since, lane)))
-            finally:
-                db.close()
-        except sqlite3.Error:
-            continue
+            except sqlite3.Error:
+                continue
     ended = None
     for sid, _ in sorted(matches, key=lambda row: row[1], reverse=True):
         owner = _session(sid)
@@ -4097,6 +4151,7 @@ def _lane_question(lane, blocker='', since=None, *, step=None):
     return question
 
 
+@_session_stores()
 def _lanes(batch, at_once, report_of, record, compact, render_context, dispatch, taken):
     rows, todo, running, queued, now, needed, stalled = [], [], 0, [], time.time(), set(), []
     capacity = batch / "at-once"

@@ -21,7 +21,9 @@ a new one goes back to the builder and the whole local pipeline runs again. read
 Any ctl order from Christian overrides those gates (`skip ci` ends the CI stage).
 """
 import fcntl
+from functools import lru_cache
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -471,20 +473,21 @@ class Run:
         self.event("rerun", name=name)
 
     # -- tracked processes (workers, checks); detached from us so a supervisor restart never kills them
-    def spawn(self, name, argv, log, cwd, **meta):
+    def spawn(self, name, argv, log, cwd, *, lease=None, **meta):
         log = Path(log)
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("")
         q = shlex.quote(str(log))
         script = f'{shlex.join(map(str, argv))} >>{q} 2>&1; echo "exit $?" >>{q}'
-        if name == "baseline":
-            # A caught trap runs after the foreground script (including its queued cleanup), without
-            # making the child ignore signals. An outside interruption is retried, not recorded as a failure.
-            interrupted = f"printf '\\n%s\\n' {shlex.quote(BASELINE_INTERRUPTED)} >>{q}; exit 124"
-            script = f"trap {shlex.quote(interrupted)} INT TERM; {script}"
         env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_SESSION")}
         env.update(CPIPE_RUN=str(self.dir), CPIPE_STEP=name)
-        p = subprocess.Popen(["sh", "-c", script], cwd=cwd, start_new_session=True, env=env,
+        command = ["sh", "-c", script]
+        if name == "baseline":
+            # The detached wrapper owns the lock even if the supervisor restarts. Its children never inherit it.
+            command = [sys.executable, str(BIN / 'supervisor.py'), '_baseline', str(log),
+                       self.r['baseline']['cache'], *argv]
+        p = subprocess.Popen(command, cwd=cwd, start_new_session=True, env=env,
+                             pass_fds=(lease.fileno(),) if lease is not None else (),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.r.setdefault("procs", {})[name] = {"pid": p.pid, "start": pstart(p.pid), "log": str(log),
                                                  "began": now(), **meta}
@@ -499,8 +502,7 @@ class Run:
         """Defer additional checks while the host is under pressure. Re-sample on the next tick."""
         if not self.r.get('procs'):
             return True
-        from cpipe import _memory_pressure
-        return not _memory_pressure()
+        return not _facts()._memory_pressure()
 
     def pending(self, name):
         """Running, or exited after this tick's reap(): its result is still unread, so it must not start again."""
@@ -993,36 +995,46 @@ class Run:
                              str(self.dir / "logs" / f"quick-{h[:10]}.check.txt"), "sh", str(script)],
                    self.dir / "logs" / f"quick-{h[:10]}.txt", self.wt, head=h)
 
-    def baseline_key(self):
-        c = self.checks() or {}
-        r = self.r
-        parts = [r["repo"], r["base_sha"], json.dumps(c.get("full", {}), sort_keys=True)]
-        for lf in c.get("lockfiles", []):
-            parts.append(self.git("show", f"{r['base_sha']}:{lf}", check=False) or "")
-        if c.get("runtime"):
-            parts.append(sh(["sh", "-c", c["runtime"]], cwd=self.wt, check=False).stdout.strip())
-        return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:20]
+    def baseline_key(self, c=None):
+        if c is None:
+            c = self.checks() or {}
+        # The immutable base fixes the contents; the paths, preparation and runtime must also agree.
+        parts = [self.r['repo'], self.r['base_sha'], sys.platform, os.uname().machine,
+                 {k: c.get(k) for k in ('full', 'install', 'deps', 'lockfiles', 'runtime')},
+                 {k: os.getenv(k) for k in ('PATH', 'CI', 'NODE_ENV', 'NODE_OPTIONS', 'TZ', 'LANG', 'LC_ALL')}]
+        if c.get('runtime'):
+            try:
+                probe = sh(['sh', '-c', c['runtime']], cwd=self.wt, check=False, timeout=30)
+                if probe.returncode or not probe.stdout.strip():
+                    return None
+                parts.append(probe.stdout.strip())
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+        return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:24]
 
     def start_baseline(self):
-        """The base result once per (repo, base, lockfiles, runtime, command), shared by every run; computed while
-        the builder works, never at verify. Dependencies are cloned copy-on-write from the worktree when the
-        lockfile matches, else installed."""
+        """One producer per compatible base. Other runs do independent work and try again next tick."""
         c = self.checks()
-        key = self.baseline_key()
-        cached = CACHE / "baselines" / f"{key}.json"
-        dest = self.dir / "results" / "full.base.json"
+        key = self.baseline_key(c)
+        if not key:  # An unknown runtime can still run its own check, never share its result.
+            return self._start_baseline(c, 'private', None, None)
+        cached = CACHE / 'baselines' / f'{key}.json'
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        with cached.with_suffix('.lock').open('a') as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            self._start_baseline(c, key, cached, lease)
+
+    def _start_baseline(self, c, key, cached, lease):
+        dest = self.dir / 'results' / 'full.base.json'
         dest.parent.mkdir(exist_ok=True)
-        try:
-            result = cached.read_text()
-            good = not json.loads(result).get("incomplete")
-        except (OSError, ValueError, AttributeError):
-            good = False
-        if good:
+        if cached and (result := _complete_base(cached)):
             atomic_write(dest, result)
-            self.r["baseline"] = {"key": key, "state": "cached"}
-            self.event("baseline", how="cached", key=key)
+            self.r['baseline'] = {'key': key, 'state': 'cached', 'cache': str(cached)}
+            self.event('baseline', how='cached', key=key)
             return
-        # Share completed reports, never a mutable worktree: two cache misses can run concurrently.
         run_key = hashlib.sha256(os.fsencode(self.dir.resolve())).hexdigest()[:20]
         tree = CACHE / "trees" / f"{key}-{run_key}"
         full = c["full"]
@@ -1069,8 +1081,8 @@ class Run:
                   f"--log {shlex.quote(str(self.dir / 'logs' / 'full-base.check.txt'))}"]
         script = self.dir / "logs" / "full-base.sh"
         atomic_write(script, "\n".join(lines) + "\n")
-        self.r["baseline"] = {"key": key, "state": "running", "cache": str(cached)}
-        self.spawn("baseline", ["sh", str(script)], self.dir / "logs" / "full-base.txt", self.wt)
+        self.r["baseline"] = {"key": key, "state": "running", "cache": str(cached) if cached else ""}
+        self.spawn("baseline", ["sh", str(script)], self.dir / "logs" / "full-base.txt", self.wt, lease=lease)
 
     def start_full(self, h):
         c = self.checks()
@@ -1338,9 +1350,6 @@ class Run:
         except (OSError, ValueError):
             ok = False
         self.r["baseline"]["state"] = "done" if ok else "failed"
-        if ok and self.r["baseline"].get("cache"):
-            cached = Path(self.r["baseline"]["cache"])
-            atomic_write(cached, json.dumps(data) + "\n")
         if not ok:
             if dest.exists():
                 dest.replace(dest.with_name("full.base.failed.json"))
@@ -2031,11 +2040,55 @@ def status(argv):
               f"{r['ci'].get('line', '')}")
 
 
+@lru_cache(maxsize=1)
+def _facts():
+    # The plugin package and the sibling CLI both have the import name cpipe.
+    spec = importlib.util.spec_from_file_location('cpipe_facts', BIN / 'cpipe.py')
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _complete_base(path):
+    try:
+        raw = path.read_text()
+        record = _facts()._result_record(path, content=raw)
+        if record and record.get('source') and record['exit_code'] in (0, 1, 2):
+            return raw
+    except (OSError, ValueError):
+        pass
+
+
+def _baseline(log, cache, *cmd):
+    """Publish before releasing the lease, never between child exit and the next supervisor tick."""
+    interrupted = False
+
+    def stop(*_):
+        nonlocal interrupted
+        interrupted = True
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, stop)
+    with Path(log).open('a') as out:
+        code = subprocess.call(cmd, stdout=out, stderr=out)
+        if not interrupted and not code and cache:
+            raw = _complete_base(Path(os.environ['CPIPE_RUN']) / 'results' / 'full.base.json')
+            if raw:
+                try:
+                    atomic_write(cache, raw)
+                except OSError as exc:
+                    print(f'Cache unavailable: {exc}', file=out)
+        print('\n' + (BASELINE_INTERRUPTED if interrupted else f'exit {code}'), file=out)
+
+
 def main(argv):
     if not argv:
         raise SystemExit(__doc__)
     cmd, rest = argv[0], argv[1:]
-    if cmd == "start":
+    if cmd == "_baseline":
+        _baseline(*rest)
+    elif cmd == "start":
         start(rest)
     elif cmd == "run":
         return loop(rest[0])

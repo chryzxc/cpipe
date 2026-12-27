@@ -22,6 +22,10 @@ Before launch, reconcile the request with the code and prior decisions. Batch un
    (create it).
 3. Ready the worktree's dependencies when the lockfile's install is missing (`worktree-gateway` covers env files
    and installs). Do not run any test suite here: the supervisor computes the base result itself.
+   Concurrent runs share one base check when the repository, base commit, platform, suite, dependency
+   setup, lockfile paths and runtime settings match. Each head still needs its own checks. If versions
+   vary, set `runtime` in the checks file to a command that prints non-sensitive version information.
+   A failed or empty probe disables sharing. Interrupted or incomplete results are not reused.
 
 ## 2. Start it
 

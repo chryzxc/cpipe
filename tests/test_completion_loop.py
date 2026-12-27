@@ -530,6 +530,7 @@ def test_halt_cancels_recovery_ticket(run):
 def test_multiple_logical_questions_do_not_share_a_receipt(run, monkeypatch):
     monkeypatch.setattr(plugin, '_ASKED', {})
     monkeypatch.setattr(plugin, '_ASKED_FOR', {})
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'ASK: R1: format')
     plugin._clarified('clarify', {'outcome': 'cancelled'}, 'owner')
     assert plugin._asked('owner', 'ASK: R1: format')
     assert not plugin._asked('owner', 'ASK: R2: scope')
@@ -540,3 +541,91 @@ def test_only_dispatcher_opens_interactive_lane_decision(run, monkeypatch):
     monkeypatch.setattr(plugin, '_subagent', lambda sid: True)
     monkeypatch.setattr(plugin, '_gate', lambda *_: 'ASK: export format')
     assert plugin._unfinished(session_id='owner', final_response='Decision relayed to parent.') is None
+
+
+def test_form_receipts_follow_the_questions_not_the_next_gate(run, monkeypatch):
+    path, _ = run
+    chat = Chat()
+    plugin.register(chat)
+    questions = ['lane 1 (#1): choose format', 'lane 2 (#2): choose size']
+    gate = ['ASK: ' + ' | '.join(questions)]
+    monkeypatch.setattr(plugin, '_gate', lambda *_: gate[0])
+    call = dict(session_id='owner', tool_name='clarify', tool_call_id='one',
+                args={'questions': [{'question': q} for q in reversed(questions)]})
+    chat.hooks['pre_tool_call'](**call)
+    gate[0] = 'ASK: lane 3 (#3): choose name'
+    chat.hooks['post_tool_call'](**call, result={'outcome': 'submitted', 'responses': [
+        {'status': 'answered', 'user_response': 'private answer'}, {'status': 'skipped'}]})
+    assert 'choose name' in plugin._unfinished(session_id='owner', final_response='Pending')['message']
+    plugin._ASKED.clear()
+    plugin._ASKED_FOR.clear()
+    for question, status in zip(questions, ['open', 'answered']):
+        assert plugin._asked('owner', 'ASK: ' + question)
+        assert json.loads(plugin._receipt(path, 'owner', 'ASK: ' + question).read_text())['status'] == status
+    assert all('private answer' not in p.read_text() for p in (path / 'decisions').iterdir())
+    gate[0] += ' | ' + questions[0]
+    prompt = plugin._unfinished(session_id='owner', final_response='Pending')['message']
+    assert 'choose name' in prompt and 'choose format' not in prompt
+
+
+def test_repeated_context_is_scoped_and_recoverable(run):
+    chat = Chat()
+    plugin.register(chat)
+    hook = chat.hooks['transform_tool_result']
+    args = dict(tool_name='skill_view', args={'name': 'cpipe:run'}, session_id='owner', turn_id='t')
+    text = json.dumps({'success': True, 'content': 'long rule ' * 500})
+    assert hook(**args, result=text) in (None, text)
+    assert len(hook(**args, result=text)) < 300
+    assert hook(**args, result=text) in (None, text)
+    assert hook(**args, result=text + ' ') in (None, text + ' ')
+    for change in [dict(session_id='other'), dict(turn_id='next'), dict(args={'name': 'other'})]:
+        assert hook(**(args | change), result=text) in (None, text)
+
+
+def test_waiting_lanes_use_monitor_without_an_idle_model_retry(run, monkeypatch):
+    chat = Chat()
+    plugin.register(chat)
+    monitors = []
+    monkeypatch.setattr(plugin, '_monitor', lambda *args: monitors.append(args))
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'WAIT: lanes 1 running')
+    monkeypatch.setattr(plugin, '_waiting', lambda *_: False)
+    assert plugin._unfinished(session_id='owner', final_response='⏳ Waiting') is None
+    chat.turn('one', '⏳ Waiting')
+    assert monitors and not chat.queued
+
+
+def test_unrelated_form_cannot_silence_live_question(run, monkeypatch):
+    chat = Chat()
+    plugin.register(chat)
+    gate = 'WAIT: lanes active; preserve blockers: lane 2 (#2): choose size'
+    monkeypatch.setattr(plugin, '_gate', lambda *_: gate)
+    call = dict(session_id='owner', tool_name='clarify', tool_call_id='other',
+                args={'questions': [{'question': 'How should the report look?'}]})
+    chat.hooks['pre_tool_call'](**call)
+    chat.hooks['post_tool_call'](**call, result={'outcome': 'cancelled'})
+    assert not plugin._asked('owner', gate)
+
+
+def test_repeated_completion_does_not_spend_a_retry_or_hide_changes(run, monkeypatch):
+    path, _ = run
+    chat = Chat()
+    plugin.register(chat)
+    gate = ['FIX: record proof']
+    monkeypatch.setattr(plugin, '_gate', lambda *_: gate[0])
+    notice = '[IMPORTANT: Background process proc_123 exited (exit code 0). ' + 'details ' * 50
+    chat.turn('first', 'Checking.', notice)
+    chat.turn('duplicate', 'Checking again.', notice)
+    assert len(chat.queued) == 1
+    chat.turn('different', 'Checking.', notice + 'changed result')
+    assert len(chat.queued) == 2
+    gate[0] = 'ASK: R1: which format?'
+    chat.turn('changed', 'Checking.', notice + 'changed result')
+    assert 'which format' in chat.queued[2]
+
+
+def test_checkpoint_does_not_hide_a_second_live_decision(run, monkeypatch):
+    path, facts = run
+    facts.note(path, step='Blocked on interface contract decision')
+    plugin._clarified('clarify', {'outcome': 'timed_out'}, 'owner')
+    monkeypatch.setattr(plugin, '_gate', lambda *_: 'ASK: lane 4 (#4): choose size')
+    assert 'choose size' in plugin._unfinished(session_id='owner', final_response='Pending')['message']

@@ -355,3 +355,28 @@ def test_batch_history_uses_distinct_complete_windows_only(tmp_path, monkeypatch
     monkeypatch.setattr(facts, '_report_usage', receipt)
     assert not facts.batch_history(lanes[:2])
     assert facts.batch_history(lanes) == ['HISTORY route=full n=3 median=20m uncached+output=150 calls=5']
+
+
+def test_batch_includes_lane_and_role_once_not_unrelated_sessions(usage):
+    root, tree, run, store, session, row, log = usage
+    db, builder = store(), store('builder')
+    session(db, 'chat'); row(db, 'chat')
+    facts.cost(run, tree, start=True)
+    lane = run / '1'
+    child = root / 'lane-run'
+    lane.mkdir(); (child / 'logs').mkdir(parents=True)
+    (lane / 'brief.md').write_text('# Issue #1')
+    (lane / 'run').write_text(str(child))
+    (child / 'chats').write_text('lane1\n')
+    for name in ('session', 'last-session'):
+        (lane / name).write_text('lane1')
+    for ident in ('lane1', 'unrelated'):
+        session(db, ident, cwd=child, started=time.time(), parent='chat'); row(db, ident)
+    session(builder, 'worker', cwd=child, started=time.time()); row(builder, 'worker')
+    log('worker')
+    (child / 'logs/build-1.txt').write_text((run / 'logs/build-1.txt').read_text())
+    (run / 'logs/build-1.txt').unlink()
+    assert cells(facts.cost(run, tree), '**Total**')[0][4:] == ['200', '1800', '40', '20', '2']
+    facts.cost(run, tree, start=True)
+    text = facts.cost(run, tree)
+    assert cells(text, '**Total**')[0][4:] == ['200', '1800', '40', '20', '2'], text

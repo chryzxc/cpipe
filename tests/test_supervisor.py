@@ -299,16 +299,14 @@ def test_supervised_base_and_head_full_checks_can_opt_into_parallel_slots(world)
         assert log.endswith('exit 0\n')
 
 
-def test_concurrent_baselines_with_the_same_cache_key_each_keep_their_worktree(world):
+def test_concurrent_baselines_with_the_same_cache_key_share_only_the_base(world):
     tmp, fake, wt, env = world
     second = tmp / 'wt2'
     _git(wt, 'worktree', 'add', '-qb', 'fix/other', str(second), 'origin/main')
     checks = tmp / 'opt-in.json'
-    # Keep both baseline commands live until the second arrives, independently of the two head checks.
+    # Hold the first cache miss open while a second supervisor starts.
     sync = ('if ! grep -qs round server/app.js; then touch "$FAKE_DIR/base-$(basename "$PWD")"; '
-            'for i in 1 2 3 4 5 6 7 8 9 10; do '
-            'set -- "$FAKE_DIR"/base-*; [ "$#" -ge 2 ] && break; sleep .2; done; '
-            '[ "$#" -ge 2 ] || exit 9; fi; sh ./suite.sh')
+            'sleep 1; fi; sh ./suite.sh')
     checks.write_text(json.dumps({'quick': ['test -f server/app.js'], 'full': {
         'cmd': sync, 'report': 'report.xml', 'format': 'junit', 'parallel_heavy': True}}))
     a = _start(world, None, '--checks', str(checks))
@@ -322,10 +320,11 @@ def test_concurrent_baselines_with_the_same_cache_key_each_keep_their_worktree(w
             if p.poll() is None:
                 p.terminate()
                 p.wait(10)
-    assert len(list(fake.glob('base-*'))) == 2
+    assert len(list(fake.glob('base-*'))) == 1
+    assert all(_state(run)['full_ok'] for run in (a, b))
     baselines = [_state(run)['baseline'] for run in (a, b)]
     assert baselines[0]['key'] == baselines[1]['key']
-    assert all(baseline['state'] == 'done' for baseline in baselines), baselines
+    assert sorted(b['state'] for b in baselines) == ['cached', 'done'], baselines
     cache_file = tmp / 'cache' / 'baselines' / f"{baselines[0]['key']}.json"
     assert json.loads(cache_file.read_text())['kind'] == 'tests'
 
@@ -1437,3 +1436,30 @@ def test_pressure_defers_sibling_checks_not_an_idle_run(monkeypatch):
     run.r['procs']['review'] = {}
     monkeypatch.setattr(facts, '_memory_pressure', lambda: False)
     assert run.can_overlap()
+
+
+def test_baseline_identity_includes_setup_and_rejects_broken_cache(world, monkeypatch):
+    monkeypatch.syspath_prepend(str(SUP.parent))
+    import supervisor as sup
+    tmp, fake, wt, env = world
+    monkeypatch.setattr(sup, 'CACHE', tmp / 'cache')
+    config = tmp / 'checks.json'
+    config.write_text(json.dumps({'full': {'cmd': 'sh ./suite.sh', 'report': 'report.xml', 'format': 'junit'}}))
+    run = sup.Run(_start(world, None, '--checks', str(config)))
+    checks = run.checks()
+    monkeypatch.setattr(run, 'checks', lambda: checks)
+    key = run.baseline_key()
+    for field, value in [('install', {'cmd': 'npm ci'}), ('deps', ['other']), ('runtime', 'exit 1')]:
+        with monkeypatch.context() as m:
+            m.setitem(checks, field, value)
+            assert run.baseline_key() != key
+    cached = sup.CACHE / 'baselines' / f'{key}.json'
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_text(json.dumps(dict(kind='tests', passed=['OK'], failed=[], skipped=[], errors=[],
+                                      attempt=1, source='revision', exit_code=125)))
+    assert not sup._complete_base(cached)
+    cached.write_text('{"kind":"tests"}')
+    started = []
+    monkeypatch.setattr(run, 'spawn', lambda *a, **kw: started.append(a[0]))
+    run.start_baseline()
+    assert started == ['baseline']

@@ -1,12 +1,12 @@
 name: cpipe
-version: 5.8.0
+version: 5.9.0
 manifest_version: 2
 api_version: 1
 author:
   name: chryzxc
   url: https://github.com/chryzxc
 provides_tools: [cpipe_decision]
-provides_hooks: [pre_llm_call, pre_tool_call, post_tool_call, pre_verify, transform_llm_output, on_session_open, agent_loop_stopped, on_session_end]
+provides_hooks: [pre_llm_call, pre_tool_call, post_tool_call, transform_tool_result, pre_verify, transform_llm_output, on_session_open, agent_loop_stopped, on_session_end]
 description: "Autonomous coding delivery: contained fixes run in one pass; for larger tasks a supervised run that survives restarts plans, builds, verifies, runs QA and independent review where warranted, compares the full suite with the base, and reports; a coordinator diagnoses stuck runs. Contained styling uses one delivery owner and still requires rendered QA. Self-learning improves future runs without overriding cpipe's core rules."
 license: MIT
 homepage: https://github.com/chryzxc/cpipe

@@ -305,6 +305,11 @@ content receipts for text slices. `meter <step>` and `meter <step> --since <mark
 and deltas when available. These are advisory, not billing totals: cached reads are separate, specialist
 sessions are not included, and missing counters do not block work. No model or profile settings change.
 
+For run-wide usage, `cpipe.py cost` counts registered lane and role sessions once. Start the capture
+before dispatch and finalize it once for the batch. Don’t add separate lane totals to it.
+Within a turn, an identical long cpipe documentation read can return a short reminder. Read it again
+to restore the full text. Changed content and new turns always receive the full result.
+
 ## Core concepts
 
 ### Graph engineering

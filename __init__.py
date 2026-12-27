@@ -1,6 +1,8 @@
 """cpipe: a Hermes plugin made of skills. The model runs the delivery; this file only registers the run skill,
 /cpipe, a reminder on messages sent while a run is going, and the run's rules pinned in the system prompt."""
 
+from functools import lru_cache
+import hashlib
 import json
 import logging
 import os
@@ -295,6 +297,37 @@ def _recover(ctx, sid):
         logger.warning('cpipe could not verify interrupted owner; no replay')
 
 
+_CONTEXT = {}
+
+
+def _compact_context(tool_name='', args=None, result=None, session_id='', turn_id='', status='ok', **_):
+    """Only an identical successful cpipe doc read in this turn. A repeat after the hint forces a full read."""
+    if (not session_id or not turn_id or status != 'ok' or not isinstance(args, dict) or
+            not isinstance(result, str) or len(result) < 512):
+        return
+    if tool_name == 'read_file':
+        path = Path(args.get('path') or '').expanduser()
+        if path.suffix != '.md' or not path.is_absolute() or not path.resolve().is_relative_to(SKILL.parent.resolve()):
+            return
+    elif tool_name != 'skill_view' or args.get('name') != 'cpipe:run':
+        return
+    try:
+        data = json.loads(result)
+    except ValueError:
+        return
+    if (not isinstance(data, dict) or not data.get('content') or data.get('error') or data.get('truncated')
+            or data.get('next_offset') or data.get('success') is False):
+        return
+    key = (session_id, turn_id, tool_name, json.dumps(args, sort_keys=True))
+    digest = hashlib.sha256(result.encode()).digest()
+    if _CONTEXT.pop(key, None) == digest:
+        return json.dumps({'success': True, 'unchanged': True, 'content':
+                           'Same cpipe instructions as earlier this turn. Repeat this call for the full text.'})
+    if len(_CONTEXT) >= 128:
+        _CONTEXT.pop(next(iter(_CONTEXT)), None)
+    _CONTEXT[key] = digest
+
+
 def register(ctx):
     if hasattr(ctx, "register_tool"):
         ctx.register_tool(name="cpipe_decision", toolset="cpipe", schema=DECISION_SCHEMA, handler=_decision_tool)
@@ -317,7 +350,10 @@ def register(ctx):
             if turn_id and session_id and not os.environ.get("CPIPE_STEP"):
                 if len(turns) >= 128:
                     turns.pop(next(iter(turns)), None)
-                turns[session_id] = (turn_id, _text(user_message)[:240])
+                message = _text(user_message)
+                if message.startswith('[IMPORTANT: Background process proc_'):
+                    message = '[cpipe completion] ' + hashlib.sha256(message.encode()).hexdigest()
+                turns[session_id] = (turn_id, message[:240])
             if session_id and not os.environ.get("CPIPE_STEP"):
                 if len(_SAID) >= 128:
                     _SAID.pop(next(iter(_SAID)), None)
@@ -382,6 +418,7 @@ def register(ctx):
         ctx.register_hook("pre_verify", verify)
         ctx.register_hook("transform_llm_output", finish)
         ctx.register_hook("pre_tool_call", _ship_guard)
+        ctx.register_hook("transform_tool_result", _compact_context)
         ctx.register_hook('on_session_open', opened)
         ctx.register_hook('agent_loop_stopped', stopped)
         ctx.register_hook('on_session_end', stopped)
@@ -639,9 +676,11 @@ def _waiting(session_id, wake_ids=()):
         return False
 
 
+@lru_cache(maxsize=1)
 def _facts():
     import importlib.util
     spec = importlib.util.spec_from_file_location("cpipe_facts", SKILL.parent / "bin" / "cpipe.py")
+    assert spec and spec.loader
     facts = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(facts)
     return facts
@@ -666,7 +705,8 @@ _SAID = {}  # session id -> the user's message of its current turn (pre_llm_call
 # no clarify tool). Reset at each turn's start. A ❓ or ⚠️ line in the reply notifies no one; only the call does.
 _ASKED = {}
 _ANSWERED = {}  # session id -> the user's answers in clarify forms during its current turn
-_ASKED_FOR = {}  # session id -> the gate a clarify call went unanswered on: asked once, not again on every wake
+_ASKED_FOR = {}  # receipt path -> status (in-memory fallback when writing fails)
+_FORMS = {}  # (chat, call) -> per-item receipt paths captured before opening the form
 
 
 def _clarified(tool_name="", result=None, session_id="", **_):
@@ -678,11 +718,31 @@ def _clarified(tool_name="", result=None, session_id="", **_):
     except ValueError:
         data = {}
     outcome = data.get('outcome') if isinstance(data, dict) else None
+    receipts = _FORMS.pop((session_id, _.get('tool_call_id')), None)
     if outcome not in ('submitted', 'cancelled', 'timed_out'):
         if outcome == 'undelivered':
             _ASKED[session_id] = 'undelivered'
         return
-    responses = data.get('responses') if outcome == 'submitted' else None
+    responses = data.get('responses') if outcome == 'submitted' else []
+    if not isinstance(responses, list):
+        return
+    if receipts is None and not _.get('tool_call_id') and not _.get('args'):
+        # Older hosts only send a post hook. Never defer binding to a future gate.
+        receipts = _bind_form(session_id, [{}])
+    for index, receipt in enumerate(receipts or ()):
+        if not receipt:
+            continue
+        item = responses[index] if index < len(responses) else {}
+        answered = isinstance(item, dict) and item.get('status') == 'answered' and item.get('user_response')
+        state = 'answered' if answered else 'open'
+        if len(_ASKED_FOR) >= 128:
+            _ASKED_FOR.pop(next(iter(_ASKED_FOR)), None)
+        _ASKED_FOR[receipt] = state
+        try:
+            receipt.parent.mkdir(mode=0o700, exist_ok=True)
+            _facts()._write_json_atomic(receipt, dict(status=state, at=time.time()))
+        except OSError:
+            logger.warning('cpipe could not save the decision receipt')
     said = [str(r["user_response"]) for r in (responses or ())
             if isinstance(r, dict) and r.get("status") == "answered" and r.get("user_response")]
     if len(_ASKED) >= 128:
@@ -817,6 +877,10 @@ def _ship_guard(tool_name="", args=None, session_id="", **_):
     """pre_tool_call: a PR is marked ready or merged only at a reviewed head (steps/review.md, Every change is
     reviewed). Covers the chat's own commands after a run's last review, which the run's gate never sees."""
     args = args if isinstance(args, dict) else {}
+    if tool_name == 'clarify' and session_id and not os.environ.get('CPIPE_STEP'):
+        if len(_FORMS) >= 128:
+            _FORMS.pop(next(iter(_FORMS)), None)
+        _FORMS[session_id, _.get('tool_call_id')] = _bind_form(session_id, args.get('questions', []))
     if tool_name != "terminal" or os.environ.get("CPIPE_STEP") or not SHIP.search(str(args.get("command") or "")):
         return None
     if _ordered(args.get("command"), (_SAID.get(session_id, ""), *_ANSWERED.get(session_id, ()))):
@@ -878,20 +942,16 @@ def _blocked_step(checkpoint):
     return match[1].strip().casefold() if match else ''
 
 
-def _decision_pending(run, sid):
-    if not run:
-        return False
+def _checkpoint_question(run):
     try:
         step = _blocked_step((run / 'now.md').read_text())
     except OSError:
-        return False
-    if not step.endswith('decision'):
-        return False
-    key = f'{run}:{step}'
-    if _ASKED.get(sid) == 'answered':
-        _ASKED_FOR.pop(sid, None)
-        return False
-    return _asked(sid, key)
+        return ''
+    return f'{run}:{step}' if step.endswith('decision') else ''
+
+
+def _decision_pending(run, sid):
+    return bool(run and (key := _checkpoint_question(run)) and _receipt_state(_receipt(run, sid, key)) == 'open')
 
 
 def _refusal_claim(run):
@@ -971,19 +1031,23 @@ def _unfinished(session_id="", final_response="", user_message="", **_):
         if not run or not run.is_dir():
             return None
         reply = _text(final_response).lstrip()
-        if _provider_pause(run) or _held(run) or _decision_pending(run, session_id):
+        if _provider_pause(run) or _held(run):
             return None
 
         verdict = _gate(run, session_id)
         # A delegate hands off decisions to its dispatcher, which owns interactive delivery.
         if _decision(verdict) and _subagent(session_id):
             return None
-        prompt = _decision(verdict) and not _asked(session_id, verdict)
+        verdict, prompt = _pending_questions(run, session_id, verdict)
+        if not prompt and _decision_pending(run, session_id) and not verdict.startswith(('FIX: START ', 'FIX: RESUME ')):
+            return None
         if refill := _refill(run, verdict):
             return {"action": "continue", "message": _their_word(run, user_message) + _refusal_rejected(run) +
                     _short(verdict, 1500) + "\n" + refill + (' ' + ASKS['ask'] if prompt else '')}
         if prompt:
-            return {'action': 'continue', 'message': _short(_question(verdict), 900) + ' ' + ASKS['ask']}
+            return {'action': 'continue', 'message': _short(prompt, 900) + ' ' + ASKS['ask']}
+        if verdict.startswith('WAIT: lanes '):
+            return None  # the output hook arms the idle monitor, not another model turn
         if reply.startswith("⏳"):
             ids = _wake_ids(run, reply)
             if ids:
@@ -1008,7 +1072,7 @@ ASKS = {
     "wait": IDLE_WAIT,
     "ask": "Diagnose stalls from evidence yourself; respect holds and refusals. Only for genuine open decisions: "
            "Ask them with the clarify tool now so the user is notified. Batch up to five independent decisions "
-           "in one form with separate choices. Keep the result and decision context in chat. Never infer consent or replace Hermes "
+           "in one form with separate choices. Keep each lane or requirement label. Never infer consent or replace Hermes "
            "command approval. Apply only submitted answers; leave unanswered items pending without re-prompting.",
     "user": "Only the user's own items are left: end the turn on their ⚠️ lines, or finish what you still can.",
     "report": "Every item is done: write the report now (steps/report.md).",
@@ -1067,27 +1131,59 @@ def _decision(verdict):
     return bool(_question(verdict))
 
 
+def _questions(verdict):
+    question = _question(verdict)
+    if question.startswith('ASK: '):
+        return ['ASK: ' + item for item in question[5:].split(' | ')]
+    return [question] if question else []
+
+
+def _receipt(run, sid, question):
+    key = hashlib.sha256(json.dumps([str(run), sid, question]).encode()).hexdigest()
+    return run / 'decisions' / key
+
+
+def _receipt_state(path):
+    try:
+        return json.loads(path.read_text()).get('status')
+    except (OSError, ValueError, AttributeError):
+        return _ASKED_FOR.get(path)
+
+
+def _bind_form(sid, fields):
+    run = _run_dir({'session_id': sid})
+    if not run or not run.is_dir():
+        return []
+    checkpoint = _checkpoint_question(run)
+    questions = _questions(_gate(run, sid)) or ([checkpoint] if checkpoint else [])
+    bound = []
+    for field in fields:
+        text = str(field.get('question', '')).strip().casefold()
+        matches = [q for q in questions if q.removeprefix('ASK: ').casefold() == text]
+        if not matches:
+            labels = set(re.findall(r'\b(?:lane \d+|r\d+)\b', text))
+            matches = [q for q in questions if labels.intersection(re.findall(r'\b(?:lane \d+|r\d+)\b', q.casefold()))]
+        if not matches and len(questions) == len(fields) == 1 and not text:
+            matches = questions
+        bound.append(_receipt(run, sid, matches[0]) if len(matches) == 1 else None)
+    return bound
+
+
+def _unasked(run, sid, verdict):
+    """Receipts filter notifications, never the actual gate or publication authority."""
+    questions = [q for q in _questions(verdict) if not run or not _receipt_state(_receipt(run, sid, q))]
+    return ' | '.join(q if i == 0 else q.removeprefix('ASK: ') for i, q in enumerate(questions))
+
+
+def _pending_questions(run, session_id, verdict):
+    prompt = _unasked(run, session_id, verdict)
+    if ' · ASK: ' in verdict:
+        verdict = verdict.partition(' · ASK: ')[0] + (' · ' + prompt if prompt else '')
+    return verdict, prompt
+
+
 def _asked(session_id, verdict):
-    """A receipt suppresses repeat prompts only. It never satisfies a gate or grants permission."""
-    import hashlib
-    state = _ASKED.get(session_id)
-    question = _question(verdict) or verdict
-    run = _run_dir({'session_id': session_id})
-    key = hashlib.sha256(json.dumps([str(run), session_id, question]).encode()).hexdigest()
-    receipt = run / 'decisions' / key if run else None
-    if state in ('open', 'answered'):
-        _ASKED.pop(session_id, None)  # one form cannot acknowledge a later, unrelated question
-        if len(_ASKED_FOR) >= 128:
-            _ASKED_FOR.pop(next(iter(_ASKED_FOR)), None)
-        _ASKED_FOR[session_id] = key
-        if receipt and run.is_dir():
-            try:
-                receipt.parent.mkdir(mode=0o700, exist_ok=True)
-                _facts()._write_json_atomic(receipt, dict(status=state, at=time.time()))
-            except OSError:
-                logger.warning('cpipe could not save the decision receipt')
-        return True
-    return _ASKED_FOR.get(session_id) == key or bool(receipt and receipt.is_file())
+    return not _unasked(_run_dir({'session_id': session_id}), session_id, verdict)
 
 
 def _nudge(reply, verdict, asked=True):
@@ -1106,7 +1202,6 @@ def _nudge(reply, verdict, asked=True):
 
 def _progress(run, verdict, seen):
     """Only a gate transition or newly settled work refreshes the unchanged-wake allowance."""
-    import hashlib
     try:
         previous = seen.read_text().split()
         last, count = previous[:2]
@@ -1162,7 +1257,6 @@ def _queue(ctx, session_id, text):
 
 def _independent_work(ctx, session_id, run, *, decision=False):
     """Wake on new independent work or progress, not repeated recaps. Never change the gate."""
-    import hashlib
     facts = _facts()
     items = facts._items(run)
     told = facts._told(run)
@@ -1240,8 +1334,7 @@ def _monitor(ctx, sid, run):
         try:
             owner = _facts()._session(sid)
             if (not owner or owner["id"] != sid or owner["ended"] is not None or
-                    _run_dir({"session_id": sid}) != run or not run.is_dir() or _held(run) or _provider_pause(run)
-                    or _decision_pending(run, sid)):
+                    _run_dir({"session_id": sid}) != run or not run.is_dir() or _held(run) or _provider_pause(run)):
                 return
             verdict = _gate(run, sid)
             if _monitors.get(sid) is not token:
@@ -1250,14 +1343,15 @@ def _monitor(ctx, sid, run):
                 _later(lambda: context.run(tick))
                 return
             _monitors.pop(sid, None)
-            _watch(ctx, session_id=sid, turn_id=f"reconcile-{time.time_ns()}", user_message="[cpipe watcher] reconcile")
+            _watch(ctx, session_id=sid, turn_id=f"reconcile-{time.time_ns()}", user_message="[cpipe watcher] reconcile",
+                   observed=verdict)
         except Exception:
             logger.warning("cpipe could not reconcile idle dispatcher", exc_info=True)
 
     _later(lambda: context.run(tick))
 
 
-def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="", conversation_history=None):
+def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="", conversation_history=None, observed=None):
     """Check the registered run, not the transcript. Return a status notice only when resuming or blocked."""
     try:
         _monitors.pop(session_id, None)
@@ -1272,7 +1366,7 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
             return  # a run the user holds waits for them
         response = _text(assistant_response).lstrip()
         ids = _wake_ids(run, response)
-        pending = None
+        pending = observed
         if response.startswith("⏳") and not response.startswith("⏳ Paused") and (
                 _waiting(session_id, ids) if ids else _waiting(session_id)):
             # Live workers do not excuse unused slots or an unanswered question.
@@ -1282,14 +1376,16 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
                 return
         if _provider_pause(run):
             return _independent_work(ctx, session_id, run)
-        if _decision_pending(run, session_id):
-            return _independent_work(ctx, session_id, run, decision=True)
         verdict = pending if pending is not None else (_gate(run, session_id) if run else UNREGISTERED.format(skill=SKILL.parent))
-        prompt = _decision(verdict) and not _asked(session_id, verdict)
+        verdict, prompt = _pending_questions(run, session_id, verdict)
         if run and verdict.startswith("WAIT: lanes "):
             _monitor(ctx, session_id, run)
             if not prompt:
                 return
+        if not prompt and _decision_pending(run, session_id) and not verdict.startswith(('FIX: START ', 'FIX: RESUME ')):
+            return _independent_work(ctx, session_id, run, decision=True)
+        if prompt and not verdict.startswith('FIX:'):
+            verdict = prompt
         if run and verdict.startswith(('PASS:', 'NEEDS-USER:')):
             final = run / 'report.md'
             if final.is_file() and final.read_text().strip() == response.strip():
@@ -1303,17 +1399,24 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
         if not ask:
             return
         # A repeated hook callback is not a new turn. Keep the recovery budget for actual turns, not duplicates.
-        import hashlib
         event_path = run / "watch-event.txt" if run else _root() / "cpipe" / "active" / f"{session_id}.event"
+        seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
+        n, stamp = _progress(run, verdict, seen)
         identity = turn_id or [len(conversation_history or []), user_message, response]
+        if _text(user_message).startswith('[cpipe completion] '):
+            identity = [user_message, verdict, stamp.split()[0]]
         event = hashlib.sha256(json.dumps([session_id, identity]).encode()).hexdigest()
         if event_path.exists() and event_path.read_text() == event:
             return
-        seen = run / "watch.txt" if run else event_path.with_suffix(".watch")
-        n, stamp = _progress(run, verdict, seen)
         automatic = _text(user_message).lstrip().startswith(("[cpipe watcher]", THEIR_WORD.partition("{said}")[0]))
         scoped_dispatch = (run and (run / 'selected-lanes.json').is_file() and
                            verdict.startswith(('FIX: START ', 'FIX: RESUME ')))
+        if prompt and scoped_dispatch and n > 2:
+            # Dispatch retries are exhausted, not new decisions. Do not restart the same workers.
+            verdict, ask = prompt, 'ask'
+            seen = run / 'watch-decision.txt'
+            scoped_dispatch = False
+            n, stamp = _progress(run, verdict, seen)
         if scoped_dispatch and n > 2:
             return 'No new evidence for selected lanes; automatic retries paused. ' + _short(verdict, 400)
         if ask == "ask" and n > (2 if _ASKED.get(session_id) == 'undelivered' else 1) and automatic:

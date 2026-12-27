@@ -12,6 +12,9 @@ never repeat a refusal, release a hold or treat skipped verification as passed.
 
 Coordinate one owner per identical baseline within the batch (`facts.md`, `--baseline-key`). Peers verify their own heads while waiting. Scope checks by impact (`steps/verify.md`), not by lane count or route.
 
+Before first dispatch run `python3 <skill dir>/bin/cpipe.py cost <batch> <repository> --start`.
+At completion use the same paths with `--final` instead. Report this total once, not a sum of lane reports.
+
 Under SKILL.md § One run the dispatcher settles shared decisions before dispatch. When the task includes `--parallel`, or the user asks for issues in parallel in their own words, each
 issue (`delivery.md`, One issue, one delivery) is delivered by a sub-agent of this chat, a lane (Hermes'
 `delegate_task`): it runs in the background, shows inside this chat, where the user opens it to watch, and stays
