@@ -626,6 +626,9 @@ exists). From there the supervisor runs the delivery on its own:
   limit, crashed, no report) is not a verdict on the code and never goes to the builder as failures.
 - **Two stages.** All local work finishes on one head first; the PR's hosted CI is read only after that, as its
   own stage. A new CI failure sends the builder back and the local pipeline runs again.
+- **Skipped hosted CI is non-blocking by design.** A skipped job or step does not hold up readiness or merge.
+  cpipe reports it as skipped, not as a passing test or a failure. It neither adds nor waives local checks.
+  Repository protections still apply.
 - **Heavy work in turns.** Full suites take a machine-wide lock by default or a worktree lock on configured Linux hosts; a
   heavy check started inside another shares its turn instead of waiting on itself.
 - **A coordinator when it is stuck.** When a fixed rule runs out, the supervisor starts a coordinator
@@ -1133,10 +1136,10 @@ Only when you ask, in the task or later. Asking it to fix an existing pull reque
 regressions") pushes the fixes to that pull request. With a pull request it pushes the branch, opens a draft,
 and waits up to 30 minutes for CI, fixing failures the change caused. Asked for a draft on the first commit, it
 opens the draft right after the first verify and pushes each later round to it. With a merge ("merge it if there
-are no regressions") it merges once every check is pass or baseline, no new test fails by name against the baseline
-(checked again after updating onto a moved base), no review finding or QA item is open, CI passes and your
-conditions hold; a failed condition is fixed first, not handed back. A skipped CI job, or one that fails on the
-base commit too (such as a job that never started), is not the change's failure and never holds the merge.
+are no regressions") it merges once the required local checks pass or match the baseline, no review finding or
+QA item is open, and your conditions and repository protections are met. cpipe compares failing tests by name,
+rechecks after a base update and fixes new CI failures first. A skipped hosted job or step needs no waiver or rerun.
+A verified, out-of-scope failure on the base is also non-blocking for cpipe.
 
 **Where does the work happen?**
 In a new worktree and branch beside your repository, created from the base. Your checkout is never edited.

@@ -167,8 +167,9 @@ Findings that were fixed are not rows here: Proof counts them. Omit the section 
   build, and any required broader coverage). Hosted CI is not one of them.
 - **CI** (its own stage, after local work): the `hosted` verdict on the head, naming failed, pending, skipped or
   unavailable checks, test steps a green workflow skipped, and any base-branch failures; never counted as test
-  evidence. Report any
-  host-enforced merge requirement as a remote condition, not a failure of local verification.
+  evidence. Label skipped jobs and steps `skipped (non-blocking)` on the CI line, even when `hosted` returns
+  `PASS`. Do not list the skip itself as a regression, blocker or follow-up. Report any host-enforced merge
+  requirement as a remote condition, not a failure of local verification.
 - **QA**: scenarios run on the real surface and how many passed; must-not-change items held.
 - **Review**: findings by outcome (fixed, noted, dismissed), with the fixed ones named in a few words each, and
   the rounds run; when review and security ran on the builder's model, `same model as the build` ends the line,

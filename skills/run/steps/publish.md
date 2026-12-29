@@ -55,6 +55,12 @@ triggered and impact-scoped verification for full delivery; all mandatory checks
 never change unrelated jobs or count a skipped check as proof. Required remote checks are enforced by the hosting
 service, not inferred from its status rollup.
 
+**Skipped hosted CI is non-blocking by design.** A skipped job or step does not block readiness or merge.
+Do not wait, rerun, request a waiver or add local work solely because of a skip. Required local checks
+still apply. A `hosted` verdict of `PASS` can include skips:
+it means no new hosted failure was found, not that every test ran. Report skips separately from any `NEW`
+failure or host-enforced merge requirement.
+
 ## Early draft (when asked)
 
 When the user asks for a draft pull request first, early or on the first commit, or for incremental commits

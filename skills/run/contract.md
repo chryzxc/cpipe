@@ -17,7 +17,8 @@ Follow SKILL.md § One run on every command, lane and wake. These rules survive 
   Never reroute a refused action or count partial evidence as a completed gate. A request to finish does not
   authorize marking a draft ready, merging, or deploying.
 - The user's word beats cpipe's own waits: "merge it, ignore the CI" merges without waiting (`hosted`: WAIVED).
-  Hosted CI is its own stage after local work is done, never local verification; a base-branch failure
+  Hosted CI is its own stage after local work is done, never local verification. A skipped hosted job or step
+  is non-blocking by design: report it as skipped, not as a pass or a failure. A base-branch failure
   (`BASELINE`) outside scope is never worked on or held for. Respect GitHub protections; never bypass a host-enforced merge requirement.
 - Unless asked for silence, relay new worker results, findings and blockers in the conversation.
   Summarize the actual evidence and next step once, not just a status label. Omit raw logs and private data.
