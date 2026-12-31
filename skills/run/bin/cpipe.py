@@ -28,7 +28,7 @@ option, a missing argument, a run dir that does not exist) prints its usage and 
   python3 cpipe.py grant <run dir> <role> <rounds> "<the user's words>" | grant <run dir> ci "<the user's words>"
   python3 cpipe.py session <run dir> <role> <profile> <session id | last>
   python3 cpipe.py context <run dir> <worktree> [--base <ref>] [<file or symbol>]...
-  python3 cpipe.py route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]
+  python3 cpipe.py route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base> [--promote <incoming>]]
   python3 cpipe.py plan-check <run dir> [<worktree>]
   python3 cpipe.py note <run dir> [--step <text>] [--next <text>] [--wake <process ids>|""] [--log <line>]
   python3 cpipe.py preview <log>
@@ -337,6 +337,8 @@ def _collect_shard(path, marker, record):
     seen = {name for part in parts for state in states for name in part[state]}
     if any(seen.intersection(record[state]) for state in states):
         raise SystemExit('overlapping test identities across shards')
+    if parts and parts[0].get('prefix', '') != record.get('prefix', ''):
+        raise SystemExit('test root changed between shards; restart from shard 1')
     parts.append(record)
     if len(parts) < marker['total']:
         del marker['start'], marker['shard']
@@ -348,6 +350,7 @@ def _collect_shard(path, marker, record):
                   shards=[part['attempt'] for part in parts])
     for state in states:
         merged[state] = sorted(name for part in parts for name in part[state])
+    merged['prefix'] = parts[0].get('prefix', '')
     if any(part.get('timeouts') for part in parts):
         merged['timeouts'] = sorted(name for part in parts for name in part.get('timeouts', []))
     _write_json_atomic(path, merged)
@@ -485,6 +488,8 @@ def results(out, fmt, files, root, log=None, *, shard=None):
             raise SystemExit('source changed during check; rerun on stable inputs')
     record = {"kind": kind, **{k: sorted(v) for k, v in data.items()}}
     if named:
+        if kind == 'tests' and marker.get('source'):
+            record['prefix'] = _git_out(root, 'rev-parse', '--show-prefix')
         if marker.get('baseline_key'):
             record['baseline_key'] = marker['baseline_key']
         record.update(attempt=started, source=marker.get('source'), parent=marker.get('parent'), exit_code=status,
@@ -1360,6 +1365,8 @@ def gate(run_dir, sid=None, *, before_ready=False, before_merge=False):
             pass
         fix.append(f'{record.stem}: run pr-proof on the final published body, screenshots and QA')
     fix += _check_issues(d, run_dir, items, require_checks=not inspection)
+    if not inspection:
+        fix += _behavior_issues(Path(run_dir), items)
     if any(i["text"] == _IMPACT_REVIEW for i in items):
         tree = _run_worktree(run_dir)
         head = tree and _git_out(tree, "rev-parse", "HEAD")
@@ -2743,7 +2750,8 @@ ROUTE_SIGNALS = {  # size signals; impact adds proof independently below
     "unknown-cause": ("judged", "the root cause is still unknown after the trace"),
     "new-flow": ("judged", "a new screen or user flow that needs design"),
     "large-diff": ("measured", "beyond ~8 source files or ~300 changed lines"),
-    "release": ("judged", "a release"),
+    "release": ("judged", "a package or artifact release"),
+    "promotion": ("judged", "a branch promotion with a resolved candidate"),
     "user-asked": ("judged", "the user explicitly requires independent review, a specialist or full delivery; quote only that requirement, not mode flags"),
 }
 BIG_SIGNALS = tuple(ROUTE_SIGNALS)
@@ -2954,6 +2962,135 @@ def _ran_files(d):
     return ran
 
 
+def _current_passes(run, tree):
+    """Exact test identities from completed, non-superseded primaries on this source."""
+    stamp = _source(tree)
+    for path in (run / 'results').glob('*.head.json'):
+        check = path.name[:-len('.head.json')]
+        try:
+            row = _result_record(path)
+            if (not stamp or not row or row['kind'] != 'tests' or row.get('source') != stamp
+                    or _supersession(run, check)):
+                continue
+        except (ValueError, OSError):
+            continue  # _check_issues reports malformed and incomplete comparisons
+        for name in set(row['passed']) - set(row['skipped']) - _bad(row):
+            file, sep, title = name.partition('::')
+            if sep and file and title.strip():
+                prefix = row.get('prefix', '')
+                if '/' not in file and not _JS_TEST.search(file) and not file.endswith('.py'):
+                    yield check, name, prefix.replace('/', '.') + file
+                else:
+                    yield check, name, os.path.normpath(os.path.join(prefix, file))
+
+
+def _behavior_plan(tree, base):
+    """Derive obligations again at the gate, including test-only and lock-only edits."""
+    paths = subprocess.check_output(['git', '-C', tree, 'diff', '--name-only', '-z', '--no-renames',
+                                     '--merge-base', base], text=True).split('\0')
+    common = _git_out(tree, 'merge-base', base, 'HEAD')
+    tests, needs, packages = set(), set(), {}
+    for path in filter(None, paths):
+        file = Path(tree) / path
+        if _JS_TEST.search(path) or re.search(r'(?:^|/)test_[^/]+\.py$|_test\.py$', path):
+            if file.is_file():
+                tests.add(path)
+            continue
+        if file.name in ('package.json', 'package-lock.json'):
+            before = _git_out(tree, 'show', f'{common}:{path}')
+            after = _read(file) if not file.is_symlink() else 'invalid'
+            try:
+                old, new = (_runtime_versions(json.loads(s or '{}'), file.name) for s in (before, after))
+                changed = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+            except (ValueError, AttributeError, TypeError):
+                changed = ['unreadable dependency graph']
+            if changed:
+                packages.setdefault(file.parent.relative_to(tree), set()).update(k.removeprefix('node_modules/') for k in changed)
+        elif re.search(r'\.[cm]?[jt]sx?$|\.vue$', path):
+            if re.search(r'(?:^|/)(?:router|guards?)(?:[./]|$)', path, re.I):
+                needs.update(('allowed navigation', 'denied navigation', 'signed-out navigation'))
+            if re.search(r'authorization|permissions?|access[-_.]?policy|auth\.middleware', path, re.I):
+                needs.update(('allowed operation', 'denied operation'))
+            if re.search(r'(?:^|/)(?:http|upload)(?:\.service)?\.[jt]s$', path, re.I):
+                needs.update(('shared interface consumer', 'preserved caller'))
+    for folder, names in packages.items():
+        scope = f'{folder}: ' + ', '.join(sorted(names))
+        needs.update(('production-built consumer ' + scope, 'preserved workflow ' + scope))
+    return tests, {'Behavior: ' + n for n in needs}
+
+
+def _runtime_versions(data, name):
+    if name == 'package.json':
+        return {key: (group, version) for group in ('dependencies', 'optionalDependencies', 'peerDependencies')
+                for key, version in data.get(group, {}).items()}
+    return {key: value.get('version') for key, value in data.get('packages', data.get('dependencies', {})).items()
+            if key and not value.get('dev')}
+
+
+_RELEASE_PROOF = 'Behavior: resolved candidate preserves both parents'
+
+
+def _release_inputs(tree, target, incoming):
+    def resolve(ref):
+        return _git_out(tree, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}')
+    return dict(target=target, incoming=incoming, old=resolve(target), new=resolve(incoming), candidate=_head(tree))
+
+
+def _release_issues(run, tree, base):
+    path = run / 'promotion.json'
+    if not path.exists():
+        return ['release needs route --diff TREE TARGET --promote INCOMING']
+    try:
+        pins = _load(path)
+    except (ValueError, OSError):
+        return ['invalid release inputs; reroute']
+    if not isinstance(pins, dict) or not all(isinstance(pins.get(k), str) and pins[k]
+                                             for k in ('target', 'incoming', 'old', 'new', 'candidate')):
+        return ['invalid release inputs; reroute']
+    if not tree or base != pins['old'] or pins != _release_inputs(tree, pins['target'], pins['incoming']):
+        return ['release inputs moved; recreate candidate and reroute']
+    if _git_out(tree, 'show', '-s', '--format=%P', 'HEAD').split() != [pins['old'], pins['new']]:
+        return ['release requires a resolved two-parent merge of target then incoming']
+    state = subprocess.run(['git', '-C', tree, 'status', '--porcelain'], capture_output=True)
+    return ['release candidate must be clean'] if state.returncode or state.stdout else []
+
+
+def _behavior_issues(run, items):
+    tree, base = _run_worktree(run), _read(run / 'route-base').strip()
+    release = (run / 'promotion.json').exists() or any(i['text'] == _RELEASE_PROOF for i in items)
+    issues = _release_issues(run, tree, base) if release else []
+    if not tree or not base:
+        if base or any(i['text'].startswith('Behavior: ') for i in items):
+            issues.append('behavior: restore worktree and route --diff')
+        return issues
+    try:
+        tests, needs = _behavior_plan(tree, base)
+    except subprocess.CalledProcessError:
+        return issues + ['behavior: refresh route --diff on the actual base']
+    if release:
+        needs.add(_RELEASE_PROOF)
+    if not tests and not needs:
+        return issues
+    passed = {(check, name): (file, name.partition('::')[2]) for check, name, file in _current_passes(run, tree)}
+    ran = {file for file, _ in passed.values()}
+    # pytest's default JUnit format emits a dotted module and optional class, not a filename.
+    for path in tests:
+        if path.endswith('.py'):
+            module = path[:-3].replace('/', '.')
+            if any(file == module or file.startswith(module + '.') for file in ran):
+                ran.add(path)
+    issues.extend(f'changed test: {p} needs a passing case on current HEAD (steps/verify.md)' for p in sorted(tests - ran))
+    used = set()
+    for need in sorted(needs):
+        bound = {tuple(pair) for i in items if i['text'] == need and i['status'] == 'done' for pair in i.get('tests', [])}
+        proof = {passed[pair] for pair in bound if pair in passed} - used
+        if not proof:
+            issues.append(need + ' needs a distinct passing test on this revision (route --diff, track bind)')
+        else:
+            used.add(sorted(proof)[0])
+    return issues
+
+
 def _regression_issues(run_dir, items):
     """Existing tests of the changed files must run, and a loosened null check must be proven."""
     tree, base = _run_worktree(run_dir), _read(Path(run_dir) / "route-base")
@@ -3020,7 +3157,7 @@ def decide(edit, signals):
     return ("bounded", "", "") if edit else ("inspect", "", "")
 
 
-def route(run_dir, inspect=False, given=(), diff=None):
+def route(run_dir, inspect=False, given=(), diff=None, promote=None):
     """Decide the run's route, write it under now.md's ## Execution mode, log it in run.md and print it."""
     run = Path(run_dir)
     signals = {}
@@ -3042,8 +3179,29 @@ def route(run_dir, inspect=False, given=(), diff=None):
             raise SystemExit("route: user-asked needs the user's own words, quoted (\"...\", 3+ words), as saved "
                              "under '## Instructions' in now.md; a rule or an inference is not the user asking")
         signals[name] = evidence
+    if promote and not diff:
+        raise SystemExit('--promote requires --diff TREE TARGET')
+    if promote or 'promotion' in signals:
+        track(run, 'add', ['verify', _RELEASE_PROOF])
     if diff:
         measured = _measured(*diff)
+        if promote:
+            pins = _release_inputs(*diff, promote)
+            if not pins['old'] or not pins['new']:
+                raise SystemExit('cannot resolve both promotion refs')
+            old, new = pins['old'], pins['new']
+            history = dict(candidate=pins['candidate'])
+            for side, span in [('incoming_only', f'{old}..{new}'), ('target_only', f'{new}..{old}')]:
+                history[side] = subprocess.check_output(
+                    ['git', '-C', diff[0], 'rev-list', span], text=True).splitlines()
+            _write_json_atomic(run / 'promotion-history.json', history)
+            _write_json_atomic(run / 'promotion.json', pins)
+            signals['promotion'] = 'check resolved merge ' + pins['candidate']
+        _, needs = _behavior_plan(*diff)
+        for need in sorted(needs):
+            track(run, 'add', ['verify', need])
+        if needs:
+            measured.setdefault('contract', sorted(needs)[0])
         (run / "route-base").write_text(_git_out(diff[0], "rev-parse", "--verify", diff[1]))
         for name, evidence in measured.items():
             signals.setdefault(name, "measured: " + evidence)
@@ -4568,7 +4726,7 @@ ARGS = {
     "grant": (3, None, {}, "grant <run dir> <role> <rounds> \"<the user's words>\" | grant <run dir> ci \"<the user's words>\""),
     "session": (4, 4, {}, "session <run dir> <role> <profile> <session id | last>"),
     "context": (2, None, {"--base": True}, "context <run dir> <worktree> [--base <ref>] [<file or symbol>]..."),
-    "route": (0, None, None, "route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]"),
+    "route": (0, None, None, "route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base> [--promote <incoming>]]"),
     "note": (0, None, None, "note <run dir> [--step <text>] [--next <text>] [--wake <ids>|\"\"] [--log <line>]"),
     "reply": (1, 1, {"--match": True}, "reply <role log> [--match TEXT]"),
     "compacted": (2, 2, {}, "compacted <profile> <role log>"),
@@ -4783,19 +4941,21 @@ def main(argv):
         print(context(args[0], args[1], base, targets))
     elif cmd == "route":
         if not args or args[0] in ("-h", "--help"):
-            print("route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base>]\n"
+            print("route <run dir> [--inspect] [--signal <name>=<evidence>]... [--diff <worktree> <base> [--promote <incoming>]]\n"
                   + "\n".join(f"  {n:<17} {how:<16} {what}" for n, (how, what) in ROUTE_SIGNALS.items()))
             return
-        given, diff, rest = [], None, args[1:]
+        given, diff, promote, rest = [], None, None, args[1:]
         while rest:
             flag = rest.pop(0)
             if flag == "--signal" and rest:
                 given.append(rest.pop(0))
+            elif flag == '--promote' and rest:
+                promote = rest.pop(0)
             elif flag == "--diff" and len(rest) >= 2:
                 diff = (rest.pop(0), rest.pop(0))
             elif flag != "--inspect":
                 raise SystemExit(f"route: unknown argument {flag}")
-        print(route(args[0], "--inspect" in args, given, diff))
+        print(route(args[0], "--inspect" in args, given, diff, promote))
     elif cmd == "note":
         if not args or args[0] in ("-h", "--help"):
             print("note <run dir> [--step <text>] [--next <text>] [--wake <process ids>|\"\"] [--log <line>]\n"

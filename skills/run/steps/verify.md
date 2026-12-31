@@ -47,6 +47,30 @@ baseline hides nothing: its new errors are found by id like any failure, and eac
 
 After `route --diff`, check `gate` early for targeted parity cases (steps/qa.md). Reuse the clean baseline and matching evidence; rerun on revision or scenario changes. Do not launch another suite or agent for this comparison. Existing required checks still apply.
 
+## Behavior evidence on the final revision
+
+Stage intended paths and rerun `route <run dir> --diff <worktree> <base>`. After committing, repeat
+required checks on that exact commit **before publishing**. The gate recomputes the diff. Each added or
+modified JS/TS `.test`/`.spec` or Python `test_*.py`/`*_test.py` file needs at least one passing case in a
+current primary head receipt. Run the whole changed file; check that the new cases actually ran. A file pass
+alone cannot prove every new assertion ran. Use a file-aware Jest/JUnit reporter and the correct `--root`;
+keep each check's shards in one package. A skipped-only file, static check, prior SHA or same basename
+elsewhere is not a substitute. Keep test outputs outside the source tree. Use ordinary base comparisons.
+
+For each generated `Behavior:` verify item, run a distinct relevant case. Use
+`track <run dir> bind <id> <check> '<exact passed ID from results/<check>.head.json>'`, then
+`track <run dir> set <id> done '<inputs, expected and observed result, revision>'`. Do not close with a
+build, prose, skipped test or unrelated case. Review the binding against the assertion; the machine checks
+identity and freshness, not meaning. For risks outside the path heuristics add explicit verify items.
+
+- Runtime npm manifest or lock changes: inventory all import styles and consumers, including unchanged
+  callers. Exercise real consumer methods through the production build with transport stubbed at its
+  boundary, not a mocked library. Compare a representative existing workflow on base and candidate.
+- Router and permission changes: assert allowed, forbidden, cross-scope and signed-out outcomes as
+  applicable. Check navigation completes exactly once, and writes persist only for authorized requests.
+- Shared HTTP/upload changes: exercise real callers and bootstrap against the updated interface.
+- If evidence cannot be produced, report the gap; never relabel an unrelated pass as proof.
+
 ## Fast checks
 
 For contained styling, keep the focused checks and render evidence in `SKILL.md`; the heavier related build

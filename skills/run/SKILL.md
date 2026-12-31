@@ -115,7 +115,10 @@ Start with the smallest failing example; expand to required checks. Fetch the ac
 resolve `REFRESH:` before spending time on superseded CI. Recheck on base movement before merge. Save the trace (owner, callers, the change, the signal) under `## Trace` in
 `spec.md`: either route starts from it and nobody explores that ground again. When unsure, start bounded: the
 same signals are rechecked against the actual diff (stage intended new files first) with `route <run dir> --diff <worktree> <base>` after the
-first edit and before any commit or push; an `ESCALATE:` line moves the run up without restarting it. A route
+first edit and before any commit or push; an `ESCALATE:` line moves the run up without restarting it.
+For branch promotions always declare `--signal "promotion=promote resolved branch candidate"` and use
+`--diff <worktree> <target> --promote <incoming>` on the committed candidate (steps/publish.md).
+Run the changed tests and bind every generated Behavior item on the final revision (steps/verify.md). A route
 never steps down once a specialist session ran. A
 Kanban tracking card is not a reason to add specialists: load `kanban.md`,
 resolve the exact card first and preserve its saved ownership, dependencies and acceptance. For parallel work the dispatcher loads `parallel.md`; each lane loads `lane.md` instead. For `--spec`, load `spec.md` before work.

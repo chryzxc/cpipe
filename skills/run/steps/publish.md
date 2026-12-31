@@ -8,6 +8,23 @@ content among all the skills in this Hermes install, whichever profile this chat
 skills come first, has the command), and load it. If one exists, it decides the title, body, template and any lint
 script to run before `gh pr create` or `gh pr edit`; the sections below are the fallback.
 
+## Branch promotion (not routine feature merges)
+
+Declare the `promotion` signal at setup. Fetch the intended refs and build a local, resolved two-parent merge
+in an isolated worktree, target first. Never push to create a candidate. Run
+`route <run dir> --diff <worktree> <target-ref> --promote <incoming-ref>` using named tracking refs.
+Compare `promotion-history.json` incoming-only commits to the intended PR list. Reconcile target-only
+hotfixes against incoming behavior (including cherry-picks); record missing backports and their owner in
+the report. Do not silently discard or automatically publish a backport. Compare the resolved diff against
+**each** parent, including clean merges; run combined lint, build, affected suites, role paths and production
+consumer smoke on this candidate. Bind a distinct integration case showing preservation of both sides.
+
+Fetch again immediately before any approved publication. Gate the clean pinned SHA, not a parent.
+Moved refs, a recreated merge, edits or conflict fixes require rerouting and fresh evidence. Stop if the
+host will regenerate the merge without verifying its actual SHA. This gate checks local refs, not remote
+freshness or branch protection; an external deployment must enforce its own candidate check. Ordinary
+package publication is not a branch promotion; do not use this signal for a package-only task.
+
 ## Commit
 
 Commit on the delivery branch in the worktree. Use the project's commit convention; otherwise Conventional

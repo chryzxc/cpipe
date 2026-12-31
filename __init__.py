@@ -456,7 +456,7 @@ def _mode(ctx, name):
     return run
 
 
-PINNED_MAX = 4000
+PINNED_MAX = 4600  # Leave room for scoped rules after the contract and a long worktree path.
 PENDING_FOR = 86400  # ponytail: a run never registered stops being nudged after a day
 UNREGISTERED = ("FIX: no run folder is registered for this chat, so nothing checks the run: set it up "
                 "(steps/setup.md) and register it, `python3 {skill}/bin/cpipe.py active <run dir>`, then go on.")
