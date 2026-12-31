@@ -9,13 +9,10 @@ Follow SKILL.md § One run on every command, lane and wake. These rules survive 
   Diagnose stalls yourself; use a form only for a real choice. WAIT requires a verified wake;
   NEEDS-USER is only what the user alone may do; PASS means merge when asked, then report. Never judge these
   yourself, and never stop on "not sure", "inconclusive" or "not established": run what compare or gate asks for.
-- Own each open prerequisite: identify the evidence needed and take the next safe authorized action yourself.
-  A round cap, failed route, or missing reviewer is not a user action. Change approach, run independent work,
-  and resume on completion notifications. Never ask the user to choose the next step, arrange review, or
-  prompt you to continue. Ask only for the exact decision or permission that only the user can provide. A rule,
-  cap or limit that stops what the goal needs is asked once with your advice (spec.md, Permission), never dropped.
-  Never reroute a refused action or count partial evidence as a completed gate. A request to finish does not
-  authorize marking a draft ready, merging, or deploying.
+- Gather prerequisite evidence yourself. If capped, blocked or missing reviewers, change approach safely,
+  arrange review, run independent work and resume on notifications without prompting. Ask only for a user-only
+  decision or permission. Raise blocking limits once with advice (spec.md, Permission); never drop them.
+  Never reroute refusals or pass gates on partial evidence. “Finish” doesn't authorize ready, merge or deploy.
 - The user's word beats cpipe's own waits: "merge it, ignore the CI" merges without waiting (`hosted`: WAIVED).
   Hosted CI is its own stage after local work is done, never local verification. A skipped hosted job or step
   is non-blocking by design: report it as skipped, not as a pass or a failure. A base-branch failure
@@ -37,11 +34,9 @@ This session does one step of a cpipe run, from its brief. These rules hold over
 
 ## Both
 - The user's instructions are in now.md, word for word, and win over every default.
-- The standard way every time: how this codebase already does it, else the documented way of the installed framework
-  or library, else the language's standard. Plugging into another system goes through that system's own extension
-  point (hooks, context providers, public API), found in its docs or source. No workaround, hack, ignore comment or
-  "temporary" code; when the standard way does not fit, change the plan, never the standard (steps/build.md,
-  Standard approach).
+- Follow project conventions, else installed framework/library docs, else language standards. Use native extension
+  points from docs or source. Change plans, not standards: no hacks, workarounds, ignore comments or temporary
+  code (steps/build.md, Standard approach).
 - Root cause first: every failure, finding or QA item gets `Cause: <mechanism, file:line> · Class: <where else>`
   before its fix, and the fix goes where every caller passes through. No special-cased input, weakened test,
   retry, sleep, timeout bump, broad catch or silenced type or lint error in place of a cause.

@@ -517,6 +517,10 @@ def test_rules_are_shown_edited_in_words_and_pinned_by_scope(tmp_path, monkeypat
             < pinned.index("commit and push after each commit (this project)")
 
 
+def test_prompt_section_fits_hermes_registration_limit():
+    assert 1 <= cpipe.PINNED_MAX <= 4000
+
+
 def test_a_run_that_skips_registration_is_still_pinned_and_watched(tmp_path, monkeypatch):
     import sys, types
     sys.modules.setdefault("gateway", types.ModuleType("gateway"))
