@@ -104,12 +104,13 @@ def test_continue_reuses_the_loaded_skill():
     assert cpipe.SCOPE in ctx.text  # the user's answer to "may I go beyond the named fix?" travels with the run
     reply = cpipe._start(ctx, "fix the date filter")
     assert ctx.text.startswith(cpipe.MARKS[0]) and cpipe.SCOPE in ctx.text
-    assert "route first" in ctx.text and "SKILL.md" in ctx.text and reply == ""
+    assert "Engineer v2" in ctx.text and "SKILL.md" in ctx.text and reply == ""
+    assert cpipe.ROUTE_FIRST not in ctx.text
     assert ctx.text.endswith("fix the date filter")
     for mode in ("--classic", "--spec", "--parallel", "--kanban", "--inherit", "--budget small",
                  "--kanban --parallel --spec --inherit --budget small", "feedback", "--continue", "--restart"):
         cpipe._start(ctx, f"{mode} fix the date filter")
-        assert cpipe.ROUTE_FIRST in ctx.text, mode
+        assert (cpipe.ROUTE_FIRST in ctx.text) == (mode not in ("--spec", "--parallel", "--inherit")), mode
         assert ctx.text.endswith(f"{mode} fix the date filter")
     cpipe._start(ctx, "--classic fix the date filter")
     assert ctx.text.startswith("Load the skill cpipe:run") and cpipe.SCOPE in ctx.text
@@ -598,7 +599,7 @@ def test_each_mode_is_its_own_command():
     assert ctx.text.endswith("--kanban --budget small deliver card t-abcd1234 on board sample")
     # The skill is the source of the same executable contract for every command, including combinations.
     from itertools import combinations
-    skill = cpipe.SKILL.read_text()
+    skill = cpipe.CLASSIC.read_text()
     flow = ' '.join(skill.split('## One run\n', 1)[1].split('\n## ', 1)[0].split())
     assert 'Hermes clarify' in flow and 'hold only dependent' in flow
     assert 'cpipe.py route' in flow and 'verify' in flow and 'report' in flow
@@ -608,7 +609,14 @@ def test_each_mode_is_its_own_command():
             task = ' '.join((*combination, 'fix it'))
             ctx.commands['cpipe'](task)
             prompt, raw = ctx.text.split('\n\n')
-            assert raw == task and prompt.count(flow) == 1, task
+            assert raw == task
+            if not set(combination).intersection({'--classic', '--kanban', '--budget small'}):
+                assert 'Engineer v2' in prompt and flow not in prompt
+                assert ('until I agree' in prompt) == ('--spec' in combination)
+                assert ('delegate_task' in prompt) == ('--parallel' in combination)
+                assert ('same model and provider' in prompt) == ('--inherit' in combination)
+                continue
+            assert prompt.count(flow) == 1, task
             assert ('until I agree' in prompt) == ('--spec' in combination)
             assert ('direct profile sessions' in prompt) == ('--kanban' in combination)
             assert ('--inherit before launching' in prompt) == ('--inherit' in combination)
@@ -619,7 +627,11 @@ def test_each_mode_is_its_own_command():
         ctx.commands['cpipe-' + name](arg)
         alias = ctx.text
         ctx.commands['cpipe']((cpipe.COMMANDS[name][0] + ' ' + arg).strip())
-        assert alias == ctx.text and alias.count(flow) == 1, name
+        assert alias == ctx.text
+        if name in ('spec', 'parallel', 'inherit'):
+            assert 'Engineer v2' in alias and flow not in alias
+            continue
+        assert alias.count(flow) == 1, name
         assert alias.count('Hermes clarify') == 1 and 'native approval' in alias
         assert alias.count(cpipe.ROUTE_FIRST) == 1
     previous = ctx.text
@@ -668,3 +680,29 @@ def test_decision_uses_only_live_native_answers(tmp_path, monkeypatch):
         cpipe._decision_tool({'decision': token})
     assert len(orders) == 1 and orders[0][:2] == (reg, 'answer')
     assert json.loads(orders[0][2]) == {'id': token, 'text': 'CSV'}
+
+def test_engineer_no_profiles_watcher_or_pending_record(tmp_path, monkeypatch):
+    import sys, types
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.delenv('CPIPE_RUN', raising=False)
+    monkeypatch.setitem(sys.modules, 'gateway', types.ModuleType('gateway'))
+    session = types.SimpleNamespace(get_session_env=lambda key: 'engineer-test')
+    monkeypatch.setitem(sys.modules, 'gateway.session_context', session)
+    chat = _Chat()
+    for flags in ('', '--inherit ', '--parallel ', '--spec '):
+        task = flags + 'fix this\n  keep indentation'
+        cpipe._start(chat, task)
+        assert chat.sent[-1].endswith(task)
+        assert 'Engineer v2' in chat.sent[-1]
+        assert 'cpipe.py route' not in chat.sent[-1]
+        assert not cpipe._pending('engineer-test')
+        assert not cpipe._pinned({'session_id': 'engineer-test'})
+        cpipe._watch(chat, session_id='engineer-test', assistant_response='done')
+    assert len(chat.sent) == 4
+    assert not (tmp_path / 'cpipe' / 'active').exists()
+    for owner in ('pending', 'registered', 'supervised'):
+        monkeypatch.setattr(cpipe, '_pending', lambda sid: owner == 'pending')
+        monkeypatch.setattr(cpipe, '_run_dir', lambda info: tmp_path if owner == 'registered' else None)
+        monkeypatch.setattr(cpipe, '_v5_run', lambda key, **kw: {'run_dir': str(tmp_path)} if owner == 'supervised' else None)
+        assert 'Classic' in cpipe._start(chat, 'fix another bug')
+        assert len(chat.sent) == 4

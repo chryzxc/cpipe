@@ -2,12 +2,9 @@
 
 # cpipe
 
-**Hand over a coding task. Get back reviewed, verified code and a report. It learns from every miss.**
+**One coding agent owns the task, from diagnosis through verification.**
 
-An autonomous delivery workflow for [Hermes Agent](https://hermes-agent.nousresearch.com), with one shared delivery entry point.
-Spec adds agreement before routing; Kanban adds tracking. Neither forks the delivery workflow.
-Product choices use Hermes forms. The `cpipe_decision` tool returns submitted choices to the waiting
-supervisor; protected operations still use their own native approval.
+A delivery workflow for [Hermes Agent](https://hermes-agent.nousresearch.com).
 
 [![Hermes Agent plugin](https://img.shields.io/badge/Hermes_Agent-plugin-6E56CF)](https://hermes-agent.nousresearch.com)
 [![Self-learning](https://img.shields.io/badge/self--learning-yes-F59E0B)](#learning-loop)
@@ -21,16 +18,26 @@ supervisor; protected operations still use their own native approval.
 
 ---
 
-cpipe turns one chat message into a finished delivery. You send the task and wait. cpipe sets up an isolated
-worktree, maps the code the change touches, settles open questions itself, writes a plan a builder can follow,
-writes the tests first, builds one verified change at a time, runs the project's own checks, uses the change
-like a user would, gets independent review where required, cleans up, commits, and reports back
-with the proof. Every miss, whether review, QA or you caught it, becomes a learning for the step that should
-have caught it, so your next runs get better without ever overriding cpipe's core rules.
+## Engineer v2 (default)
 
-It is a set of skills, not a program. The model in your chat runs every step with its normal tools, so it adapts
-to any repository, language and toolchain: when a command is blocked, a test runner is broken or a dependency is
-missing, it works around the obstacle, records what it could not verify, and keeps going.
+Use `/cpipe fix the empty search result and verify keyboard navigation` in a fresh chat.
+The current agent investigates, plans, tests, implements, exercises the actual behavior and reports
+what passed. No separate planner, builder, supervisor, role profiles or watcher are required.
+The engineer self-reviews low-risk work and requests independent read-only review for substantive
+changes, risk or policy. Project checks and approval rules still apply.
+
+- `/cpipe-spec` waits for agreement before implementation. `/cpipe-parallel` can delegate independent
+  tasks to separate owners. `--inherit` keeps helpers on the same model and provider.
+- Steer or interrupt through normal chat controls. This path has no persistent run registry, crash
+  recovery, automatic lessons or progress polling. After interruption, recheck the working tree.
+- For staged execution use `/cpipe --classic <task>`. Kanban, explicit `--budget`, feedback and
+  legacy continuation use Classic. Slash controls (including merge and stop) target Classic runs,
+  **not** the direct task. Do not reuse a chat with a live Classic owner.
+
+## Classic reference
+
+The following staged workflow, supervisor, commands and examples describe the compatibility path.
+Use `--classic` explicitly for examples that show a bare `/cpipe` invocation.
 
 ## Contents
 

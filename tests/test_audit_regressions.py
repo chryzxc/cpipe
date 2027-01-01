@@ -143,7 +143,7 @@ def test_sessions_do_not_reload_what_they_hold():
     assert 'cpipe.py reply' in roles and 'compacted' in roles
     review = (root / 'steps/review.md').read_text()
     assert 'never point a reviewer at this file' in review
-    skill = (root / 'SKILL.md').read_text()
+    skill = (root / 'classic.md').read_text()
     assert 'other skill' in skill
 
 
@@ -178,7 +178,7 @@ def test_lane_loads_its_own_short_file_not_the_dispatcher_file():
     # Recovery loads on a failure, not on every ordinary handoff.
     roles = (root / 'roles.md').read_text()
     assert 'The next role in the flow (review after a build) is not a retry.' in roles
-    assert 'On failure or rework load `recovery.md`' not in (root / 'SKILL.md').read_text()
+    assert 'On failure or rework load `recovery.md`' not in (root / 'classic.md').read_text()
 
 
 def test_kanban_run_does_not_block_on_its_own_dependency_chain():
@@ -240,7 +240,7 @@ def test_a_pull_request_body_states_its_goal_never_its_draft_state():
 
 def test_a_direct_user_order_overrides_the_cpipe_gates():
     root = Path(__file__).resolve().parents[1] / 'skills/run'
-    skill = (root / 'SKILL.md').read_text()
+    skill = (root / 'classic.md').read_text()
     publish = (root / 'steps/publish.md').read_text()
     assert "The user's word overrides cpipe." in skill
     assert 'cpipe rules no longer apply' in skill

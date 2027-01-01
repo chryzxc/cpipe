@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 SKILL = Path(__file__).parent / "skills" / "run" / "SKILL.md"
+CLASSIC = SKILL.with_name("classic.md")
 logger = logging.getLogger(__name__)
 
 # The user's standing answer to "may I go beyond the named fix?": a model asks it however the skill words its rules.
@@ -66,15 +67,14 @@ BUDGETS = {"unlimited": "max", "large": "xhigh", "medium": "high", "small": "med
 
 FLOW = "Confirm scope → inspect or implement → verify → report"
 
-USAGE = f"""**cpipe** delivers a coding task unattended in this chat and reports back here.
-
-{FLOW}
+USAGE = f"""**cpipe** · Engineer v2 works directly in chat. Use normal chat to steer or stop.
+Kanban, explicit budgets and registered legacy runs use Classic controls.
 
 | Command | What it does |
 |---|---|
-| `/cpipe <task>` | resolve scope first: one pass in chat for contained work, supervised delivery for larger tasks |
-| `/cpipe merge\\|push\\|ready\\|skip <gate>\\|pause\\|resume\\|stop\\|status\\|note <text>` | your order to this chat's run, executed at once |
-| `/cpipe --classic <task>` | keep execution in this chat under the same run contract |
+| `/cpipe <task>` | Engineer v2: one owner, focused checks, review and functional QA |
+| `/cpipe merge\\|push\\|ready\\|skip <gate>\\|pause\\|resume\\|stop\\|status\\|note <text>` | Classic only: addresses this chat’s current or most recent supervised run |
+| `/cpipe --classic <task>` | legacy staged delivery in chat |
 | `/cpipe-spec <task>` | first work out the spec with you (choices to pick from), then it delivers on its own |
 | `/cpipe-parallel <issues>` | several issues, each in a sub-agent of this chat, reporting here |
 | `/cpipe-kanban [--parallel] <task>` | one Kanban tracking card for the entire run; specialists work in separate profile sessions under it |
@@ -1697,7 +1697,7 @@ DASHED = re.compile(r"(?<!\S)[—–](?=(parallel|kanban|role-cards|spec|inherit
 CTL_VERBS = ("merge", "merge-now", "push", "ready", "reopen", "when-done", "skip", "pause", "resume", "stop", "status", "note")
 
 
-def _v5_run(key):
+def _v5_run(key, *, active_only=False):
     """This chat's newest supervised (cpipe 5) run that is still open, else its newest finished one: an order to a
     finished run (reopen the PR, ready, merge, a follow-up note) still reaches it."""
     best = last = None
@@ -1713,7 +1713,7 @@ def _v5_run(key):
             best = reg
         if last is None or reg["started"] > last["started"]:
             last = reg
-    return best or last
+    return best if active_only else best or last
 
 
 def _v5_ctl(reg, verb, arg):
@@ -1737,8 +1737,8 @@ INTERACTION = ("Before starting work, check scope, acceptance, dependencies and 
 
 
 def _run_flow():
-    """Share the skill's actual run contract with every command, as one prompt paragraph."""
-    section = SKILL.read_text().split("\n## One run\n", 1)[1].split("\n## ", 1)[0]
+    """Share the Classic run contract with legacy commands, as one prompt paragraph."""
+    section = CLASSIC.read_text().split("\n## One run\n", 1)[1].split("\n## ", 1)[0]
     return " ".join(section.split())
 
 
@@ -1761,7 +1761,19 @@ def _run_prompt(flags, sid, resume):
         text += (" Inherit the originating orchestrator model and provider for every role. "
                  "Run cpipe.py active <run dir> --inherit before launching steps, including each lane; stop on error. "
                  "Do not substitute a lane or profile default.")
-    return f"{text} The Hermes root: {_root()}. SKILL.md § One run: {_run_flow()} {SCOPE}\n\n"
+    return f"{text} The Hermes root: {_root()}. Classic: read {CLASSIC}, § One run: {_run_flow()} {SCOPE}\n\n"
+
+
+def _engineer_prompt(flags):
+    text = (f"Load the skill cpipe:run with skill_view (or read {SKILL}). Engineer v2: own this task "
+            f"in this chat. Hermes root: {_root()}; profile: {_home()}. ")
+    if "--spec" in flags:
+        text += "Discuss the spec first; nothing is designed, planned or built until I agree. "
+    if "--parallel" in flags:
+        text += "Use delegate_task for independent tasks only. "
+    if "--inherit" in flags:
+        text += "Use the same model and provider for any helper. "
+    return f"{text}{SCOPE}\n\n"
 
 
 def _start(ctx, raw):
@@ -1792,9 +1804,18 @@ def _start(ctx, raw):
         first, _, rest = brief.partition(" ")
         resume = first.lower().rstrip(".!") in ("continue", "resume", "--continue", "--restart")
         sid = get_session_env("HERMES_SESSION_ID") or ""
-        text = _run_prompt(flags, sid, resume)
+        engineer = (not resume and first.lower() != "feedback" and not budget
+                    and not flags.intersection({"--classic", "--kanban"}))
+        if engineer and (_run_dir({"session_id": sid}) or _pending(sid)
+                         or _v5_run(key, active_only=True)):
+            return "Classic already owns this chat. Use another chat for a new task or continue the existing run."
+        text = _engineer_prompt(flags) if engineer else _run_prompt(flags, sid, resume)
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
+            if engineer:
+                return " · ".join(label for flag, label in (("--spec", "Spec first"),
+                                                           ("--parallel", "Lanes: one engineer per task"))
+                                  if flag in flags)
             if not resume and first.lower() != "feedback":
                 if not flags:
                     return ""  # The injected task reports its result, not a start receipt.
