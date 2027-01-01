@@ -2088,23 +2088,29 @@ def _told(run_dir):
     return lines
 
 
-def _launch_text(line):
+def _launch_text(line, *, routing=False):
     """True for a line of cpipe's own run text (__init__.py start and resume prompts), not the user's."""
-    global _LAUNCH
+    global _LAUNCH, _ENGINEER_TEXT
     if _LAUNCH is None:
         try:
             spec = importlib.util.spec_from_file_location("cpipe_plugin", Path(__file__).resolve().parents[3] / "__init__.py")
             plugin = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(plugin)
+            # A template match alone must never dismiss an open instruction.
+            # Only use Engineer text to require corroboration of routing claims.
+            _ENGINEER_TEXT = _fold(getattr(plugin, "ENGINEER", "")).lower()
             _LAUNCH = _fold(" ".join((plugin.START, plugin.AUTO_START, plugin.SPEC_START, plugin.CONTINUE,
                                       plugin.INTERACTION, plugin._run_flow(),
                                       *getattr(plugin, "OLD_SCOPES", ()))))
         except (OSError, AttributeError, SyntaxError):
             _LAUNCH = ""
+    if routing:
+        return _fold(line).lower() in _ENGINEER_TEXT
     return len(_fold(line)) > 20 and _fold(line) in _LAUNCH
 
 
 _LAUNCH = None
+_ENGINEER_TEXT = ""
 
 
 def unsaid(run_dir, sid=None):
@@ -2148,6 +2154,16 @@ def _chats(run_dir):
     return ids
 
 
+def _user_body(content):
+    # Engineer dispatch is stored as a user turn. Keep all task paragraphs.
+    text = str(content).lstrip()
+    if text.startswith("Engineer v2: Own delivery in this chat.") or (
+            text.startswith("Load the skill cpipe:run with skill_view") and
+            "Engineer v2: own this task" in text.partition("\n\n")[0]):
+        return text.partition("\n\n")[2]
+    return content
+
+
 def _said(sid, run_dir=None):
     """Everything the user wrote in this chat, in every other chat of this run (a run continued in a new chat), and
     the chats each was compacted from, whitespace folded; None outside a Hermes chat (nothing to check against)."""
@@ -2162,7 +2178,7 @@ def _said(sid, run_dir=None):
                 if each in seen:
                     continue
                 seen.add(each)
-                said.extend(_fold(c) for (c,) in db.execute(
+                said.extend(_fold(_user_body(c)) for (c,) in db.execute(
                     "SELECT content FROM messages WHERE session_id = ? AND role = 'user' AND content IS NOT NULL",
                     (each,)) if not str(c).lstrip().startswith((
                         "[cpipe watcher]", "[CONTEXT COMPACTION — REFERENCE ONLY]",
@@ -3247,6 +3263,10 @@ def _quoted_instruction(run, evidence, *, scope=False):
     for quote in re.findall(r'"([^"]+)"', evidence.translate(_QUOTES)):
         quote = " ".join(quote.lower().split())
         if len(quote.split()) >= 3 and quote in said:
+            if scope and _launch_text(quote, routing=True):
+                history = _said(os.environ.get("HERMES_SESSION_ID", ""), run)
+                if history is None or quote not in history.translate(_QUOTES).lower():
+                    continue
             if re.search(r"(?<!\S)(?:/cpipe\b|(?:--|[—–])\w)", quote):
                 raise SystemExit("route: a mode is not scope evidence; quote only the explicit specialist, "
                                  "independent review or full delivery request, otherwise omit user-asked")

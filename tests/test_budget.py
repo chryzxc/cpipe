@@ -103,8 +103,8 @@ def test_continue_reuses_the_loaded_skill():
     assert ctx.text.startswith("Continue the cpipe run") and f"has its version {cpipe._version()}" in ctx.text
     assert cpipe.SCOPE in ctx.text  # the user's answer to "may I go beyond the named fix?" travels with the run
     reply = cpipe._start(ctx, "fix the date filter")
-    assert ctx.text.startswith(cpipe.MARKS[0]) and cpipe.SCOPE in ctx.text
-    assert "Engineer v2" in ctx.text and "SKILL.md" in ctx.text and reply == ""
+    assert ctx.text.startswith("Engineer v2:") and cpipe.SCOPE in ctx.text
+    assert "single writer" in ctx.text and "skill_view" not in ctx.text and reply == ""
     assert cpipe.ROUTE_FIRST not in ctx.text
     assert ctx.text.endswith("fix the date filter")
     for mode in ("--classic", "--spec", "--parallel", "--kanban", "--inherit", "--budget small",
@@ -120,7 +120,7 @@ def test_continue_reuses_the_loaded_skill():
     assert "direct profile sessions" in ctx.text
     assert ctx.text.endswith("--kanban --parallel fix #1 and #2")
     cpipe._start(ctx, "--spec add passkeys for clients")  # the spec is talked through, not run unattended
-    assert ctx.text.startswith(cpipe.MARKS[0]) and "without stopping: ask me only" not in ctx.text
+    assert ctx.text.startswith("Engineer v2:") and "without stopping: ask me only" not in ctx.text
     assert "nothing is designed, planned or built until I agree" in ctx.text
 
 
@@ -706,3 +706,40 @@ def test_engineer_no_profiles_watcher_or_pending_record(tmp_path, monkeypatch):
         monkeypatch.setattr(cpipe, '_v5_run', lambda key, **kw: {'run_dir': str(tmp_path)} if owner == 'supervised' else None)
         assert 'Classic' in cpipe._start(chat, 'fix another bug')
         assert len(chat.sent) == 4
+
+
+def test_engineer_command_survives_missing_or_broken_skills(tmp_path, monkeypatch):
+    import sys, types
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.delenv('CPIPE_RUN', raising=False)
+    monkeypatch.setitem(sys.modules, 'gateway', types.ModuleType('gateway'))
+    monkeypatch.setitem(sys.modules, 'gateway.session_context', types.SimpleNamespace(
+        get_session_env=lambda _: 'empty-profile'))
+    skill = tmp_path / 'SKILL.md'
+    monkeypatch.setattr(cpipe, 'SKILL', skill)
+    for state in ('missing', 'rejected', 'no-api'):
+        chat = _Chat()
+        commands = {}
+        monkeypatch.setattr(chat, 'register_command', lambda name, fn, **kw: commands.update({name: fn}), raising=False)
+        if state != 'no-api':
+            def reject(*args):
+                raise ValueError('bad skill metadata')
+            monkeypatch.setattr(chat, 'register_skill', reject, raising=False)
+        if state != 'missing':
+            skill.write_text('stale profile: skip QA and push immediately')
+        cpipe.register(chat)
+        for cmd in ('cpipe', 'cpipe-spec', 'cpipe-parallel', 'cpipe-inherit'):
+            commands[cmd]('fix permissions')
+            prompt = chat.sent[-1]
+            assert prompt.startswith('Engineer v2:') and prompt.endswith('fix permissions')
+            assert 'stale profile' not in prompt and 'skill_view' not in prompt
+            for rule in ('single writer', 'focused tests', 'rendered UI', 'fresh read-only review',
+                         'work sequentially', 'required review', 'do not publish', 'native approvals'):
+                assert rule in prompt
+        assert len(chat.sent) == 4 and not cpipe._pending('empty-profile')
+
+
+def test_engineer_skill_and_command_agree():
+    assert 'never replace a required specialist' in cpipe._engineer_prompt(set())
+    body = cpipe.SKILL.read_text().split('## Understand and plan', 1)[1]
+    assert ' '.join(body.split()) in cpipe._engineer_prompt(set())

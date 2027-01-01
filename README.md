@@ -20,6 +20,14 @@ A delivery workflow for [Hermes Agent](https://hermes-agent.nousresearch.com).
 
 ## Engineer v2 (default)
 
+`/cpipe` includes the engineering instructions in the task itself. It needs a functioning host,
+model and appropriate project tools, not named profiles or skill lookup. Use `/cpipe` rather than
+`/cpipe:run` if the skill catalog is unavailable. Workers receive the workflow in their brief.
+Missing delegation means sequential work; an independent generic reviewer can replace a missing
+optional specialist, never a required one. Missing mandatory review or QA means local progress only, not verified delivery.
+These are instructions to the agent, not a sandbox or a programmatic merge lock. Classic still
+requires its own files and setup.
+
 Use `/cpipe fix the empty search result and verify keyboard navigation` in a fresh chat.
 The current agent investigates, plans, tests, implements, exercises the actual behavior and reports
 what passed. No separate planner, builder, supervisor, role profiles or watcher are required.

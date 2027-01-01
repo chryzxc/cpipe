@@ -2044,6 +2044,45 @@ def test_route_measures_the_diff_and_never_steps_down_after_specialists(tmp_path
     assert "contract: measured: changes server/migrations/002.js" in facts.route(run, diff=(schema, "HEAD~1"))
 
 
+def test_engineer_matching_hold_still_blocks_classic_gate(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_SESSION_ID', 'chat')
+    hold = 'Do not publish or claim completion.'
+    with sqlite3.connect(tmp_path / 'state.db') as db:
+        db.execute('CREATE TABLE messages(session_id,role,content)')
+        db.execute("INSERT INTO messages VALUES ('chat','user',?)", (hold,))
+    db.close()
+    (tmp_path / 'now.md').write_text(f'## Instructions\n- [ ] {hold}\n')
+    item = facts.track(tmp_path, 'add', ['instruction', hold])
+    assert item in facts.gate(tmp_path, before_ready=True)
+    assert hold in facts._told(tmp_path)
+
+
+def test_engineer_preamble_is_not_user_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_SESSION_ID', 'chat')
+    module = importlib.util.spec_from_file_location('engineer', Path(__file__).parents[1] / '__init__.py')
+    assert module and module.loader
+    plugin = importlib.util.module_from_spec(module)
+    module.loader.exec_module(plugin)
+    quote = 'Use a fresh generic reviewer'
+    request = 'Fix the date filter.\n\nhave @sentry review it'
+    launch = plugin._engineer_prompt({'--parallel', '--spec'})
+    assert quote in launch
+    with sqlite3.connect(tmp_path / 'state.db') as db:
+        db.execute('CREATE TABLE messages(session_id,role,content)')
+        db.execute("INSERT INTO messages VALUES ('chat','user',?)", (launch + request,))
+    db.close()
+    (tmp_path / 'now.md').write_text(f'## Instructions\n{quote}\n{request}\n')
+    assert facts._said('chat') == facts._fold(request)
+    with monkeypatch.context() as offline:
+        offline.delenv('HERMES_SESSION_ID')
+        assert not facts._quoted_instruction(tmp_path, f'"{quote}"', scope=True)
+    with pytest.raises(SystemExit, match="user's own words"):
+        facts.route(tmp_path, given=[f'user-asked="{quote}"'])
+    assert facts.route(tmp_path, given=['user-asked="have @sentry review it"']).startswith('Route: full')
+
+
 def test_route_refuses_rules_as_signals_and_user_asked_needs_the_users_words(tmp_path):
     """ClimateRX #6089 (5 files, +274): routed full on 'global cpipe rule requires it for security'."""
     run = tmp_path / "run"
