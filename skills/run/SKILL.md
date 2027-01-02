@@ -42,6 +42,12 @@ On stop cancel only this task's jobs.
 Run required project checks. Isolate shared data and use synthetic fixtures, not production. Exercise
 acceptance and negative cases on the rendered UI or via real API responses and persisted state.
 Use an equivalent authorized check if available; mark anything not demonstrated as unverified.
+For high-risk writes, trace each materially distinct input shape from its real producer through
+save, edit and reload, including grouped and legacy data where supported. Check persisted values,
+unchanged siblings, stale edits, response privacy and matching permission scope on read and write.
+Have the reviewer challenge the coverage against actual callers, not just rerun the author's tests.
+Resolve in-scope misses in the same change before merge; separate unrelated work and explicit
+user deferrals. Missing critical proof is not a pass. Recheck the integrated result after repairs.
 Self-review contained low-risk work. For substantive changes, high risk or requested independence,
 get a fresh read-only review of the exact base, candidate and affected callers. Use a fresh generic
 reviewer only if allowed; never replace a required specialist. Supply the request, boundaries and acceptance
@@ -56,6 +62,13 @@ under equivalent conditions. Reuse evidence only for unchanged inputs. Never wea
 
 Verify the final revision and remote results. Require authority for commits, pushes, PRs, merges
 and deployment. Respect protections and CI. Report outcomes, evidence, failures, skips and risks.
+Track requested outcomes and authority separately from worker limits. Before a handoff, record
+remaining authorized actions and the exact target. Complete permitted prerequisites while the
+user turn is active. On each return, reconcile live state, continue without a user nudge and
+read back each requested outcome (including draft, pushes, merge and tracking closure as applicable).
+A worker verdict is not delivery. Close tracking only after its required results are verified.
+If the host blocks a background write, never retry or reroute a refusal. Finish independent work,
+then identify the exact blocked action and request only the necessary user intervention.
 
 ## Multiple tasks
 

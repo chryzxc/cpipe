@@ -734,7 +734,11 @@ def test_engineer_command_survives_missing_or_broken_skills(tmp_path, monkeypatc
             assert prompt.startswith('Engineer v2:') and prompt.endswith('fix permissions')
             assert 'stale profile' not in prompt and 'skill_view' not in prompt
             for rule in ('single writer', 'focused tests', 'rendered UI', 'fresh read-only review',
-                         'work sequentially', 'required review', 'do not publish', 'native approvals'):
+                         'work sequentially', 'required review', 'do not publish', 'native approvals',
+                         'producer through save, edit and reload', 'unchanged siblings',
+                         'challenge the coverage', 'same change before merge',
+                         'remaining authorized actions', 'read back each requested outcome',
+                         'never retry or reroute a refusal'):
                 assert rule in prompt
         assert len(chat.sent) == 4 and not cpipe._pending('empty-profile')
 
