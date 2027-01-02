@@ -101,7 +101,7 @@ def test_a_node_test_timeout_the_command_chose_is_kept(tmp_path):
 
 
 def test_a_heavy_check_inside_a_heavy_check_runs_in_the_same_turn(tmp_path):
-    # a checks.json command that itself goes through check.sh -h, wrapped again by the supervisor's check.sh -h
+    # a guarded command inside another guarded command
     inner = f"sh {BIN / 'check.sh'} -h 60 {tmp_path / 'inner.txt'} sh -c 'echo inner ran'"
     started = time.time()
     result = subprocess.run(['sh', str(BIN / 'check.sh'), '-h', '60', str(tmp_path / 'outer.txt'), 'sh', '-c', inner],

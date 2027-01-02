@@ -28,7 +28,8 @@ def chat(monkeypatch, tmp_path):
                                     register_hook=lambda name, fn: hooks.update({name: fn}))
         commands = {}
         ctx.register_command = lambda name, fn, **kw: commands.update({name: fn})
-        ctx.inject_message = lambda *a, **kw: True
+        hooks['sent'] = []
+        ctx.inject_message = lambda text, **kw: hooks['sent'].append((text, kw)) or True
         load().register(ctx)
         hooks.update(commands)
         assert 'cpipe_delivery' in tools
@@ -177,19 +178,6 @@ def test_stop_and_passive_read(chat):
     assert call()['status'] == 'paused'
 
 
-def test_classic_exclusion(chat):
-    call, hooks = chat()
-    plan(call)
-    assert 'Engineer' in hooks['cpipe']('--classic other')
-
-
-@pytest.mark.parametrize('flags', ['--classic', '--kanban', '--budget small', '--classic --parallel'])
-def test_pending_exclusion(chat, flags):
-    call, hooks = chat()
-    hooks['cpipe'](flags + ' other')
-    assert 'error' in plan(call)
-
-
 def test_key_only_interrupt(chat, monkeypatch):
     monkeypatch.setattr(sys.modules['gateway.session_context'], 'get_session_env',
                         lambda k: 'owner' if k == 'HERMES_SESSION_ID' else 'route')
@@ -200,34 +188,43 @@ def test_key_only_interrupt(chat, monkeypatch):
     assert not hooks['pre_verify'](session_id='owner')
 
 
-@pytest.mark.parametrize('flags', ['--budget small', '--kanban'])
-def test_supervised_exclusion(chat, tmp_path, flags):
-    call, hooks = chat()
-    hooks['cpipe'](flags + ' task')
-    assert 'error' in plan(call)
-    d = tmp_path / 'cpipe/runs5'
-    d.mkdir(parents=True)
-    (tmp_path / 'run.json').write_text('{"state":"active"}')
-    (d / 'run.json').write_text(json.dumps(dict(session_key='owner', started=1, run_dir=str(tmp_path))))
-    assert 'error' in plan(call)
-    hooks['pre_llm_call'](session_id='owner', turn_id='handoff', user_message='task')
-    assert not hooks['pre_verify'](session_id='owner')
-    assert not hooks['transform_llm_output'](session_id='owner', turn_id='handoff', response_text='Started')
-
-
-def test_closed_supervisor_before_same_second_launch(chat, monkeypatch, tmp_path):
-    import time
-    monkeypatch.setattr(time, 'time', lambda: 1000.75)
-    call, hooks = chat()
-    d = tmp_path / 'cpipe/runs5'
-    d.mkdir(parents=True)
-    (tmp_path / 'run.json').write_text('{"state":"closed"}')
-    (d / 'run.json').write_text(json.dumps(dict(session_key='owner', started=1000.25, run_dir=str(tmp_path))))
-    hooks['cpipe']('--kanban other')
-    assert 'error' in plan(call)
-
-
 def test_first_failed_mutation(chat):
     call, _ = chat()
     assert call('finish')['error']
     assert call()['status'] == 'empty'
+
+def test_surface(chat, tmp_path):
+    call, hooks = chat()
+    assert {k for k in hooks if k.startswith('cpipe')} == {'cpipe', 'cpipe-parallel', 'cpipe-spec', 'cpipe-stop'}
+    for raw in ('--classic task', '--budget small task', '--restart build', 'merge', 'skip qa', 'resume'):
+        assert hooks['cpipe'](raw)
+    assert not hooks['sent']
+    hooks['cpipe']('--kanban --parallel --inherit task  one')
+    hooks['cpipe-spec']('design')
+    assert len(hooks['sent']) == 2
+    for text, kw in hooks['sent']:
+        assert text.startswith('Engineer v2:') and 'Mandatory second pass' in text
+        assert kw == {'role': 'user', 'session_key': 'owner'}
+    assert hooks['sent'][0][0].endswith('task  one')
+    assert 'Kanban' in hooks['sent'][0][0]
+    assert 'agreement' in hooks['sent'][1][0]
+    assert not (tmp_path / 'cpipe').exists()
+
+
+def test_standalone_prompt(monkeypatch, tmp_path):
+    plugin = load()
+    monkeypatch.setattr(plugin, 'SKILL', tmp_path / 'absent')
+    assert 'Mandatory second pass' in plugin._engineer_prompt(set())
+    assert 'cpipe_delivery' in plugin._engineer_prompt(set())
+    body = (Path(__file__).parents[1] / 'skills/run/SKILL.md').read_text().split('# Engineer v2', 1)[1].strip()
+    assert body == plugin.ENGINEER.strip()
+
+
+def test_guarded_long_log(tmp_path):
+    import subprocess
+    wrapper = Path(__file__).parents[1] / 'skills/run/bin/check.sh'
+    log = tmp_path / 'build-test.log'
+    result = subprocess.run(['sh', str(wrapper), '20', str(log), sys.executable, '-c',
+                             'print("x" * 9000); raise SystemExit(7)'], text=True, capture_output=True)
+    assert result.returncode == 7 and log.stat().st_size > 9000
+    assert result.stdout.endswith('exit 7\n') and len(result.stdout) <= 4096
