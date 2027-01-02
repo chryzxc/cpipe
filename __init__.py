@@ -339,8 +339,20 @@ def _delivery_module():
     return module
 
 
+def _route(sid):
+    try:
+        from gateway.session_context import get_session_env
+        return get_session_env('HERMES_SESSION_KEY') or sid
+    except ImportError:
+        return sid
+
+
+def _classic_owner(sid, key):
+    return _run_dir({'session_id': sid}) or _pending(sid) or _v5_run(key, active_only=True)
+
+
 def _delivery_state(sid, args):
-    if not sid or os.environ.get('CPIPE_STEP') or _subagent(sid) or _pending(sid) or _run_dir({'session_id': sid}):
+    if not sid or os.environ.get('CPIPE_STEP') or _subagent(sid) or _classic_owner(sid, _route(sid)):
         return {'error': 'Requires an Engineer owner chat'}
     try:
         return _delivery_module().apply(_home(), _lineage(sid), args)
@@ -351,12 +363,14 @@ def _delivery_state(sid, args):
 def register(ctx):
     # Turn-local guard. Never synthesize a user message or wake an unrelated turn.
     receipts = {}
+    routes = {}
     nudged = set()
 
     def owner(sid):
         return (_home(), sid)
 
     def disarm(sid):
+        routes.pop(owner(sid), None)
         receipts.pop(owner(sid), None)
         nudged.discard(owner(sid))
 
@@ -377,9 +391,12 @@ def register(ctx):
             from gateway.session_context import get_session_env
             sid = get_session_env('HERMES_SESSION_ID')
             result = _delivery_state(sid, args)
+            if args.get('action') == 'show':
+                return json.dumps(result)
             if result.get('status') in ('untracked', 'paused', 'complete'):
                 disarm(sid)
-            elif result.get('status') == 'active' and args.get('action') != 'show':
+            elif result.get('status') == 'active':
+                routes.setdefault(owner(sid), _route(sid))
                 if args.get('action') == 'plan' and receipts.get(owner(sid)) == 'launch':
                     nudged.discard(owner(sid))
                 receipts[owner(sid)] = result['token']
@@ -440,6 +457,7 @@ def register(ctx):
                 if classic or _halt(message) or os.environ.get('CPIPE_STEP'):
                     return classic
                 if message.startswith('Engineer v2:') and hasattr(ctx, 'register_tool'):
+                    routes[owner(session_id)] = _.get('session_key') or _route(session_id)
                     receipts[owner(session_id)] = 'launch'
                 if (_home() / 'cpipe' / 'delivery.sqlite3').exists():
                     state = _delivery_state(session_id, {'action': 'show'})
@@ -493,6 +511,13 @@ def register(ctx):
 
         def stopped(session_id='', session_key='', **_):
             disarm(session_id)
+            if session_key:
+                for identity, key in list(routes.items()):
+                    if key == session_key:
+                        routes.pop(identity, None)
+                        receipts.pop(identity, None)
+                        nudged.discard(identity)
+                        turns.pop(identity[1], None)
             for sid in list(turns):
                 path = _flight(sid)
                 if sid == session_id or (session_key and path and path.is_file()
@@ -1993,8 +2018,7 @@ def _start(ctx, raw):
         sid = get_session_env("HERMES_SESSION_ID") or ""
         engineer = (not resume and first.lower() != "feedback" and not budget
                     and not flags.intersection({"--classic", "--kanban"}))
-        if engineer and (_run_dir({"session_id": sid}) or _pending(sid)
-                         or _v5_run(key, active_only=True)):
+        if engineer and _classic_owner(sid, key):
             return "Classic already owns this chat. Use another chat for a new task or continue the existing run."
         if not engineer and sid and (_home() / 'cpipe' / 'delivery.sqlite3').exists():
             if _delivery_state(sid, {'action': 'show'}).get('status') in ('active', 'paused'):
@@ -2007,11 +2031,10 @@ def _start(ctx, raw):
                                                            ("--parallel", "Lanes: one engineer per task"))
                                   if flag in flags)
             if not resume and first.lower() != "feedback":
+                if sid and not _classic_owner(sid, key):
+                    _register_pending(sid, inherit="--inherit" in flags)
                 if not flags:
                     return ""  # The injected task reports its result, not a start receipt.
-                # Pin a known chat owner early. A dispatcher registers its batch, never a second run.
-                if sid and ("--inherit" in flags or ("--classic" in flags and "--parallel" not in flags)):
-                    _register_pending(sid, inherit="--inherit" in flags)
             if first.lower() == "feedback":
                 return FEEDBACK
             if first.lower() == "--restart":

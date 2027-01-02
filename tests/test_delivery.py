@@ -117,6 +117,7 @@ def test_stale_complete_and_inspection(chat):
     state = call('record', token=state['token'], proof={'release': 'read back release'})
     call('finish', token=state['token'])
     hooks['pre_llm_call'](session_id='owner', turn_id='next', user_message='Engineer v2: inspect')
+    assert call()['status'] == 'complete'
     assert hooks['pre_verify'](session_id='owner')['action'] == 'continue'
     assert call('inspect')['status'] == 'untracked'
     assert not hooks['transform_llm_output'](session_id='owner', turn_id='next', response_text='review')
@@ -182,9 +183,29 @@ def test_classic_exclusion(chat):
     assert 'Engineer' in hooks['cpipe']('--classic other')
 
 
-def test_pending_exclusion(chat):
+@pytest.mark.parametrize('flags', ['--classic', '--kanban', '--budget small', '--classic --parallel'])
+def test_pending_exclusion(chat, flags):
     call, hooks = chat()
-    hooks['cpipe']('--classic other')
+    hooks['cpipe'](flags + ' other')
+    assert 'error' in plan(call)
+
+
+def test_key_only_interrupt(chat, monkeypatch):
+    monkeypatch.setattr(sys.modules['gateway.session_context'], 'get_session_env',
+                        lambda k: 'owner' if k == 'HERMES_SESSION_ID' else 'route')
+    call, hooks = chat()
+    hooks['pre_llm_call'](session_id='owner', turn_id='a', user_message='Engineer v2: test')
+    plan(call)
+    hooks['agent_loop_stopped'](session_key='route')
+    assert not hooks['pre_verify'](session_id='owner')
+
+
+def test_supervised_exclusion(chat, tmp_path):
+    call, _ = chat()
+    d = tmp_path / 'cpipe/runs5'
+    d.mkdir(parents=True)
+    (tmp_path / 'run.json').write_text('{"state":"active"}')
+    (d / 'run.json').write_text(json.dumps(dict(session_key='owner', started=1, run_dir=str(tmp_path))))
     assert 'error' in plan(call)
 
 
