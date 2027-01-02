@@ -188,6 +188,26 @@ def test_key_only_interrupt(chat, monkeypatch):
     assert not hooks['pre_verify'](session_id='owner')
 
 
+@pytest.mark.parametrize('depth', [1, 50, 120])
+def test_compacted_delivery_guard(chat, tmp_path, monkeypatch, depth):
+    import sqlite3
+    call, hooks = chat()
+    ids = ['owner'] + [f'next-{i}' for i in range(depth)]
+    with sqlite3.connect(tmp_path / 'state.db') as db:
+        db.execute('CREATE TABLE sessions(id PRIMARY KEY, parent_session_id, model_config)')
+        db.executemany("INSERT INTO sessions VALUES(?, ?, '{}')", zip(ids, [None] + ids))
+    hooks['pre_llm_call'](session_id='owner', turn_id='a', user_message='Engineer v2: task')
+    state = plan(call)
+    monkeypatch.setattr(sys.modules['gateway.session_context'], 'get_session_env', lambda k: ids[-1])
+    assert call() == state
+    assert plan(call).get('error')
+    hooks['pre_llm_call'](session_id=ids[-1], turn_id='a', user_message='compacted')
+    assert hooks['pre_verify'](session_id=ids[-1])['action'] == 'continue'
+    assert not hooks['pre_verify'](session_id='owner')
+    assert 'incomplete' in hooks['transform_llm_output'](session_id=ids[-1], turn_id='a', response_text='done')
+    assert not hooks['pre_verify'](session_id='owner')
+
+
 def test_first_failed_mutation(chat):
     call, _ = chat()
     assert call('finish')['error']

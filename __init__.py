@@ -129,14 +129,15 @@ def _separate_chat(config):
         return True
 
 
-def _lineage(session_id, hops=50, *, strict=False):
+def _lineage(session_id, *, strict=False):
     """This session and the ones it was compacted from: a compaction continues the chat under a new id. A
     sub-agent's chain ends at its own first session."""
-    ids, sid = [], session_id
+    ids, sid, seen = [], session_id, set()
     try:
         db = sqlite3.connect(f"file:{_home() / 'state.db'}?mode=ro", uri=True, timeout=1)
         try:
-            while sid and sid not in ids and len(ids) < hops:
+            while sid and sid not in seen:
+                seen.add(sid)
                 ids.append(sid)
                 row = db.execute("SELECT parent_session_id, model_config FROM sessions WHERE id = ?",
                                  (sid,)).fetchone()
@@ -146,9 +147,9 @@ def _lineage(session_id, hops=50, *, strict=False):
         finally:
             db.close()
     except sqlite3.Error:
-        if strict:
+        if strict or ids:
             return []
-    if strict and sid:  # truncated or cyclic ancestry
+    if sid and sid in seen:  # Never assign a cycle an arbitrary owner.
         return []
     return ids or ([session_id] if session_id else [])
 
@@ -249,20 +250,21 @@ def register(ctx):
     nudged = set()
 
     def owner(sid):
-        return (_home(), sid)
+        chain = _lineage(sid) if sid else []
+        return (_home(), chain[-1] if chain else sid)
 
-    def disarm(sid):
-        routes.pop(owner(sid), None)
-        receipts.pop(owner(sid), None)
-        nudged.discard(owner(sid))
+    def disarm(key):
+        routes.pop(key, None)
+        receipts.pop(key, None)
+        nudged.discard(key)
 
-    def gap(sid):
-        if owner(sid) not in receipts:
+    def gap(sid, key):
+        if key not in receipts:
             return None
         state = _delivery_state(sid, {'action': 'show'})
         if state.get('error'):
             return 'ledger unavailable'
-        if state.get('status') == 'empty' or (state.get('status') == 'complete' and receipts[owner(sid)] == 'launch'):
+        if state.get('status') == 'empty' or (state.get('status') == 'complete' and receipts[key] == 'launch'):
             return 'no plan recorded'
         if state.get('status') == 'active':
             return f"{len(state['missing'])} receipts missing" if state['missing'] else 'finish not recorded'
@@ -275,13 +277,14 @@ def register(ctx):
             result = _delivery_state(sid, args)
             if args.get('action') == 'show':
                 return json.dumps(result)
+            key = owner(sid)
             if result.get('status') in ('untracked', 'paused', 'complete'):
-                disarm(sid)
+                disarm(key)
             elif result.get('status') == 'active':
-                routes.setdefault(owner(sid), _route(sid))
-                if args.get('action') == 'plan' and receipts.get(owner(sid)) == 'launch':
-                    nudged.discard(owner(sid))
-                receipts[owner(sid)] = result['token']
+                routes.setdefault(key, _route(sid))
+                if args.get('action') == 'plan' and receipts.get(key) == 'launch':
+                    nudged.discard(key)
+                receipts[key] = result['token']
             return json.dumps(result)
         ctx.register_tool(name='cpipe_delivery', toolset='cpipe', schema=_delivery_module().SCHEMA, handler=delivery)
     if hasattr(ctx, 'register_skill') and SKILL.is_file():
@@ -304,7 +307,7 @@ def register(ctx):
         key = owner(session_id)
         if not session_id or (turn_id and turns.get(key) == turn_id):
             return
-        disarm(session_id)
+        disarm(key)
         if len(turns) >= 128:
             old = next(iter(turns))
             turns.pop(old)
@@ -326,7 +329,7 @@ def register(ctx):
 
     def verify(session_id='', **_):
         key = owner(session_id)
-        if key not in nudged and (reason := gap(session_id)):
+        if key not in nudged and (reason := gap(session_id, key)):
             nudged.add(key)
             return {'action': 'continue', 'message': f'Engineer delivery incomplete: {reason}. '
                     'Check cpipe_delivery show. Finish permitted work; pause on stop, refusal, block or external wait. '
@@ -337,14 +340,15 @@ def register(ctx):
         if turns.get(key) != turn_id:
             return
         turns.pop(key, None)
-        reason = gap(session_id)
-        disarm(session_id)
+        reason = gap(session_id, key)
+        disarm(key)
         if reason:
             return f'{response_text}\n\ncpipe: delivery incomplete ({reason}); check the ledger.'
 
     def stopped(session_id='', session_key='', **_):
+        stopped_key = owner(session_id) if session_id else None
         for key in set(turns) | set(routes):
-            if (session_id and key == owner(session_id)) or (session_key and routes.get(key) == session_key):
+            if key == stopped_key or (session_key and routes.get(key) == session_key):
                 turns.pop(key, None)
                 routes.pop(key, None)
                 receipts.pop(key, None)
