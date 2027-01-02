@@ -31,8 +31,10 @@ requires its own files and setup.
 Use `/cpipe fix the empty search result and verify keyboard navigation` in a fresh chat.
 The current agent investigates, plans, tests, implements, exercises the actual behavior and reports
 what passed. No separate planner, builder, supervisor, role profiles or watcher are required.
-The engineer self-reviews low-risk work and requests independent read-only review for substantive
-changes, risk or policy. Project checks and approval rules still apply.
+After functional checks, the same engineer reviews the full diff and callers against the request.
+Substantive or high-risk changes and requests for independence also require read-only review.
+The owner fixes defects and repeats affected checks. A changed base or candidate requires another
+review, including a fresh independent verdict when required. Project checks and approvals still apply.
 
 - `/cpipe-spec` waits for agreement before implementation. `/cpipe-parallel` can delegate independent
   tasks to separate owners. `--inherit` keeps helpers on the same model and provider.

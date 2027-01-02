@@ -740,6 +740,14 @@ def test_engineer_command_survives_missing_or_broken_skills(tmp_path, monkeypatc
                          'remaining authorized actions', 'read back each requested outcome',
                          'never retry or reroute a refusal'):
                 assert rule in prompt
+            steps = ('Implement directly by default', 'Run required project checks',
+                     'Mandatory second pass', 'full diff and affected callers',
+                     'fresh read-only review', 'Fix findings yourself',
+                     'new independent verdict', 'Verify the remote result')
+            positions = [prompt.index(step) for step in steps]
+            assert positions == sorted(positions)
+            assert 'base or candidate changes' in prompt
+            assert 'skipped is not passed' in prompt
         assert len(chat.sent) == 4 and not cpipe._pending('empty-profile')
 
 

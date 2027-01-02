@@ -1780,37 +1780,46 @@ Map acceptance cases, risks and dependencies. Plan internally unless asked.
 
 ## Implement
 
-Keep a single writer per task. Preserve unrelated changes. Reproduce bugs, add a failing regression
-where practical, fix the cause, run focused tests and inspect the diff. Use native completion events,
-not progress polling. On interruption reconcile job handles and actual state before resuming. Never
-retry a refusal or duplicate a live writer. Stop dispatch on quota exhaustion and preserve evidence.
-On stop cancel only this task's jobs.
+Implement directly by default. Keep a single writer per task through fixes and QA. Preserve unrelated
+changes. Reproduce bugs, add a failing regression where practical, fix the cause and run focused tests.
+Use native completion events, not polling. On interruption reconcile job handles and actual state;
+finish partial work once the writer has stopped. Never retry a refusal or duplicate a live writer.
+Stop dispatch on quota exhaustion and preserve evidence. On stop cancel only this task's jobs.
 
-## Review and exercise the result
+## Functional QA
 
-Run required project checks. Isolate shared data and use synthetic fixtures, not production. Exercise
-acceptance and negative cases on the rendered UI or via real API responses and persisted state.
-Use an equivalent authorized check if available; mark anything not demonstrated as unverified.
+Run required project checks. Isolate data; use synthetic fixtures, not production. Trace changed data
+from producer to consumer. Exercise acceptance cases and legitimate existing workflows as well as failure and denial cases
+through the rendered UI, actual API, persisted state or equivalent authorized checks. Compare suspected
+baseline failures under equivalent conditions. Mark anything not demonstrated as unverified.
+
 For high-risk writes, trace each materially distinct input shape from its real producer through
 save, edit and reload, including grouped and legacy data where supported. Check persisted values,
 unchanged siblings, stale edits, response privacy and matching permission scope on read and write.
 Have the reviewer challenge the coverage against actual callers, not just rerun the author's tests.
 Resolve in-scope misses in the same change before merge; separate unrelated work and explicit
 user deferrals. Missing critical proof is not a pass. Recheck the integrated result after repairs.
-Self-review contained low-risk work. For substantive changes, high risk or requested independence,
-get a fresh read-only review of the exact base, candidate and affected callers. Use a fresh generic
-reviewer only if allowed; never replace a required specialist. Supply the request, boundaries and acceptance
-cases directly; require concrete defects, locations, impact and reproduction, including security
-and data integrity. No edits or publication by reviewers. Reject unsupported or stale verdicts.
+
+## Mandatory second pass
+
+After implementation and QA, reread the request. Review the full diff and affected callers yourself
+against each acceptance case. Check scope, compatibility, permissions, data integrity and error paths.
+For substantive changes, high risk or requested independence, also get a fresh read-only review of
+the exact base, candidate and affected callers. Use a fresh generic reviewer only if allowed; never replace a required specialist.
+Supply scope, request and acceptance cases. Collect findings together with locations, impact and repro.
+Reviewers never edit or publish. Reject unsupported or stale verdicts. Self-review cannot satisfy independence.
+Fix findings yourself within scope; recheck interactions. If the base or candidate changes, rerun affected checks and QA,
+repeat the second pass and obtain a new independent verdict when required. Review may focus on the delta
+and interactions if the rest was already reviewed. Passing tests alone cannot clear a change request.
 If required review or QA is unavailable, finish safe local work, report the gap and do not publish
-or claim completion. Self-review cannot satisfy independence. Collect findings together, repair
-confirmed defects and recheck affected paths and interactions. Compare suspected baseline failures
-under equivalent conditions. Reuse evidence only for unchanged inputs. Never weaken gates.
+or claim completion. Reuse evidence only for unchanged inputs. Never weaken gates.
 
 ## Deliver
 
-Verify the final revision and remote results. Require authority for commits, pushes, PRs, merges
-and deployment. Respect protections and CI. Report outcomes, evidence, failures, skips and risks.
+Own all requested steps through completion. Require authority for commits, pushes, PRs, merges and
+deployment. Before final delivery match the live base and candidate to review and test evidence;
+respect protections and CI (skipped is not passed). Verify the remote result of each authorized action
+before closing any requested task. Report outcomes, evidence, failures, skips and risks.
 Track requested outcomes and authority separately from worker limits. Before a handoff, record
 remaining authorized actions and the exact target. Complete permitted prerequisites while the
 user turn is active. On each return, reconcile live state, continue without a user nudge and
