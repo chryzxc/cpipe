@@ -26,7 +26,11 @@ def chat(monkeypatch, tmp_path):
         tools, hooks = {}, {}
         ctx = types.SimpleNamespace(register_tool=lambda **kw: tools.update({kw['name']: kw['handler']}),
                                     register_hook=lambda name, fn: hooks.update({name: fn}))
+        commands = {}
+        ctx.register_command = lambda name, fn, **kw: commands.update({name: fn})
+        ctx.inject_message = lambda *a, **kw: True
         load().register(ctx)
+        hooks.update(commands)
         assert 'cpipe_delivery' in tools
         def call(action='show', **args):
             return json.loads(tools['cpipe_delivery'](dict(action=action, **args)))
@@ -127,3 +131,64 @@ def test_evidence_regression_reopens_review(chat):
     assert state['invalidated'] == 'failed rerun'
     assert call('record', token=state['token'], revision='a..c', proof={'qa': 'stale'})['error']
     assert call('inspect')['error']
+
+
+def plan(call):
+    return call('plan', target='repo', revision='a..b', cases=['qa'], outcomes=['release'], independent=False)
+
+
+@pytest.mark.parametrize('edge', ['_branched_from', '_reset_from'])
+def test_separate_chat(chat, monkeypatch, tmp_path, edge):
+    import sqlite3
+    call, _ = chat()
+    state = plan(call)
+    with sqlite3.connect(tmp_path / 'state.db') as db:
+        db.execute('CREATE TABLE sessions(id, parent_session_id, model_config)')
+        db.execute('INSERT INTO sessions VALUES(?,?,?)', ('other', 'owner', json.dumps({edge: 'owner'})))
+    monkeypatch.setattr(sys.modules['gateway.session_context'], 'get_session_env', lambda k: 'other')
+    assert call()['status'] == 'empty'
+    assert 'error' in call('pause', token=state['token'], reason='not mine')
+
+
+def test_routed_home(chat, monkeypatch, tmp_path):
+    call, hooks = chat()
+    other = tmp_path / 'profiles' / 'other'
+    monkeypatch.setitem(sys.modules, 'hermes_constants', types.SimpleNamespace(get_hermes_home=lambda: other))
+    state = plan(call)
+    assert (other / 'cpipe/delivery.sqlite3').is_file()
+    assert not (tmp_path / 'cpipe/delivery.sqlite3').exists()
+    monkeypatch.setattr(sys.modules['hermes_constants'], 'get_hermes_home', lambda: tmp_path)
+    assert call()['status'] == 'empty'
+    assert not hooks['pre_verify'](session_id='owner')
+
+
+def test_stop_and_passive_read(chat):
+    call, hooks = chat()
+    hooks['pre_llm_call'](session_id='owner', turn_id='a', user_message='Engineer v2: test')
+    plan(call)
+    hooks['agent_loop_stopped'](session_id='owner')
+    assert not hooks['pre_verify'](session_id='owner')
+    hooks['pre_llm_call'](session_id='owner', turn_id='b', user_message='other question')
+    assert call()['status'] == 'active'
+    assert not hooks['pre_verify'](session_id='owner')
+    assert not hooks['transform_llm_output'](session_id='owner', turn_id='b', response_text='unrelated')
+    assert 'paused' in hooks['cpipe-stop']('')
+    assert call()['status'] == 'paused'
+
+
+def test_classic_exclusion(chat):
+    call, hooks = chat()
+    plan(call)
+    assert 'Engineer' in hooks['cpipe']('--classic other')
+
+
+def test_pending_exclusion(chat):
+    call, hooks = chat()
+    hooks['cpipe']('--classic other')
+    assert 'error' in plan(call)
+
+
+def test_first_failed_mutation(chat):
+    call, _ = chat()
+    assert call('finish')['error']
+    assert call()['status'] == 'empty'

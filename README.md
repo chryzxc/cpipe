@@ -35,8 +35,9 @@ the current token. `revise` clears stale proof; `extend` adds omitted workflows 
 `finish` rejects missing receipts. The tool checks the owner’s evidence **record**, not the truth
 of external results. It cannot authorize actions or change repository protections.
 
-When an active delivery turn tries to end early, hosts supporting pre-verification get a bounded
-continuation request. Final-output-only hosts get an incomplete notice, not a synthetic user turn.
+When Hermes calls `pre_verify` after edits, the guard can request a bounded same-turn
+continuation. Without that hook (including delivery-only turns without file edits), the final
+output transform can only append an incomplete notice. Neither schedules a new chat wake.
 Pauses, refusals and unrelated questions must not restart work. A later turn can recover with
 `show`; resume only after the blocker clears. Without the tool the owner tracks evidence in chat.
 
@@ -53,8 +54,8 @@ review, including a fresh independent verdict when required. Project checks and 
 - Steer or interrupt through normal chat controls. This path has no persistent run registry, crash
   recovery, automatic lessons or progress polling. After interruption, recheck the working tree.
 - For staged execution use `/cpipe --classic <task>`. Kanban, explicit `--budget`, feedback and
-  legacy continuation use Classic. Slash controls (including merge and stop) target Classic runs,
-  **not** the direct task. Do not reuse a chat with a live Classic owner.
+  legacy continuation use Classic. `/cpipe-stop` also parks an Engineer ledger without waking it;
+  interrupt running tools separately. Use separate chats for Classic and open Engineer work.
 
 ## Classic reference
 

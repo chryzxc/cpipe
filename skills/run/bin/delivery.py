@@ -100,9 +100,9 @@ def apply(home, lineage, args):
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.touch(mode=0o600, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=2)) as db, db:
+        db.execute('CREATE TABLE IF NOT EXISTS deliveries (owner TEXT PRIMARY KEY, payload TEXT NOT NULL)')
         if not read:
             db.execute('BEGIN IMMEDIATE')
-            db.execute('CREATE TABLE IF NOT EXISTS deliveries (owner TEXT PRIMARY KEY, payload TEXT NOT NULL)')
         for key in keys:
             row = db.execute('SELECT payload FROM deliveries WHERE owner=?', (key,)).fetchone()
             if row:

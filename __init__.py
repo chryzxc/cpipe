@@ -340,7 +340,7 @@ def _delivery_module():
 
 
 def _delivery_state(sid, args):
-    if not sid or os.environ.get('CPIPE_STEP') or _subagent(sid) or _run_dir({'session_id': sid}):
+    if not sid or os.environ.get('CPIPE_STEP') or _subagent(sid) or _pending(sid) or _run_dir({'session_id': sid}):
         return {'error': 'Requires an Engineer owner chat'}
     try:
         return _delivery_module().apply(_home(), _lineage(sid), args)
@@ -353,13 +353,20 @@ def register(ctx):
     receipts = {}
     nudged = set()
 
+    def owner(sid):
+        return (_home(), sid)
+
+    def disarm(sid):
+        receipts.pop(owner(sid), None)
+        nudged.discard(owner(sid))
+
     def gap(sid, message):
-        if _halt(message) or sid not in receipts:
+        if _halt(message) or owner(sid) not in receipts:
             return None
         state = _delivery_state(sid, {'action': 'show'})
         if state.get('error'):
             return 'ledger unavailable'
-        if state.get('status') == 'empty' or (state.get('status') == 'complete' and receipts[sid] == 'launch'):
+        if state.get('status') == 'empty' or (state.get('status') == 'complete' and receipts[owner(sid)] == 'launch'):
             return 'no plan recorded'
         if state.get('status') == 'active':
             return f"{len(state['missing'])} receipts missing" if state['missing'] else 'finish not recorded'
@@ -370,12 +377,12 @@ def register(ctx):
             from gateway.session_context import get_session_env
             sid = get_session_env('HERMES_SESSION_ID')
             result = _delivery_state(sid, args)
-            if result.get('status') == 'untracked':
-                receipts.pop(sid, None)
-            if result.get('status') in ('active', 'paused') or (args.get('action') == 'finish' and result.get('status') == 'complete'):
-                if args.get('action') == 'plan' and receipts.get(sid) == 'launch':
-                    nudged.discard(sid)
-                receipts[sid] = result['token']
+            if result.get('status') in ('untracked', 'paused', 'complete'):
+                disarm(sid)
+            elif result.get('status') == 'active' and args.get('action') != 'show':
+                if args.get('action') == 'plan' and receipts.get(owner(sid)) == 'launch':
+                    nudged.discard(owner(sid))
+                receipts[owner(sid)] = result['token']
             return json.dumps(result)
         ctx.register_tool(name='cpipe_delivery', toolset='cpipe', schema=_delivery_module().SCHEMA, handler=delivery)
         ctx.register_tool(name="cpipe_decision", toolset="cpipe", schema=DECISION_SCHEMA, handler=_decision_tool)
@@ -428,13 +435,12 @@ def register(ctx):
                                 "It relays the answer. Do not ask in text or send another note."}
             classic = _steering(user_message=user_message, session_id=session_id)
             if new_turn and session_id:
-                receipts.pop(session_id, None)
-                nudged.discard(session_id)
+                disarm(session_id)
                 message = _text(user_message)
                 if classic or _halt(message) or os.environ.get('CPIPE_STEP'):
                     return classic
                 if message.startswith('Engineer v2:') and hasattr(ctx, 'register_tool'):
-                    receipts[session_id] = 'launch'
+                    receipts[owner(session_id)] = 'launch'
                 if (_home() / 'cpipe' / 'delivery.sqlite3').exists():
                     state = _delivery_state(session_id, {'action': 'show'})
                     if state.get('status') in ('active', 'paused'):
@@ -453,8 +459,7 @@ def register(ctx):
                             assistant_response=response_text)
             if not notice and (reason := gap(session_id, current[1])):
                 notice = f'cpipe: delivery incomplete ({reason}); check the ledger before claiming completion.'
-            receipts.pop(session_id, None)
-            nudged.discard(session_id)
+            disarm(session_id)
             reply = _text(response_text)
             # Watcher notices are append-only. Punctuation never makes a reply disposable.
             if not reply.strip() or reply.strip() == "[SILENT]":
@@ -465,10 +470,10 @@ def register(ctx):
             said = turns.get(session_id, (None, ""))[1]
             if not _halt(said):
                 classic = _unfinished(session_id=session_id, user_message=said, **kw)
-                if classic or session_id in nudged:
+                if classic or owner(session_id) in nudged:
                     return classic
                 if reason := gap(session_id, said):
-                    nudged.add(session_id)
+                    nudged.add(owner(session_id))
                     return {'action': 'continue', 'message': f'Engineer delivery incomplete: {reason}. '
                             'Use cpipe_delivery show, reconcile the current request and finish permitted work. '
                             'On stop, refusal, blocker, or a real external wait, pause instead. Never retry a refusal.'}
@@ -487,10 +492,12 @@ def register(ctx):
                 _recover(ctx, session_id)
 
         def stopped(session_id='', session_key='', **_):
+            disarm(session_id)
             for sid in list(turns):
                 path = _flight(sid)
                 if sid == session_id or (session_key and path and path.is_file()
                                         and json.loads(path.read_text()).get('key') == session_key):
+                    disarm(sid)
                     _mark_turn(sid, turns.pop(sid)[0], clear=True)
 
         ctx.register_hook("pre_llm_call", before)
@@ -549,6 +556,14 @@ def _forked(config):
         return False
 
 
+def _separate_chat(config):
+    try:
+        meta = json.loads(config or '{}')
+        return not isinstance(meta, dict) or any(k in meta for k in ('_delegate_from', '_branched_from', '_reset_from'))
+    except (TypeError, ValueError):
+        return True
+
+
 def _lineage(session_id, hops=50, *, strict=False):
     """This session and the ones it was compacted from: a compaction continues the chat under a new id. A
     sub-agent's chain ends at its own first session (a --parallel lane registers its own run)."""
@@ -562,7 +577,7 @@ def _lineage(session_id, hops=50, *, strict=False):
                                  (sid,)).fetchone()
                 if strict and not row:
                     return []
-                sid = row[0] if row and not _forked(row[1]) else None
+                sid = row[0] if row and not _separate_chat(row[1]) else None
         finally:
             db.close()
     except sqlite3.Error:
@@ -1534,6 +1549,12 @@ def _watch(ctx, session_id="", turn_id="", user_message="", assistant_response="
 
 
 def _home():
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:
+        pass
+    else:
+        return Path(get_hermes_home())
     return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
 
 
@@ -1757,6 +1778,13 @@ def _stop(ctx):
     active = _root() / "cpipe" / "active"
     records = [active / f"{each}{suffix}" for each in _lineage(sid) for suffix in (".json", ".watch")]
     if not any(path.exists() for path in records):
+        state = _delivery_state(sid, {'action': 'show'})
+        if state.get('status') == 'active':
+            state = _delivery_state(sid, {'action': 'pause', 'token': state['token'], 'reason': '/cpipe-stop'})
+            if state.get('status') != 'paused':
+                return 'Could not confirm pause. Interrupt the active turn and check the ledger.'
+        if state.get('status') == 'paused':
+            return 'Engineer delivery paused. Use the host interrupt to stop any running tools.'
         return NOT_RUNNING
     for path in records:
         path.unlink(missing_ok=True)
@@ -1968,6 +1996,9 @@ def _start(ctx, raw):
         if engineer and (_run_dir({"session_id": sid}) or _pending(sid)
                          or _v5_run(key, active_only=True)):
             return "Classic already owns this chat. Use another chat for a new task or continue the existing run."
+        if not engineer and sid and (_home() / 'cpipe' / 'delivery.sqlite3').exists():
+            if _delivery_state(sid, {'action': 'show'}).get('status') in ('active', 'paused'):
+                return 'Engineer owns this chat. Use a different chat for Classic.'
         text = _engineer_prompt(flags) if engineer else _run_prompt(flags, sid, resume)
         if ctx.inject_message(text + task, role="user",
                               session_key=key):
