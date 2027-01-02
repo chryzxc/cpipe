@@ -1793,7 +1793,7 @@ def _register_pending(sid, inherit=False):
     path = _root() / "cpipe" / "active" / f"{sid}.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        record = {"pending": int(time.time())}
+        record = {"pending": time.time()}
         if inherit:
             record["inherit"] = sid
         path.write_text(json.dumps(record) + "\n")

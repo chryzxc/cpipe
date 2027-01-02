@@ -215,6 +215,18 @@ def test_supervised_exclusion(chat, tmp_path, flags):
     assert not hooks['transform_llm_output'](session_id='owner', turn_id='handoff', response_text='Started')
 
 
+def test_closed_supervisor_before_same_second_launch(chat, monkeypatch, tmp_path):
+    import time
+    monkeypatch.setattr(time, 'time', lambda: 1000.75)
+    call, hooks = chat()
+    d = tmp_path / 'cpipe/runs5'
+    d.mkdir(parents=True)
+    (tmp_path / 'run.json').write_text('{"state":"closed"}')
+    (d / 'run.json').write_text(json.dumps(dict(session_key='owner', started=1000.25, run_dir=str(tmp_path))))
+    hooks['cpipe']('--kanban other')
+    assert 'error' in plan(call)
+
+
 def test_first_failed_mutation(chat):
     call, _ = chat()
     assert call('finish')['error']
