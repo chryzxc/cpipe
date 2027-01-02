@@ -652,7 +652,14 @@ def _pending(session_id):
             data = json.loads((_root() / "cpipe" / "active" / f"{sid}.json").read_text())
         except (OSError, ValueError):
             continue
-        return "run_dir" not in data and time.time() - data.get("pending", 0) < PENDING_FOR
+        if 'run_dir' in data or time.time() - data.get('pending', 0) >= PENDING_FOR:
+            return False
+        # The supervisor owns completion after handoff, even if it finished this turn.
+        key = _route(session_id)
+        supervised = _v5_run(key)
+        if not supervised:
+            return True
+        return supervised['started'] < data['pending'] and not _v5_run(key, active_only=True)
     return False
 
 

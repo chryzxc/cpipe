@@ -200,13 +200,19 @@ def test_key_only_interrupt(chat, monkeypatch):
     assert not hooks['pre_verify'](session_id='owner')
 
 
-def test_supervised_exclusion(chat, tmp_path):
-    call, _ = chat()
+@pytest.mark.parametrize('flags', ['--budget small', '--kanban'])
+def test_supervised_exclusion(chat, tmp_path, flags):
+    call, hooks = chat()
+    hooks['cpipe'](flags + ' task')
+    assert 'error' in plan(call)
     d = tmp_path / 'cpipe/runs5'
     d.mkdir(parents=True)
     (tmp_path / 'run.json').write_text('{"state":"active"}')
     (d / 'run.json').write_text(json.dumps(dict(session_key='owner', started=1, run_dir=str(tmp_path))))
     assert 'error' in plan(call)
+    hooks['pre_llm_call'](session_id='owner', turn_id='handoff', user_message='task')
+    assert not hooks['pre_verify'](session_id='owner')
+    assert not hooks['transform_llm_output'](session_id='owner', turn_id='handoff', response_text='Started')
 
 
 def test_first_failed_mutation(chat):
