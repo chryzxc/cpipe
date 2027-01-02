@@ -5,7 +5,7 @@ api_version: 1
 author:
   name: chryzxc
   url: https://github.com/chryzxc
-provides_tools: [cpipe_decision]
+provides_tools: [cpipe_decision, cpipe_delivery]
 provides_hooks: [pre_llm_call, pre_tool_call, post_tool_call, transform_tool_result, pre_verify, transform_llm_output, on_session_open, agent_loop_stopped, on_session_end]
 description: "Engineer v2: one chat agent plans, implements, verifies and performs QA with risk-based independent review. Classic staged delivery is opt-in."
 license: MIT

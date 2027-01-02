@@ -28,6 +28,18 @@ optional specialist, never a required one. Missing mandatory review or QA means 
 These are instructions to the agent, not a sandbox or a programmatic merge lock. Classic still
 requires its own files and setup.
 
+The owner uses `cpipe_delivery` to keep one current delivery per chat in the profile's
+`cpipe/delivery.sqlite3`. `show` recovers the target, revision, missing cases, reviews and final
+outcomes after interruption. Use short evidence references, not raw logs or secrets. Updates require
+the current token. `revise` clears stale proof; `extend` adds omitted workflows and reopens review.
+`finish` rejects missing receipts. The tool checks the owner’s evidence **record**, not the truth
+of external results. It cannot authorize actions or change repository protections.
+
+When an active delivery turn tries to end early, hosts supporting pre-verification get a bounded
+continuation request. Final-output-only hosts get an incomplete notice, not a synthetic user turn.
+Pauses, refusals and unrelated questions must not restart work. A later turn can recover with
+`show`; resume only after the blocker clears. Without the tool the owner tracks evidence in chat.
+
 Use `/cpipe fix the empty search result and verify keyboard navigation` in a fresh chat.
 The current agent investigates, plans, tests, implements, exercises the actual behavior and reports
 what passed. No separate planner, builder, supervisor, role profiles or watcher are required.
